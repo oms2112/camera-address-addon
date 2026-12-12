@@ -599,7 +599,6 @@ public final class PickupPhotoActivity extends Activity {
             advancedOptions();
         } else button("다시 열기", false, this::load);
         photoActions();
-        cancelAction();
         photoScreen.post(() -> photoScreen.scrollTo(0, 0));
     }
 
