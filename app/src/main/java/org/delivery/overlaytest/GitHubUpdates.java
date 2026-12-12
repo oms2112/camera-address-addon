@@ -22,7 +22,8 @@ import org.json.JSONObject;
 
 final class GitHubUpdates {
     private static final String REPO = BuildConfig.UPDATE_REPOSITORY;
-    private static final String ASSET = "CameraAddressAddon.apk";
+    private static final String ASSET = "LotteDeliveryPlus.apk";
+    private static final String LEGACY_ASSET = "CameraAddressAddon.apk";
     private static final String DOWNLOAD_ID = "githubUpdateDownload";
     private final Activity activity;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -30,7 +31,7 @@ final class GitHubUpdates {
     private boolean checked;
     private boolean active;
     private boolean askedForPermission;
-    private String availableVersion;
+    private String availableVersion, availableAsset;
 
     GitHubUpdates(Activity activity) { this.activity = activity; }
 
@@ -55,7 +56,7 @@ final class GitHubUpdates {
             connection = (HttpURLConnection) new URL("https://api.github.com/repos/" + REPO + "/releases/latest").openConnection();
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept", "application/vnd.github+json");
-            connection.setRequestProperty("User-Agent", "CameraAddressAddon");
+            connection.setRequestProperty("User-Agent", "LotteDeliveryPlus");
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(5000);
             if (connection.getResponseCode() != 200) return;
@@ -74,15 +75,18 @@ final class GitHubUpdates {
                     || !isNewer(tag, BuildConfig.VERSION_NAME)) return;
             JSONArray assets = release.optJSONArray("assets");
             if (assets == null) return;
-            for (int i = 0; i < assets.length(); i++) {
-                JSONObject asset = assets.optJSONObject(i);
-                if (asset != null && ASSET.equals(asset.optString("name"))
-                        && downloadUrl(tag).equals(asset.optString("browser_download_url"))) {
-                    handler.post(() -> {
-                        availableVersion = tag;
-                        if (active && !activity.isFinishing() && downloadId() < 0) offerUpdate();
-                    });
-                    return;
+            for (String filename : new String[]{ASSET, LEGACY_ASSET}) {
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject asset = assets.optJSONObject(i);
+                    if (asset != null && filename.equals(asset.optString("name"))
+                            && downloadUrl(tag, filename).equals(asset.optString("browser_download_url"))) {
+                        handler.post(() -> {
+                            availableVersion = tag;
+                            availableAsset = filename;
+                            if (active && !activity.isFinishing() && downloadId() < 0) offerUpdate();
+                        });
+                        return;
+                    }
                 }
             }
         } catch (Exception unavailable) {
@@ -104,17 +108,18 @@ final class GitHubUpdates {
         return false;
     }
 
-    private String downloadUrl(String tag) {
-        return "https://github.com/" + REPO + "/releases/download/" + tag + "/" + ASSET;
+    private String downloadUrl(String tag, String filename) {
+        return "https://github.com/" + REPO + "/releases/download/" + tag + "/" + filename;
     }
 
     private void offerUpdate() {
         String tag = availableVersion;
+        String filename = availableAsset;
         availableVersion = null;
-        new AlertDialog.Builder(activity).setTitle("새 버전 " + tag)
+        new AlertDialog.Builder(activity).setTitle(activity.getString(R.string.app_name) + " 새 버전 " + tag)
                 .setMessage("GitHub에서 업데이트를 내려받고 설치를 확인하세요.")
                 .setNegativeButton("나중에", null)
-                .setPositiveButton("업데이트", (dialog, which) -> download(tag))
+                .setPositiveButton("업데이트", (dialog, which) -> download(tag, filename))
                 .show();
     }
 
@@ -122,14 +127,14 @@ final class GitHubUpdates {
         return AddonState.preferences(activity).getLong(DOWNLOAD_ID, -1);
     }
 
-    private void download(String tag) {
+    private void download(String tag, String filename) {
         try {
-            var request = new DownloadManager.Request(Uri.parse(downloadUrl(tag)))
-                    .setTitle("카메라 주소 애드온 " + tag)
+            var request = new DownloadManager.Request(Uri.parse(downloadUrl(tag, filename)))
+                    .setTitle(activity.getString(R.string.app_name) + " " + tag)
                     .setMimeType("application/vnd.android.package-archive")
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                     .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS,
-                            "CameraAddressAddon-" + tag + "-" + System.currentTimeMillis() + ".apk");
+                            "LotteDeliveryPlus-" + tag + "-" + System.currentTimeMillis() + ".apk");
             long id = activity.getSystemService(DownloadManager.class).enqueue(request);
             AddonState.preferences(activity).edit().putLong(DOWNLOAD_ID, id).apply();
             askedForPermission = false;
@@ -201,7 +206,7 @@ final class GitHubUpdates {
             }
             askedForPermission = true;
             new AlertDialog.Builder(activity).setTitle("업데이트 설치 허용")
-                    .setMessage("설정에서 카메라 주소 애드온의 앱 설치를 허용하면 설치 확인 화면이 열려요.")
+                    .setMessage("설정에서 롯데택배 플러스의 앱 설치를 허용하면 설치 확인 화면이 열려요.")
                     .setNegativeButton("나중에", (dialog, action) -> forgetDownload())
                     .setOnCancelListener(dialog -> forgetDownload())
                     .setPositiveButton("설정 열기", (dialog, action) -> {

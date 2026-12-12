@@ -80,12 +80,12 @@ public final class MainActivity extends Activity {
         heroRow.setGravity(Gravity.CENTER_VERTICAL);
         hero.addView(heroRow);
         heroRow.addView(camera, new LinearLayout.LayoutParams(dp(26), dp(26)));
-        TextView title = label("카메라 주소 애드온", 22, ui.ink, true);
+        TextView title = label(getString(R.string.app_name), 22, ui.ink, true);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         LinearLayout heading = column();
         heading.setPadding(dp(12), 0, 0, 0);
         heading.addView(title);
-        heading.addView(label("LOTTE DELIVERY ASSIST", 12, ui.muted, true));
+        heading.addView(label(getString(R.string.app_name_en), 12, ui.muted, true));
         heroRow.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         Button help = new Button(this);
         help.setText("도움말");
@@ -94,6 +94,7 @@ public final class MainActivity extends Activity {
         help.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle("사용 방법")
                 .setMessage("애드온을 켠 뒤 스마일 마스터에서 배송지를 선택하고 사진촬영/서명 카메라를 여세요. "
                         + "선택한 배송지의 주소가 카메라 상단에 표시됩니다.")
+                .setNeutralButton("앱 정보", (dialog, which) -> showAppInfo())
                 .setPositiveButton("닫기", null).show());
         heroRow.addView(help, new LinearLayout.LayoutParams(-2, -2));
         title.setOnLongClickListener(view -> {
@@ -116,7 +117,7 @@ public final class MainActivity extends Activity {
         activeIcon = ui.icon(R.drawable.ui_check, ACTIVE_MINT);
         row.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         toggle = new Switch(this);
-        toggle.setContentDescription("카메라 주소 애드온");
+        toggle.setContentDescription(getString(R.string.app_name));
         int[][] stateColors = {{android.R.attr.state_checked}, {}};
         toggle.setThumbTintList(new ColorStateList(stateColors, new int[]{DashboardUi.GREEN, 0xFFBBC5CE}));
         toggle.setTrackTintList(new ColorStateList(stateColors, new int[]{0xFF286047, 0xFF536576}));
@@ -384,6 +385,14 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void showAppInfo() {
+        new AlertDialog.Builder(this).setTitle(R.string.app_name)
+                .setMessage(getString(R.string.app_name_en) + "\n" + getString(R.string.app_description)
+                        + "\n\n" + getString(R.string.app_unofficial) + "\n\n버전 " + BuildConfig.VERSION_NAME
+                        + " (" + BuildConfig.VERSION_CODE + ")")
+                .setPositiveButton("닫기", null).show();
+    }
+
     private void addManagementAndSupport(LinearLayout body) {
         LinearLayout card = section(body, "시스템 관리 및 지원");
         LinearLayout row = compactRow(card);
@@ -574,13 +583,13 @@ public final class MainActivity extends Activity {
         } else if (!desired) {
             detail.setVisibility(View.GONE);
         } else if (!accessibilityEnabled()) {
-            detail.setText("갤럭시 접근성 설정에서 카메라 주소 애드온을 허용해 주세요.");
+            detail.setText("갤럭시 접근성 설정에서 롯데택배 플러스을 허용해 주세요.");
             setup.setText("접근성 설정 열기");
             setup.setVisibility(View.VISIBLE);
         } else if (!running) {
             detail.setText("접근성 서비스 연결을 기다리는 중입니다.");
         } else if (!AddonState.canNotify(this)) {
-            detail.setText("주소 애드온은 작동 중입니다. 상태 표시줄 아이콘을 보려면 알림을 허용해 주세요.");
+            detail.setText("롯데택배 플러스가 작동 중입니다. 상태 표시줄 아이콘을 보려면 알림을 허용해 주세요.");
             setup.setText("알림 설정 열기");
             setup.setVisibility(View.VISIBLE);
         } else {
@@ -767,7 +776,7 @@ public final class MainActivity extends Activity {
         recoveryStatusButton = compactAction(permissions, 13, this::showRecoverySettings);
         accessibilityStatus = compactAction(permissions, 13, this::openAccessibility);
         notificationStatus = compactAction(permissions, 13, this::openNotifications);
-        TextView footer = label("LOTTE DELIVERY ASSIST · " + BuildConfig.VERSION_NAME
+        TextView footer = label(getString(R.string.app_name_en) + " · " + BuildConfig.VERSION_NAME
                         + "\n안전하고 정확한 배송을 함께합니다.",
                 12, ui.muted, false);
         footer.setGravity(Gravity.CENTER);

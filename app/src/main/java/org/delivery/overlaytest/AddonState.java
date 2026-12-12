@@ -52,7 +52,7 @@ final class AddonState {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_camera_status)
-                .setContentTitle("카메라 주소 애드온 켜짐")
+                .setContentTitle(context.getString(R.string.app_running))
                 .setContentText("스마일 마스터 촬영 시 선택한 배송지 주소를 표시합니다.")
                 .setContentIntent(open)
                 .setShowWhen(false)
