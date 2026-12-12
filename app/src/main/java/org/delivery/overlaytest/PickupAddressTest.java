@@ -1,8 +1,5 @@
 package org.delivery.overlaytest;
 
-import android.accessibilityservice.AccessibilityService;
-import android.accessibilityservice.GestureDescription;
-import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Handler;
@@ -738,8 +735,8 @@ final class PickupAddressTest {
 
         previousRegionViewport = fingerprint;
         regionSwipes++;
-        lastRegionScrollWasGesture = unchanged || !perform(list, ACTION_SCROLL_FORWARD);
-        if (lastRegionScrollWasGesture && !swipeRegionList(listBounds)) {
+        lastRegionScrollWasGesture = unchanged || !PickupScroll.forward(list);
+        if (lastRegionScrollWasGesture && !swipeRegionList(listBounds, list.info.getWindowId())) {
             resetRegionScan();
             pause(region + " 목록을 스크롤할 수 없습니다. 직접 선택한 뒤 재개하세요.", false);
             return;
@@ -747,36 +744,10 @@ final class PickupAddressTest {
         MAIN.postDelayed(RUN, lastRegionScrollWasGesture ? 750 : 350);
     }
 
-    private static boolean swipeRegionList(Rect bounds) {
-        var service = DeliveryService.current;
-        if (service == null) return false;
-        var metrics = service.getResources().getDisplayMetrics();
-        if (!bounds.intersect(0, 0, metrics.widthPixels, metrics.heightPixels)
-                || bounds.height() < 48 * metrics.density) return false;
-        Path path = new Path();
-        path.moveTo(bounds.centerX(), bounds.bottom - bounds.height() * 0.22f);
-        path.lineTo(bounds.centerX(), bounds.top + bounds.height() * 0.22f);
-        var gesture = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 330)).build();
-        // Let WindowManager apply the touch flags before injecting the swipe.
+    private static boolean swipeRegionList(Rect bounds, int windowId) {
         regionGestureReadyAt = SystemClock.uptimeMillis() + 700;
-        PickupFlowOverlay.passGestures(true);
-        MAIN.postDelayed(() -> {
-            if (!running || (stage != Stage.PROVINCE_OPTION && stage != Stage.DISTRICT_OPTION)) {
-                PickupFlowOverlay.passGestures(false);
-                return;
-            }
-            var callback = new AccessibilityService.GestureResultCallback() {
-                @Override public void onCompleted(GestureDescription completed) { PickupFlowOverlay.passGestures(false); }
-                @Override public void onCancelled(GestureDescription cancelled) { PickupFlowOverlay.passGestures(false); }
-            };
-            try {
-                if (!service.dispatchGesture(gesture, callback, MAIN)) PickupFlowOverlay.passGestures(false);
-            } catch (RuntimeException unavailable) {
-                PickupFlowOverlay.passGestures(false);
-            }
-        }, 60);
-        return true;
+        return PickupScroll.swipeUp(bounds, windowId, MAIN,
+                () -> running && (stage == Stage.PROVINCE_OPTION || stage == Stage.DISTRICT_OPTION));
     }
 
     private static boolean classIs(Node node, String expectedClass) {

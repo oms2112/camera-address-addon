@@ -164,7 +164,7 @@ final class PickupCargoTest {
                                 && n.info.getActionList().contains(ACTION_CLICK));
                         if (hiddenButton == null || !perform(hiddenButton, ACTION_SHOW_ON_SCREEN)) {
                             Node scroll = pickup != null ? pickup : form;
-                            perform(scroll, ACTION_SCROLL_FORWARD);
+                            if (scroll != null) PickupScroll.forward(scroll);
                         }
                     }
                     retry("화물정보까지 자동으로 이동하지 못했습니다. 상품명 항목을 화면에 띄운 뒤 다시 시작하세요.");

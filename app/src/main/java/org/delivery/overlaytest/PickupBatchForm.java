@@ -127,9 +127,28 @@ final class PickupBatchForm {
     }
 
     static Node finalSubmit(Node form) {
-        return unique(form, node -> node.info.isVisibleToUser() && node.info.isEnabled()
-                && "android.widget.Button".equals(String.valueOf(node.info.getClassName()))
-                && exact(node, "접수") && node.info.getActionList().contains(ACTION_CLICK));
+        Node candidate = unique(form, node ->
+                "android.widget.Button".equals(String.valueOf(node.info.getClassName()))
+                && !node.info.isEditable() && "접수".equals(node.value().trim()));
+        return candidate != null && candidate.info.isEnabled() && PickupScroll.onScreen(candidate, form)
+                && candidate.info.getActionList().contains(ACTION_CLICK) ? candidate : null;
+    }
+
+    static Node submitViewport(Node form) {
+        // personalForm() already scopes this WebView to the unique personal-pickup tab and both parties.
+        return form.info.isVisibleToUser() && "android.webkit.WebView".contentEquals(String.valueOf(form.info.getClassName()))
+                ? form : null;
+    }
+
+    static String submitViewportSignature(Node form) {
+        var visible = new ArrayList<Node>();
+        collect(form, node -> PickupScroll.onScreen(node, form) && (node.info.isCheckable()
+                || node.info.isEditable() || exact(node, "운임계산") || exact(node, "배송요청사항")
+                || exact(node, "접수")), visible);
+        StringBuilder result = new StringBuilder();
+        for (Node node : visible) result.append(node.info.getClassName()).append('@')
+                .append(PickupScroll.bounds(node)).append('|');
+        return result.toString();
     }
 
     static String displayedFare(Node form) {

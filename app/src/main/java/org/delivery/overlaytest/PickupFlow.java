@@ -350,7 +350,7 @@ final class PickupFlow {
             if (next == 0) {
                 Node scroll = unique(tree, n -> className(n).equals("android.webkit.WebView")
                         && n.info.getActionList().contains(ACTION_SCROLL_FORWARD));
-                act(scroll, ACTION_SCROLL_FORWARD);
+                if (scroll != null) PickupScroll.forward(scroll);
             }
         }
         waitFor("개인택배접수 화면으로 이동하지 못했습니다. 화면을 직접 열고 재개하세요.");
