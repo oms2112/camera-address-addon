@@ -15,6 +15,7 @@ public final class BatchPickupFixtures {
         var rules = PickupRules.read(Files.readString(root.resolve("parser_rules.json")),
                 Files.readString(root.resolve("address_rules.json")));
         var parser = new BatchPickupParser(rules);
+        verifyRecipientList(parser);
         for (int count : new int[]{2, 20, 21}) {
             var shared = parser.parse(group(count, true, false), false);
             check(shared.errors().isEmpty() && shared.items().size() == count && shared.confirmationRequired(), "shared " + count);
@@ -77,6 +78,63 @@ public final class BatchPickupFixtures {
         check(batch.selectedReady() == 1, "select all");
         check(!parser.parse("알 수 없는 문구", true).errors().isEmpty() && batch.items().size() == 1, "failure preserves list");
         System.out.println(checks + " batch checks passed");
+    }
+
+    private static void verifyRecipientList(BatchPickupParser parser) {
+        String[] names = {"가상가", "가상나(추가나)", "가상다", "가상라", "가상마",
+                "가상바", "가상사", "가상아", "가상자", "가상차"};
+        String[] detail = {"101동 201호", "(가상빌라) 102호", "204동502호", "4층 가상상점", "가상건물 501호",
+                "(가상아파트) 6층", "701동 702호", "가상빌딩 8층", "901동901호", "지하1층 가상상점"};
+        var lines = new java.util.ArrayList<String>();
+        var expected = new java.util.ArrayList<String>();
+        for (int i = 1; i <= 10; i++) {
+            String num = i == 7 ? "0502-000-0007" : String.format(java.util.Locale.ROOT, "010-0000-%04d", i);
+            expected.add(PickupText.normalizedPhone(num));
+            String address = "경기 시흥시 예시로 " + (100 + i) + " " + detail[i - 1];
+            String name = names[i - 1];
+            String text = switch (i) {
+                case 1, 2 -> name + " (1000" + i + ") " + address + " " + num;
+                case 3 -> name + "\t" + address + "\t" + num.replace('-', '\t');
+                case 4 -> name + "   " + num + "   " + address;
+                case 5 -> name + "\n(10005)\n" + address + "\n" + num;
+                case 8 -> "성명: " + name + "\n주소: " + address + "\n연락처: " + num;
+                case 9 -> name + " " + num + "\n" + address;
+                case 10 -> name + "\n" + address.substring(0, address.lastIndexOf(detail[i - 1])).trim()
+                        + "\n" + detail[i - 1] + "\n" + num;
+                default -> name + " " + address + " " + num;
+            };
+            lines.add(text);
+            if (i == 2 || i == 5 || i == 7) lines.add("---");
+        }
+        String source = String.join("\n", lines);
+        for (String input : List.of(source, source.replace("\n---", ""), source.replace("\n", "\r\n"))) {
+            var list = parser.parse(input, false);
+            check(list.items().size() == 10 && list.recipientList() && list.confirmationRequired(), "recipient list exactly ten");
+            check(list.errors().isEmpty(), "complete list needs role confirmation only");
+            var batch = new PickupBatch();
+            check(batch.add(list.items()), "list added");
+            check(batch.selectedReady() == 0, "no automated registration with unfilled sender/cargo");
+            batch.setCommon("s이름", "예시송가");
+            batch.setCommon("s전화번호1", phone(0));
+            batch.setCommon("s기본주소", "경기 시흥시 예시로 20");
+            batch.setCommon("상품명", "가상상품");
+            batch.setCommon(PickupFare.FIELD, "5250");
+            for (int i = 0; i < 10; i++) {
+                var item = list.items().get(i);
+                check(item.local("r이름").equals(names[i]), "recipient name " + i);
+                check(item.local("r전화번호1").equals(expected.get(i)), "recipient phone " + i);
+                check(item.local("r기본주소").equals("경기 시흥시 예시로 " + (101+i)), "postal excluded " + i);
+                check(item.local("r상세주소").equals(detail[i]), "preserved detail " + i);
+                check(!item.explicit("상품명") && !item.explicit("s이름") && batch.duplicate(item).isEmpty(), "no fabrication or duplicate " + i);
+                check(batch.get(item, "상품명").equals("가상상품") && batch.get(item, PickupFare.FIELD).equals("5250"), "common cargo and fare " + i);
+            }
+            check(batch.selectedReady() == 10, "common information makes complete rows ready");
+        }
+        var partial = parser.parse("가상가 경기 시흥시 예시로 101 701호 010-0000-0001\n가상나 경기 시흥시 예시동 012-0123 3층", false);
+        check(partial.items().size() == 2 && !partial.errors().isEmpty(), "partial row does not block complete row");
+        check(partial.items().get(1).local("r전화번호1").isEmpty(), "parcel number is not a phone");
+        check(partial.items().get(1).local("r상세주소").equals("3층"), "partial detail preserved");
+        check(parser.parse(receiver(0) + receiver(1), false).items().size() == 2, "explicit recipient-only list");
     }
 
     private static void verifyFareAndAddress() {

@@ -129,13 +129,13 @@ public final class BatchPickupActivity extends Activity {
             String raw = field.getText().toString();
             session.raw[mode] = raw;
             var result = new BatchPickupParser(rules).parse(raw, mode == SINGLE);
-            if (!result.errors().isEmpty()) {
+            if (!result.errors().isEmpty() && (mode == SINGLE || result.items().isEmpty())) {
                 field.setError(String.join("\n", result.errors().stream().distinct().toArray(String[]::new)));
                 return;
             }
             dialog.dismiss();
             if (result.confirmationRequired() || session.batch.items().size() >= PickupBatch.LIMIT)
-                preview(result.items(), mode);
+                preview(result, mode);
             else if (session.batch.add(result.items())) {
                 session.raw[mode] = "";
                 render();
@@ -143,16 +143,22 @@ public final class BatchPickupActivity extends Activity {
         });
     }
 
-    private void preview(List<PickupBatchItem> items, int mode) {
+    private void preview(PickupBatchResult result, int mode) {
+        var items = result.items();
         int available = PickupBatch.LIMIT - session.batch.items().size();
         boolean[] checked = new boolean[items.size()];
         var labels = new String[items.size()];
         for (int i = 0; i < items.size(); i++) {
             var item = items.get(i);
             checked[i] = items.size() <= available;
-            labels[i] = title(item) + "\n" + shown(item, "r기본주소");
+            boolean incomplete = java.util.List.of("r이름", "r전화번호1", "r기본주소", "r상세주소").stream()
+                    .anyMatch(key -> item.uncertain(key) || !key.equals("r상세주소") && item.local(key).isBlank());
+            labels[i] = title(item) + "\n" + shown(item, "r기본주소") + (incomplete ? " · 수하인 확인 필요" : "");
         }
-        var builder = new AlertDialog.Builder(this).setTitle("분리된 접수 건 " + items.size() + "건")
+        String title = result.recipientList() ? "수하인 목록 " + items.size() + "건으로 추가할까요?"
+                : "분리된 접수 건 " + items.size() + "건";
+        if (!result.errors().isEmpty()) title += "\n확인 필요 · 원문 유지";
+        var builder = new AlertDialog.Builder(this).setTitle(title)
                 .setMultiChoiceItems(labels, checked, (box, index, selected) -> checked[index] = selected)
                 .setNegativeButton("원문 편집", (box, action) -> input(mode))
                 .setPositiveButton("선택 건 추가", null);
@@ -174,7 +180,7 @@ public final class BatchPickupActivity extends Activity {
                 notice(available == 0 ? "목록이 가득 찼습니다. 원문은 유지됩니다." : "추가할 접수 건을 " + available + "건 이하로 선택하세요.");
                 return;
             }
-            if (selected.size() == items.size()) session.raw[mode] = "";
+            if (selected.size() == items.size() && !result.recipientList() && result.errors().isEmpty()) session.raw[mode] = "";
             dialog.dismiss();
             render();
         });

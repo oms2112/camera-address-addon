@@ -18,6 +18,13 @@ final class PickupBatchItem {
 
     PickupBatchItem() {}
 
+    static PickupBatchItem recipient(Map<String, String> fields, Set<String> review) {
+        var item = new PickupBatchItem();
+        item.local.putAll(fields);
+        item.uncertain.addAll(review);
+        return item;
+    }
+
     PickupBatchItem(PickupText.Result result, boolean shared) {
         result.fields().forEach((key, value) -> (shared && key.startsWith("s") ? sharedSender : local).put(key, value));
         uncertain.addAll(result.uncertain());

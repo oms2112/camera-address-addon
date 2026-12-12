@@ -23,8 +23,18 @@ final class BatchPickupParser {
             return new PickupBatchResult(List.of(), List.of("원문이 너무 깁니다. 일부를 선택해 따로 분석해 주세요."), true);
         String[] blocks = SEPARATOR.split(source);
         boolean separated = SEPARATOR.matcher(source).find();
+        boolean recipientList = false;
         for (String block : blocks) {
             if (block.isBlank()) continue;
+            if (!single && !roles.matcher(block).find()) {
+                var recipients = PickupRecipientList.parse(block, rules);
+                if (!recipients.items().isEmpty()) {
+                    recipientList = true;
+                    items.addAll(recipients.items());
+                    if (recipients.needsReview()) errors.add("확인이 필요한 수하인 정보가 있습니다. 원문과 접수 건을 확인하세요.");
+                    continue;
+                }
+            }
             var segments = split(block, single, separated);
             if (segments.isEmpty()) errors.add("접수 건 경계가 불명확합니다. 각 건 사이에 ---를 넣거나 개별 추가를 이용하세요.");
             for (Segment segment : segments) {
@@ -40,7 +50,7 @@ final class BatchPickupParser {
         }
         if (single && items.size() != 1) errors.add("개별 추가에는 접수 문자 한 건만 넣어 주세요.");
         if (items.isEmpty() && errors.isEmpty()) errors.add("분석할 접수 정보가 없습니다.");
-        return new PickupBatchResult(List.copyOf(items), List.copyOf(errors), !single || !errors.isEmpty());
+        return new PickupBatchResult(List.copyOf(items), List.copyOf(errors), !single || !errors.isEmpty(), recipientList);
     }
 
     private record Boundary(int offset, boolean sender) {}
@@ -53,11 +63,17 @@ final class BatchPickupParser {
         long senders = marks.stream().filter(Boundary::sender).count();
         long receivers = marks.size() - senders;
         if (senders <= 1 && receivers <= 1) {
-            if (!single && !separated && marks.size() < 2) return List.of();
+            if (!single && !separated && marks.size() < 2 && receivers == 0) return List.of();
             return List.of(new Segment(block, false));
         }
         if (single) return List.of();
         var segments = new ArrayList<Segment>();
+        if (senders == 0 && receivers > 1) {
+            for (int i = 0; i < marks.size(); i++)
+                segments.add(new Segment(block.substring(i == 0 ? 0 : marks.get(i).offset(),
+                        i + 1 < marks.size() ? marks.get(i + 1).offset() : block.length()), false));
+            return segments;
+        }
         if (senders == 1 && receivers > 1 && marks.get(0).sender()) {
             String sender = block.substring(0, marks.get(1).offset());
             for (int i = 1; i < marks.size(); i++)
