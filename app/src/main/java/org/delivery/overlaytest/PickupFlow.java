@@ -28,7 +28,7 @@ final class PickupFlow {
     private static long deadline, nextAction;
     private static String[] addresses;
     private static String priorFare;
-    private static boolean fareWriteIssued;
+    private static boolean fareFocusIssued, fareWriteIssued, fareBlurIssued, farePopupConfirmed;
     private static String status = "통합 자동 입력을 시작하지 않았습니다.";
     private static final String[] TIMING_STAGES = {"화면 이동", "송하인 확인", "송하인 입력", "수하인 입력",
             "화물정보", "수량·운임구분", "운임계산"};
@@ -88,7 +88,7 @@ final class PickupFlow {
         addresses = null;
         priorFare = "";
         fareCleared = false;
-        fareWriteIssued = false;
+        fareFocusIssued = fareWriteIssued = fareBlurIssued = farePopupConfirmed = false;
         optionIssued = false;
         paused = false;
         launchPending = true;
@@ -295,7 +295,7 @@ final class PickupFlow {
                 case FARE:
                     if (PickupBatchFlow.active() && PickupBatchForm.successButton(tree) != null) {
                         pause("현재 접수 대기 전에 성공 팝업이 표시됐습니다. 이전 접수인지 확인해 주세요.");
-                    } else readFare(form);
+                    } else readFare(tree, form);
                     break;
                 default: break;
             }
@@ -406,22 +406,16 @@ final class PickupFlow {
         } else pause("운임계산 버튼을 누르지 못했습니다.");
     }
 
-    private static void readFare(Node form) {
+    private static void readFare(Node tree, Node form) {
+        if (readFarePopup(tree)) return;
         Node row = PickupCargoTest.row(form, "운임");
         Node value = unique(row, n -> className(n).equals("android.widget.EditText"));
         if (value != null) {
             String fare = PickupFare.displayedDigits(value.value());
             if (fare.isEmpty()) fareCleared = true;
-            if (!fare.isEmpty() && (fareCleared || !fare.equals(priorFare))) {
+            if (!fare.isEmpty() && (farePopupConfirmed || fareCleared || !fare.equals(priorFare))) {
                 String requested = PickupFare.digits(draft.fare());
                 if (!fare.equals(requested)) {
-                    if (!fareWriteIssued && !requested.isEmpty()) {
-                        fareWriteIssued = true;
-                        if (set(value, requested)) {
-                            coast();
-                            return;
-                        }
-                    }
                     pause("설정 운임 " + PickupFare.display(requested)
                             + "과 화면 운임이 다릅니다. 운임을 직접 수정한 뒤 재개하세요.", false);
                     return;
@@ -448,6 +442,73 @@ final class PickupFlow {
             }
         }
         waitFor("새 운임을 확인하지 못했습니다. 스마일 마스터의 오류 또는 기존 금액을 확인하세요.");
+    }
+
+    private static boolean readFarePopup(Node tree) {
+        Node title = unique(tree, n -> n.info.isVisibleToUser() && label(n, "운임계산")
+                && !className(n).equals("android.widget.Button"));
+        if (title == null) return false;
+        for (Node scope = title.parent; scope != null; scope = scope.parent) {
+            Node confirm = unique(scope, n -> label(n, "확인") && clickable(n)
+                    && className(n).equals("android.widget.Button"));
+            Node base = fareField(scope, "최종기본운임");
+            Node extra = fareField(scope, "기타운임");
+            Node total = fareField(scope, "합계운임");
+            if (confirm == null || base == null || extra == null || total == null
+                    || base == extra || base == total || extra == total) continue;
+            if (count(scope, n -> label(n, "접수") && clickable(n)) != 0) break;
+            String requested = PickupFare.digits(draft.fare());
+            String baseValue = PickupFare.displayedDigits(base.value());
+            String extraValue = PickupFare.displayedDigits(extra.value());
+            String totalValue = PickupFare.displayedDigits(total.value());
+            if (requested.isEmpty() || baseValue.isEmpty() || extraValue.isEmpty() || totalValue.isEmpty()) {
+                waitFor("운임계산 팝업에 새 운임이 표시되기를 기다리는 중입니다.");
+                return true;
+            }
+            if (requested.equals(totalValue) && (!fareWriteIssued || requested.equals(baseValue))) {
+                if (farePopupConfirmed) waitFor("운임 확인 후 접수 양식으로 돌아오지 못했습니다.");
+                else if (click(confirm)) {
+                    farePopupConfirmed = true;
+                    coast();
+                } else pause("운임 합계를 확인했습니다. 운임계산 팝업에서 확인을 직접 누른 뒤 재개하세요.", false);
+                return true;
+            }
+            if (!"0".equals(extraValue)) {
+                pause("기타운임이 포함되어 설정액과 합계가 다릅니다. 최종기본운임과 합계운임을 직접 확인하세요.", false);
+            } else if (!base.info.isFocused() && !fareFocusIssued) {
+                fareFocusIssued = true;
+                if (click(base)) coast();
+                else pause("최종기본운임 칸을 직접 눌러 설정액을 입력하세요.", false);
+            } else if (fareWriteIssued && requested.equals(baseValue) && base.info.isFocused() && !fareBlurIssued) {
+                fareBlurIssued = true;
+                if (act(base, ACTION_CLEAR_FOCUS)) coast();
+                else pause("최종기본운임은 입력됐습니다. 키패드에서 완료를 눌러 합계운임을 갱신해 주세요.", false);
+            } else if (!base.info.isFocused() || fareWriteIssued) {
+                waitFor("최종기본운임을 수정한 뒤 합계운임과 팝업의 확인을 직접 확인하세요.");
+            } else if (set(base, requested)) {
+                fareWriteIssued = true;
+                coast();
+            } else {
+                pause("최종기본운임에 설정액을 입력하지 못했습니다. 직접 수정한 뒤 재개하세요.", false);
+            }
+            return true;
+        }
+        waitFor("운임계산 팝업의 최종기본운임·합계운임·확인 버튼을 구분하지 못했습니다.");
+        return true;
+    }
+
+    private static Node fareField(Node scope, String text) {
+        Node label = unique(scope, n -> !className(n).equals("android.widget.EditText")
+                && PickupAddress.compact(n.value()).equals(text));
+        if (label == null) return null;
+        for (Node row = label; row != null && row != scope && row.parent != null; row = row.parent) {
+            var siblings = row.parent.children;
+            int after = siblings.indexOf(row) + 1;
+            if (after >= siblings.size()) continue;
+            Node field = unique(siblings.get(after), n -> className(n).equals("android.widget.EditText") && n.info.isVisibleToUser());
+            if (field != null) return field;
+        }
+        return null;
     }
 
     private static Node optionField(Node row, int index) {
