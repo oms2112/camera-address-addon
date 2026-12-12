@@ -129,8 +129,9 @@ final class PickupBatchForm {
     static Node finalSubmit(Node form) {
         Node candidate = unique(form, node ->
                 "android.widget.Button".equals(String.valueOf(node.info.getClassName()))
+                && PickupScroll.onScreen(node, form)
                 && !node.info.isEditable() && "접수".equals(node.value().trim()));
-        return candidate != null && candidate.info.isEnabled() && PickupScroll.onScreen(candidate, form)
+        return candidate != null && candidate.info.isEnabled()
                 && candidate.info.getActionList().contains(ACTION_CLICK) ? candidate : null;
     }
 

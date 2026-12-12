@@ -371,12 +371,14 @@ final class PickupBatchFlow {
         if (SystemClock.uptimeMillis() < submitScrollReady) return;
         var snapshot = PickupBatchForm.read(form);
         if (snapshot == null) {
+            trace(SubmitStep.FIND_CONTROLS, form == null ? "personal_form_missing" : "snapshot_missing");
             findSubmitControls(form, "접수 양식 또는 동의란을 확인하지 못했습니다.");
             return;
         }
         Node submit = PickupBatchForm.finalSubmit(form);
         Node consent = snapshot.consent();
         if (submit == null || (!consent.info.isChecked() && !PickupScroll.onScreen(consent, form))) {
+            trace(SubmitStep.FIND_CONTROLS, submit == null ? "submit_not_actionable" : "consent_outside_viewport");
             findSubmitControls(form, submit == null ? "화면에서 접수 버튼을 찾지 못했습니다." : "화면에서 개인정보 동의란을 찾지 못했습니다.");
             return;
         }

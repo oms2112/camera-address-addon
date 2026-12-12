@@ -26,10 +26,11 @@ final class PickupScroll {
 
     static boolean onScreen(Node target, Node viewport) {
         if (target == null || !target.info.isVisibleToUser()) return false;
-        Rect screen = screen();
         Rect area = bounds(viewport);
         Rect item = bounds(target);
-        return screen != null && area.intersect(screen) && !item.isEmpty()
+        // Node bounds and the active form viewport use the same screen coordinate space;
+        // a service resource's display metrics can use a different app-window size.
+        return viewport.info.getWindowId() == target.info.getWindowId() && !area.isEmpty() && !item.isEmpty()
                 && area.contains(item.centerX(), item.centerY());
     }
 
