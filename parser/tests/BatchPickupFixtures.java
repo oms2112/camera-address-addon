@@ -1,0 +1,97 @@
+package org.delivery.overlaytest;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+public final class BatchPickupFixtures {
+    private static int checks;
+    private static final String NAMES = "가나다라마바사아자차카타파하거너더러머버서";
+
+    public static void main(String[] args) throws Exception {
+        Path root = Path.of(args[0]);
+        var rules = PickupRules.read(Files.readString(root.resolve("parser_rules.json")),
+                Files.readString(root.resolve("address_rules.json")));
+        var parser = new BatchPickupParser(rules);
+        for (int count : new int[]{2, 20, 21}) {
+            var shared = parser.parse(group(count, true, false), false);
+            check(shared.errors().isEmpty() && shared.items().size() == count && shared.confirmationRequired(), "shared " + count);
+            var different = parser.parse(group(count, false, false), false);
+            check(different.errors().isEmpty() && different.items().size() == count, "distinct " + count);
+            for (int i = 0; i < count; i++) {
+                check(shared.items().get(i).shared("s이름").equals("예시송가"), "shared sender isolated");
+                check(different.items().get(i).local("s이름").equals("예시송" + NAMES.charAt(i)), "distinct sender isolated");
+                check(different.items().get(i).local("r이름").equals("예시수" + NAMES.charAt(i)), "distinct recipient isolated");
+                check(different.items().get(i).local("상품명").equals("낚시용품"), "cargo is not name");
+            }
+            var batch = new PickupBatch();
+            check(batch.add(shared.items()) == (count <= 20), "atomic capacity");
+            if (count == 21) check(batch.items().isEmpty() && batch.add(shared.items().subList(1, 21)), "manual overflow selection");
+            var first = batch.items().get(0);
+            var second = batch.items().get(1);
+            first.edit("s이름", "직접송하");
+            batch.setCommon("s이름", "공통송하");
+            check(batch.get(first, "s이름").equals("직접송하") && batch.get(second, "s이름").equals("공통송하"),
+                    "common sender override updates inherited records only");
+        }
+        var reversed = parser.parse(group(2, false, true), false);
+        check(reversed.errors().isEmpty() && reversed.items().get(0).local("s이름").equals("예시송가"), "reverse order");
+        var mixed = parser.parse(group(2, true, false) + "\n---\n" + sender(2) + receiver(2), false);
+        check(mixed.errors().isEmpty() && mixed.items().size() == 3 && mixed.items().get(2).local("s이름").equals("예시송다"), "explicit mixed blocks");
+        check(!parser.parse(group(2, true, false) + sender(2) + receiver(2), false).errors().isEmpty(), "ambiguous mixed blocks");
+        check(!parser.parse("가상 고객 문구", false).errors().isEmpty(), "bulk missing labels");
+        check(!parser.parse(group(2, false, false), true).errors().isEmpty(), "individual input does not merge");
+        check(!parser.parse("보내는사람 " + "가".repeat(8_001), true).errors().isEmpty(), "no per-case truncation");
+        var recipient = parser.parse(receiver(0), true);
+        check(recipient.errors().isEmpty() && recipient.items().size() == 1, "individual recipient");
+        var item = recipient.items().get(0);
+        var batch = new PickupBatch();
+        batch.add(List.of(item));
+        check(batch.selectedReady() == 0, "missing sender");
+        batch.setCommon("s이름", "예시송가");
+        batch.setCommon("s전화번호1", phone(0));
+        batch.setCommon("s기본주소", "경기 시흥시 예시로 20");
+        batch.setCommon("상품명", "공통 상자");
+        check(batch.selectedReady() == 1 && batch.get(item, "상품명").equals("낚시용품"), "common fills missing only");
+        item.edit("s이름", "예시송나");
+        batch.setCommon("s이름", "예시송다");
+        check(batch.get(item, "s이름").equals("예시송나"), "manual override preserved");
+        item.edit("s이름", "");
+        check(batch.get(item, "s이름").isEmpty() && batch.selectedReady() == 0, "explicit blank stays blank");
+        item.inherit("s이름");
+        check(batch.get(item, "s이름").equals("예시송다"), "common restored explicitly");
+        var duplicate = new PickupBatchItem(item);
+        batch.add(List.of(duplicate));
+        check(!batch.duplicate(item).isEmpty() && batch.selectedReady() == 0, "duplicate detected");
+        item.reviewedDuplicate = batch.duplicate(item);
+        check(batch.selectedReady() == 1, "duplicate explicitly acknowledged");
+        batch.move(duplicate, -1);
+        check(batch.items().get(1).id.equals(item.id) && batch.items().get(0).id.equals(duplicate.id), "stable IDs on reorder");
+        batch.remove(duplicate);
+        check(batch.items().get(0).id.equals(item.id) && batch.selectedReady() == 1, "deletion isolates records");
+        batch.selectAll(false);
+        check(batch.selectedReady() == 0, "unselect all");
+        batch.selectAll(true);
+        check(batch.selectedReady() == 1, "select all");
+        check(!parser.parse("알 수 없는 문구", true).errors().isEmpty() && batch.items().size() == 1, "failure preserves list");
+        System.out.println(checks + " batch checks passed");
+    }
+
+    private static String sender(int i) {
+        return "보내는사람 예시송" + NAMES.charAt(i) + " " + phone(i) + "\n경기 시흥시 예시로 20\n";
+    }
+    private static String receiver(int i) {
+        return "받는사람 예시수" + NAMES.charAt(i) + " " + phone(i + 100) + "\n서울 강남구 예시로 110\n낚시용품\n";
+    }
+    private static String group(int count, boolean shared, boolean reversed) {
+        var lines = new StringBuilder(shared ? sender(0) : "");
+        for (int i = 0; i < count; i++)
+            lines.append(shared ? receiver(i) : reversed ? receiver(i) + sender(i) : sender(i) + receiver(i));
+        return lines.toString();
+    }
+    private static String phone(int i) { return "0100000" + (3000 + i); }
+    private static void check(boolean condition, String label) {
+        if (!condition) throw new AssertionError(label);
+        checks++;
+    }
+}

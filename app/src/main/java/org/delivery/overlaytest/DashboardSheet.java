@@ -30,8 +30,6 @@ final class DashboardSheet extends Dialog {
         this.ui = ui;
         setOwnerActivity(ui.activity);
         getWindow().requestFeature(android.view.Window.FEATURE_NO_TITLE);
-        getWindow().setFlags(ui.activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE,
-                WindowManager.LayoutParams.FLAG_SECURE);
         setCanceledOnTouchOutside(false);
         panel = column();
         panel.setFocusableInTouchMode(true);

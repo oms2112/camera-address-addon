@@ -63,9 +63,6 @@ public final class PickupActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (!BuildConfig.PICKUP_NODE_PROBE) {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
         ui = new DashboardUi(this);
         boolean night = (getResources().getConfiguration().uiMode & 48) == 32;
         canvas = night ? ui.background : 0xFFF2F4F6;
@@ -95,6 +92,12 @@ public final class PickupActivity extends Activity {
         title.setTextColor(ink);
         title.setPadding(ui.dp(8), 0, 0, 0);
         toolbar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        Button batch = new Button(this);
+        batch.setText("다건");
+        batch.setContentDescription("다건 접수");
+        ui.action(batch, ui.info, ui.tonal, false);
+        batch.setOnClickListener(view -> startActivity(new android.content.Intent(this, BatchPickupActivity.class)));
+        toolbar.addView(batch, new LinearLayout.LayoutParams(-2, -2));
         iconButton(toolbar, "고객 접수 양식 복사", R.drawable.ui_copy_form, ui.info, this::copyCustomerForm)
                 .setTooltipText("고객 접수 양식 복사");
         iconButton(toolbar, "접수 설정", R.drawable.ui_settings, ink, this::showPickupSettings);

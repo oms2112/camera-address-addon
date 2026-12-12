@@ -101,7 +101,6 @@ final class PickupRuleSettings {
                     new AlertDialog.Builder(activity).setTitle("분석 결과 · 규칙 " + PickupRuleStore.version())
                             .setMessage(output.toString()).setPositiveButton("닫기", (resultBox, index) -> show(activity)).show();
                 }).create();
-        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }
 

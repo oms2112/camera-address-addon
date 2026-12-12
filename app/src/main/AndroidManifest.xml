@@ -24,6 +24,8 @@
         </activity>
         <activity android:name=".DeliveryMemosActivity" android:exported="false" android:theme="@style/DashboardTheme" />
         <activity android:name=".BackupActivity" android:exported="false" android:theme="@style/DashboardTheme" />
+        <activity android:name=".BatchPickupActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" android:theme="@style/DashboardTheme" />
         <activity android:name=".PickupActivity" android:exported="true" android:label="택배 접수"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/DashboardTheme">

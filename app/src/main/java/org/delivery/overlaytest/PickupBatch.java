@@ -1,0 +1,89 @@
+package org.delivery.overlaytest;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+final class PickupBatch {
+    static final int LIMIT = 20;
+    static final String[] CARGO = {"상품명", "화물가액", "박스 수량", "운임구분", "박스 규격", "화물중량", "배송요청사항", "신선식품", "배송 유형"};
+    static final Map<String, String> DEFAULTS = Map.of("화물가액", "400000", "박스 수량", "1",
+            "운임구분", "선불", "박스 규격", "5kg 110cm 이하", "배송요청사항", "배송 전 연락바랍니다.",
+            "신선식품", "아니오", "배송 유형", "일반");
+    private final List<PickupBatchItem> items = new ArrayList<>();
+    private final Map<String, String> common = new LinkedHashMap<>();
+
+    List<PickupBatchItem> items() { return List.copyOf(items); }
+    boolean add(List<PickupBatchItem> additions) {
+        if (items.size() + additions.size() > LIMIT) return false;
+        items.addAll(additions);
+        return true;
+    }
+    void remove(PickupBatchItem item) { items.remove(item); }
+    void move(PickupBatchItem item, int delta) {
+        int index = items.indexOf(item);
+        int target = index + delta;
+        if (index >= 0 && target >= 0 && target < items.size()) Collections.swap(items, index, target);
+    }
+    void selectAll(boolean selected) { items.forEach(item -> item.selected = selected); }
+    String common(String key) { return common.getOrDefault(key, ""); }
+    void setCommon(String key, String value) {
+        if (value.isBlank()) common.remove(key);
+        else common.put(key, value.trim());
+    }
+    String get(PickupBatchItem item, String key) {
+        if (item.explicit(key)) return item.local(key);
+        if (item.uncertain(key)) return "";
+        if (common.containsKey(key)) return common.get(key);
+        String shared = item.shared(key);
+        return shared.isEmpty() ? DEFAULTS.getOrDefault(key, "") : shared;
+    }
+    String origin(PickupBatchItem item, String key) {
+        if (item.uncertain(key)) return "확인 필요";
+        if (item.explicit(key)) return item.local(key).isEmpty() ? "개별 · 비움" : item.manual(key) ? "개별 · 직접 수정" : "개별 · 문자 분석";
+        if (common.containsKey(key)) return "공통";
+        if (!item.shared(key).isEmpty()) return "공통 · 문자 분석";
+        return DEFAULTS.containsKey(key) ? "기본값" : "미입력";
+    }
+    private String identity(PickupBatchItem item) {
+        String phone = PickupText.normalizedPhone(get(item, "r전화번호1"));
+        String address = get(item, "r기본주소").replaceAll("\\s+", "");
+        String name = get(item, "r이름").replaceAll("\\s+", "");
+        if (phone.isEmpty() || address.isEmpty() || name.isEmpty()) return "";
+        return String.join("\n", name, phone, address, get(item, "r상세주소").replaceAll("\\s+", ""),
+                get(item, "상품명").replaceAll("\\s+", ""), get(item, "박스 수량"));
+    }
+    String duplicate(PickupBatchItem item) {
+        String key = identity(item);
+        if (key.isEmpty() || key.equals(item.reviewedDuplicate)) return "";
+        return items.stream().anyMatch(other -> other != item && key.equals(identity(other))) ? key : "";
+    }
+    List<String> issues(PickupBatchItem item) {
+        var issues = new ArrayList<String>();
+        for (String side : new String[]{"s", "r"}) {
+            String prefix = side.equals("s") ? "송하인 " : "수하인 ";
+            for (String field : PickupText.PARTY_FIELDS) {
+                String key = side + field, value = get(item, key);
+                boolean required = field.equals("이름") || field.equals("전화번호1") || field.equals("기본주소");
+                PickupAddress.Key address = field.equals("기본주소") ? PickupAddress.parse(value) : null;
+                if (item.uncertain(key) || required && value.isBlank()
+                        || field.equals("기본주소") && (address == null || address.province().isEmpty())
+                        || field.startsWith("전화번호") && !value.isEmpty() && PickupText.normalizedPhone(value).isEmpty())
+                    issues.add(prefix + field);
+            }
+        }
+        for (String key : CARGO) if (item.uncertain(key)) issues.add(key);
+        String name = get(item, "상품명");
+        if (name.isBlank() || name.length() > 20) issues.add("상품명");
+        if (!get(item, "화물가액").replace(",", "").matches("[0-9]{1,9}")) issues.add("화물가액");
+        if (!get(item, "박스 수량").matches("[1-9][0-9]{0,3}")) issues.add("박스 수량");
+        if (!get(item, "운임구분").matches("선불|현불|착불")) issues.add("운임구분");
+        if (!get(item, "박스 규격").contains("kg")) issues.add("박스 규격");
+        if (!get(item, "화물중량").matches("(?:[0-9]{1,6}(?:\\.[0-9]{1,6})?)?")) issues.add("화물중량");
+        if (!duplicate(item).isEmpty()) issues.add("중복 후보");
+        return List.copyOf(new java.util.LinkedHashSet<>(issues));
+    }
+    long selectedReady() { return items.stream().filter(item -> item.selected && issues(item).isEmpty()).count(); }
+}
