@@ -13,9 +13,12 @@ import static android.view.accessibility.AccessibilityNodeInfo.AccessibilityActi
 
 final class PickupCargoTest {
     static final String SIZE = "5kg 110cm 이하";
+    static final String[] SIZES = {SIZE, "15kg 130cm 이하", "25kg 160cm 이하"};
     static final String DEFAULT_AMOUNT = "400000";
     static final String DEFAULT_REQUEST = "배송 전 연락바랍니다.";
-    private static final String[] REQUEST_OPTIONS = {
+    static final String OTHER = "기타";
+    static final int REQUEST_MAX_LENGTH = 20;
+    static final String[] REQUEST_OPTIONS = {
         "없음", DEFAULT_REQUEST, "집 앞에 놔주세요", "부재시 집 앞에 놔주세요.",
         "경비실에 맡겨주세요.", "부재시 경비실에 맡겨주세요.", "택배함에 놔주세요"
     };
@@ -23,12 +26,12 @@ final class PickupCargoTest {
     private static final Runnable RUN = PickupCargoTest::step;
     private enum Stage {
         OPEN, CATEGORY, CATEGORY_CONFIRM, DIRECT, DIRECT_CONFIRM, RETURN, SIZE_OPTION, VERIFY,
-        AMOUNT, REQUEST_OPEN, REQUEST_SELECT, REQUEST_CONFIRM, DONE
+        AMOUNT, REQUEST_OPEN, REQUEST_SELECT, REQUEST_CONFIRM, REQUEST_DIRECT, REQUEST_VERIFY, DONE
     }
     private static Stage stage;
     private static long deadline;
     private static long settleUntil;
-    private static String item, amount, request;
+    private static String item, amount, request, packageSize;
     private static String status = "아직 상품명·규격 테스트를 하지 않았습니다.";
 
     static String status() { return status; }
@@ -56,7 +59,8 @@ final class PickupCargoTest {
         for (String option : REQUEST_OPTIONS) {
             if (requestKey(option).equals(key)) return option;
         }
-        return null;
+        var rules = PickupRuleStore.rules();
+        return rules == null ? null : rules.context.requestAliases().get(PickupRules.requestKey(input));
     }
 
     private static String requestKey(String value) {
@@ -64,12 +68,17 @@ final class PickupCargoTest {
     }
 
     static void start(String name, String value, String deliveryRequest) {
+        start(name, value, deliveryRequest, SIZE);
+    }
+
+    static void start(String name, String value, String deliveryRequest, String size) {
         stop();
         PickupInputTest.stop();
         PickupAddressTest.stop();
         item = name;
         amount = value;
         request = deliveryRequest;
+        packageSize = size;
         stage = Stage.OPEN;
         status = "스마일 마스터 화물정보 화면에서 대기 중입니다.";
         if (PickupFlow.cargoPhase()) {
@@ -217,7 +226,7 @@ final class PickupCargoTest {
                     retry("접수 화면에서 상품명과 박스 규격을 확인할 수 없습니다.");
                     break;
                 }
-                if (contains(box, SIZE)) {
+                if (contains(box, packageSize)) {
                     next(Stage.AMOUNT, "상품명과 규격을 확인했습니다. 화물가액을 입력합니다.");
                     break;
                 }
@@ -228,13 +237,13 @@ final class PickupCargoTest {
                 break;
             }
             case SIZE_OPTION: {
-                Node size = unique(tree, n -> type(n, "CheckedTextView") && clickReady(n) && same(n.value(), SIZE));
+                Node size = unique(tree, n -> type(n, "CheckedTextView") && clickReady(n) && same(n.value(), packageSize));
                 if (click(size)) next(Stage.VERIFY, "박스 규격이 반영되었는지 확인합니다.");
                 else retry("목록에서 5kg 110cm 이하 항목을 찾지 못했습니다.");
                 break;
             }
             case VERIFY:
-                if (contains(row(form, "상품명"), item) && contains(row(form, "박스및규격"), SIZE)) {
+                if (contains(row(form, "상품명"), item) && contains(row(form, "박스및규격"), packageSize)) {
                     next(Stage.AMOUNT, "상품명과 규격을 확인했습니다. 화물가액을 입력합니다.");
                 } else retry("화물정보에 최종 입력값이 반영됐는지 확인할 수 없습니다.");
                 break;
@@ -261,7 +270,7 @@ final class PickupCargoTest {
                     break;
                 }
                 Node requestRow = row(form, "배송요청사항");
-                if (contains(requestRow, request)) {
+                if (requestMatches(form, request)) {
                     next(Stage.DONE, "배송요청사항과 화물정보를 다시 확인합니다.");
                     break;
                 }
@@ -279,7 +288,7 @@ final class PickupCargoTest {
                 break;
             }
             case REQUEST_SELECT: {
-                Node radio = labeledRadio(web(tree, "배송요청사항"), request);
+                Node radio = labeledRadio(web(tree, "배송요청사항"), requestChoice());
                 if (radio == null) retry("배송요청사항에서 일치하는 항목을 찾지 못했습니다.");
                 else if (radio.info.isChecked() || click(radio)) next(Stage.REQUEST_CONFIRM, "요청사항 선택을 확인합니다.");
                 else finish("배송요청사항을 선택할 수 없습니다.");
@@ -287,18 +296,51 @@ final class PickupCargoTest {
             }
             case REQUEST_CONFIRM: {
                 Node dialog = web(tree, "배송요청사항");
-                Node radio = labeledRadio(dialog, request);
+                boolean custom = OTHER.equals(requestChoice());
+                if (custom && form == null && direct != null) {
+                    next(Stage.REQUEST_DIRECT, "요청사항 직접입력 창을 확인했습니다.");
+                    break;
+                }
+                Node radio = labeledRadio(dialog, requestChoice());
                 if (radio == null || !radio.info.isChecked()) retry("배송요청사항 선택 상태를 확인할 수 없습니다.");
-                else if (click(confirm(dialog))) next(Stage.DONE, "접수 화면에서 화물정보를 다시 읽습니다.");
+                else if (click(confirm(dialog))) next(custom ? Stage.REQUEST_DIRECT : Stage.DONE, "요청사항 반영을 확인합니다.");
                 else finish("배송요청사항 확인 버튼을 누르지 못했습니다.");
                 break;
             }
+            case REQUEST_DIRECT:
+            case REQUEST_VERIFY: {
+                Node edit = form == null ? unique(direct, n -> n.info.isEditable() && n.info.isVisibleToUser()
+                        && n.info.isEnabled() && n.info.getActionList().contains(ACTION_SET_TEXT)) : null;
+                if (edit == null) {
+                    retry("배송요청사항 직접입력 칸을 찾지 못했습니다. 스마일 마스터에서 직접 확인해 주세요.");
+                } else if (stage == Stage.REQUEST_DIRECT) {
+                    int limit = edit.info.getMaxTextLength();
+                    if (limit <= 0) limit = REQUEST_MAX_LENGTH;
+                    if (request.length() > limit) finish("배송요청사항 입력 한도는 " + limit + "자입니다. 원문을 확인하고 직접 수정해 주세요.");
+                    else if (request.equals(edit.value()) || performText(edit, request))
+                        next(Stage.REQUEST_VERIFY, "입력한 배송요청사항을 원문과 비교합니다.");
+                    else finish("배송요청사항을 입력하지 못했습니다.");
+                } else if (!request.equals(edit.value())) {
+                    retry("배송요청사항 입력값이 원문과 다릅니다. 글자 수 제한을 확인해 주세요.");
+                } else if (click(confirm(direct))) {
+                    next(Stage.DONE, "접수 화면에서 배송요청사항 반영을 확인합니다.");
+                } else finish("배송요청사항 직접입력 확인 버튼을 누르지 못했습니다.");
+                break;
+            }
             case DONE: {
+                Node dialog = form == null && OTHER.equals(requestChoice()) ? web(tree, "배송요청사항") : null;
+                if (dialog != null) {
+                    Node radio = labeledRadio(dialog, OTHER);
+                    if (radio != null && radio.info.isChecked() && click(confirm(dialog))) {
+                        next(Stage.DONE, "기타 요청사항 확정 후 접수 화면을 확인합니다.");
+                    } else retry("기타 요청사항이 확정됐는지 확인할 수 없습니다.");
+                    break;
+                }
                 Node field = amountField(form);
                 if (field != null && amount.equals(amountValue(field)) && contains(row(form, "상품명"), item)
-                        && contains(row(form, "박스및규격"), SIZE) && contains(row(form, "배송요청사항"), request)) {
+                        && contains(row(form, "박스및규격"), packageSize) && requestMatches(form, request)) {
                     if (PickupFlow.cargoPhase()) PickupFlow.cargoDone();
-                    else finish("상품명, 5kg 110cm 이하 규격, 화물가액, 배송요청사항 반영을 확인했습니다.");
+                    else finish("상품명, " + packageSize + " 규격, 화물가액, 배송요청사항 반영을 확인했습니다.");
                 } else retry("접수 화면에서 상품명·규격·화물가액·배송요청사항을 모두 확인하지 못했습니다.");
                 break;
             }
@@ -339,10 +381,21 @@ final class PickupCargoTest {
         return header == null ? null : PickupInputTest.enclosingWebView(header);
     }
 
-    static boolean verifies(Node form, String name, String value, String deliveryRequest) {
+    private static String requestChoice() {
+        String option = requestOption(request);
+        return option == null ? OTHER : option;
+    }
+
+    private static boolean requestMatches(Node form, String value) {
+        Node row = row(form, "배송요청사항");
+        String option = requestOption(value);
+        return option == null ? unique(row, n -> value.equals(n.value())) != null : contains(row, option);
+    }
+
+    static boolean verifies(Node form, String name, String value, String deliveryRequest, String size) {
         Node field = amountField(form);
         return field != null && value.equals(amountValue(field)) && contains(row(form, "상품명"), name)
-                && contains(row(form, "박스및규격"), SIZE) && contains(row(form, "배송요청사항"), deliveryRequest);
+                && contains(row(form, "박스및규격"), size) && requestMatches(form, deliveryRequest);
     }
 
     static Node row(Node form, String title) {

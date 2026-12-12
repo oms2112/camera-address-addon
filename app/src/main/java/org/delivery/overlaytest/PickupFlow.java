@@ -15,7 +15,7 @@ import static android.view.accessibility.AccessibilityNodeInfo.AccessibilityActi
 
 final class PickupFlow {
     record Draft(String[] people, String senderBase, String senderDetail, String recipientBase,
-                 String recipientDetail, String item, String amount, String request, String quantity,
+                 String recipientDetail, String item, String amount, String request, String quantity, String size,
                  boolean fresh, boolean special, boolean cash) {}
     private enum Phase { NAVIGATION, ADDRESS, CARGO, OPTIONS, FARE }
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -223,7 +223,7 @@ final class PickupFlow {
             if (!addressPhase() || paused) return;
             phase = Phase.CARGO;
             progress(4, "양쪽 주소 확인 · 화물정보 입력");
-            PickupCargoTest.start(draft.item(), draft.amount(), draft.request());
+            PickupCargoTest.start(draft.item(), draft.amount(), draft.request(), draft.size());
         });
     }
 
@@ -418,7 +418,7 @@ final class PickupFlow {
 
     private static boolean verify(Node form) {
         if (form == null || !PickupAddressTest.addressesMatch(form, addresses)
-                || !PickupCargoTest.verifies(form, draft.item(), draft.amount(), draft.request())) return false;
+                || !PickupCargoTest.verifies(form, draft.item(), draft.amount(), draft.request(), draft.size())) return false;
         if (!detailsOnly) {
             Node[] fields = new Node[6];
             if (!PickupInputTest.party(form, "보내는 사람", "받는 사람", fields, 0)

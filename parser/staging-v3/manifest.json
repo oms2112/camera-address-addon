@@ -1,0 +1,19 @@
+{
+  "version": 3,
+  "schema": 2,
+  "minAppVersion": "1.2.109",
+  "updatedAt": "2026-12-12",
+  "changes": [
+    "이름 우선순위, 잔여 상품명 후보 및 배송요청사항 매핑을 설정할 수 있습니다."
+  ],
+  "files": {
+    "parser_rules.json": {
+      "path": "parser_rules.json",
+      "sha256": "316e15430a4270ce24c6520083673c5a510836d7c70b0e35fc3eeccd3c89a037"
+    },
+    "address_rules.json": {
+      "path": "address_rules.json",
+      "sha256": "cff3fc51aa1b6d5a3a5b9fb705e91277a664c89f5f9bc70a81814865fd33092f"
+    }
+  }
+}

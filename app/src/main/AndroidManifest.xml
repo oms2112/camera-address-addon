@@ -25,6 +25,7 @@
         <activity android:name=".DeliveryMemosActivity" android:exported="false" android:theme="@style/DashboardTheme" />
         <activity android:name=".BackupActivity" android:exported="false" android:theme="@style/DashboardTheme" />
         <activity android:name=".PickupActivity" android:exported="true" android:label="택배 접수"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/DashboardTheme">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

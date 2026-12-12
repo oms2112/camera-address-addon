@@ -17,6 +17,64 @@ import java.util.regex.Pattern;
 
 final class PickupRules {
     static final int SCHEMA = 1;
+    static final int CONTEXT_SCHEMA = 2;
+    final int schema;
+    final ContextPolicy context;
+    record ContextPolicy(List<String> nameOrder, List<String> nameInclude, List<String> nameExclude,
+                         List<String> products, List<String> productSuffixes, List<String> productExclude,
+                         List<String> conversationSuffixes, List<String> addressTerms,
+                         List<String> kilos, List<String> grams, List<String> moneyUnits,
+                         int minProductScore, Map<String, String> requestAliases) {
+        static ContextPolicy defaults() {
+            return new ContextPolicy(List.of("label", "role", "phoneLine", "adjacentPhone", "standalone"),
+                    List.of(), List.of(), List.of("낚시용품", "의류", "생활용품", "자동차 부품", "겨울 작업용 장갑",
+                    "김치", "쌀", "전자제품", "중고 휴대폰", "운동화"),
+                    List.of("용품", "부품", "제품", "장갑", "신발", "의류", "가방", "케이블"),
+                    List.of(), List.of("부탁드립니다", "부탁해요", "보낼게요", "수고하세요", "감사합니다"),
+                    List.of("번지", "지번", "우편번호"), List.of("kg", "키로", "킬로", "킬로그램"),
+                    List.of("g", "그램"), List.of("원"), 2, Map.of());
+        }
+
+        static ContextPolicy read(JSONObject json) throws JSONException {
+            Set<String> keys = Set.of("nameOrder", "nameInclude", "nameExclude", "products", "productSuffixes",
+                    "productExclude", "conversationSuffixes", "addressTerms", "kilos", "grams", "moneyUnits",
+                    "minProductScore", "requestAliases");
+            require(PickupRules.keys(json).equals(keys));
+            List<String> order = terms(json, "nameOrder");
+            require(order.size() == 5 && new HashSet<>(order).equals(new HashSet<>(defaults().nameOrder())));
+            int score = integer(json, "minProductScore");
+            require(score >= 1 && score <= 3);
+            var aliases = new LinkedHashMap<String, String>();
+            JSONObject map = json.getJSONObject("requestAliases");
+            require(map.length() <= 32);
+            for (String key : PickupRules.keys(map)) {
+                String value = map.getString(key);
+                require(key.length() <= 48 && key.matches("[가-힣A-Za-z0-9 .!]+") && !key.isBlank());
+                require(REQUEST_PRESETS.contains(value));
+                require(aliases.put(requestKey(key), value) == null);
+            }
+            var kilos = terms(json, "kilos");
+            var grams = terms(json, "grams");
+            require(!kilos.isEmpty() && !grams.isEmpty() && java.util.Collections.disjoint(kilos, grams));
+            var moneyUnits = terms(json, "moneyUnits");
+            require(!moneyUnits.isEmpty());
+            return new ContextPolicy(order, terms(json, "nameInclude"), terms(json, "nameExclude"),
+                    terms(json, "products"), terms(json, "productSuffixes"), terms(json, "productExclude"),
+                    terms(json, "conversationSuffixes"), terms(json, "addressTerms"), kilos, grams,
+                    moneyUnits, score, Map.copyOf(aliases));
+        }
+
+        private static List<String> terms(JSONObject json, String key) throws JSONException {
+            var values = strings(json.getJSONArray(key), 64, 40);
+            for (String value : values) require(value.matches("[가-힣A-Za-z][가-힣A-Za-z0-9 ]{0,39}"));
+            return List.copyOf(values);
+        }
+    }
+
+    static final List<String> REQUEST_PRESETS = List.of("없음", "배송 전 연락바랍니다.", "집 앞에 놔주세요",
+            "부재시 집 앞에 놔주세요.", "경비실에 맡겨주세요.", "부재시 경비실에 맡겨주세요.", "택배함에 놔주세요");
+
+    static String requestKey(String text) { return text.replaceAll("\\s+", "").replaceFirst("[.!]$", ""); }
     static final int MAX_FILE_BYTES = 32768;
     private static final Set<String> ADDRESS_PATTERNS = new HashSet<>(Arrays.asList("ADDRESS", "ROOM", "DETAIL", "DETAIL_LINE"));
     private static final Set<String> ADDRESS_TOKENS = new HashSet<>(Arrays.asList("road", "parcel", "detail"));
@@ -34,7 +92,8 @@ final class PickupRules {
     final int version;
 
     private PickupRules(Map<String, Pattern> patterns, Map<String, String> normalization, Set<String> ignore,
-                        List<String> quantityWords, Pattern quantityUnit, boolean inferredFirst, int version, Map<String, List<String>> tokens) {
+                        List<String> quantityWords, Pattern quantityUnit, boolean inferredFirst, int version, Map<String, List<String>> tokens,
+                        int schema, ContextPolicy context) {
         this.patterns = patterns;
         this.normalization = normalization;
         this.ignore = ignore;
@@ -43,15 +102,20 @@ final class PickupRules {
         this.inferredFirst = inferredFirst;
         this.version = version;
         this.tokens = tokens;
+        this.schema = schema;
+        this.context = context;
     }
 
     static PickupRules read(String parser, String address) throws JSONException {
         require(parser.length() <= MAX_FILE_BYTES && address.length() <= MAX_FILE_BYTES);
         JSONObject a = new JSONObject(parser);
         JSONObject b = new JSONObject(address);
-        require(keys(a).equals(new HashSet<>(Arrays.asList("schema", "version", "patterns", "tokens", "ignoreLines", "priority"))));
+        int schema = integer(a, "schema");
+        var parserFields = new HashSet<>(Arrays.asList("schema", "version", "patterns", "tokens", "ignoreLines", "priority"));
+        if (schema == CONTEXT_SCHEMA) parserFields.add("context");
+        require(keys(a).equals(parserFields));
         require(keys(b).equals(new HashSet<>(Arrays.asList("schema", "version", "patterns", "tokens", "normalization"))));
-        require(integer(a, "schema") == SCHEMA && integer(b, "schema") == SCHEMA);
+        require((schema == SCHEMA || schema == CONTEXT_SCHEMA) && integer(b, "schema") == schema);
         int version = integer(a, "version");
         require(version > 0 && version == integer(b, "version"));
 
@@ -98,7 +162,8 @@ final class PickupRules {
         }
         return new PickupRules(compiled, normalization, ignored, tokens.get("quantityWords"),
                 Pattern.compile("(?:" + alternatives("quantityUnits", tokens.get("quantityUnits")) + ")$"),
-                priority.get(0).equals("inferred"), version, tokens);
+                priority.get(0).equals("inferred"), version, tokens, schema,
+                schema == CONTEXT_SCHEMA ? ContextPolicy.read(a.getJSONObject("context")) : ContextPolicy.defaults());
     }
 
     private static void readTokens(JSONObject object, Set<String> expected,
@@ -171,6 +236,17 @@ final class PickupRules {
     }
 
     Pattern pattern(String name) { return patterns.get(name); }
+    String roleAlternatives(boolean sender) {
+        String key = sender ? "sender" : "receiver";
+        var values = new java.util.LinkedHashSet<>(tokens.get(key));
+        if (sender) values.addAll(Arrays.asList("보내는 사람", "보내는 분", "송하인", "송화인", "발송인",
+                "발송자", "보낸 사람", "보내실 분", "보내실 사람"));
+        else values.addAll(Arrays.asList("받는 사람", "받는 분", "수하인", "수화인", "수취인", "수신인",
+                "수령인", "받으실 분", "받으실 사람"));
+        var ordered = new ArrayList<>(values);
+        ordered.sort(java.util.Comparator.comparingInt(String::length).reversed());
+        return alternatives(key, ordered);
+    }
     Pattern quantityUnit() { return quantityUnit; }
     int quantityIndex(String word) { return quantityWords.indexOf(word); }
     boolean ignored(String line) { return ignore.contains(line); }

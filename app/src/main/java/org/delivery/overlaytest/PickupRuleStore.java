@@ -27,14 +27,18 @@ final class PickupRuleStore {
     private static volatile Snapshot bundled;
     private static Snapshot active;
     private static Snapshot previous;
+    private static int highestAccepted;
     private static boolean busy;
     private static boolean loaded;
     private static Runnable deferred;
     private static final java.util.Set<Runnable> observers = new java.util.LinkedHashSet<>();
 
-    private record Snapshot(PickupRuleManifest manifest, PickupRules rules, String metadata, String parser, String address) {
+    private record Snapshot(PickupRuleManifest manifest, PickupRules rules, String metadata, String parser,
+                            String address, String signature) {
         JSONObject encode() throws Exception {
-            return new JSONObject().put("manifest", metadata).put("parser", parser).put("address", address);
+            if (signature == null) return new JSONObject().put("bundled", true);
+            return new JSONObject().put("manifest", metadata).put("parser", parser).put("address", address)
+                    .put("signature", signature);
         }
     }
 
@@ -48,18 +52,22 @@ final class PickupRuleStore {
                 // Rule availability must not prevent either dashboard from opening.
             }
             Snapshot savedActive = null, savedPrevious = null;
+            int savedHighest = 0;
             try (InputStream input = storage().openRead()) {
                 JSONObject saved = new JSONObject(utf8(read(input, MAX_SAVED_BYTES)));
                 savedActive = decode(saved.optJSONObject("current"));
                 savedPrevious = decode(saved.optJSONObject("previous"));
+                savedHighest = Math.max(0, saved.optInt("highestAccepted", 0));
             } catch (Exception ignored) {
                 // A missing or invalid file falls back to the bundled rules.
             }
             Snapshot current = savedActive == null ? savedPrevious : savedActive;
             Snapshot old = savedActive == null ? null : savedPrevious;
+            int restoredHighest = Math.max(savedHighest, Math.max(versionOf(savedActive), versionOf(savedPrevious)));
             MAIN.post(() -> {
                 active = current;
                 previous = old;
+                highestAccepted = restoredHighest;
                 loaded = true;
                 notifyObservers();
                 if (auto()) update(false, message -> {});
@@ -72,7 +80,7 @@ final class PickupRuleStore {
             try {
                 bundled = snapshot(asset(PickupRuleManifest.MANIFEST, PickupRuleManifest.MAX_BYTES),
                         asset(PickupRuleManifest.PARSER, PickupRules.MAX_FILE_BYTES),
-                        asset(PickupRuleManifest.ADDRESS, PickupRules.MAX_FILE_BYTES));
+                        asset(PickupRuleManifest.ADDRESS, PickupRules.MAX_FILE_BYTES), null);
             } catch (Exception invalid) {
                 throw new IllegalStateException("Invalid bundled parser rules", invalid);
             }
@@ -121,16 +129,23 @@ final class PickupRuleStore {
         busy = true;
         Snapshot current = active != null ? active : bundled;
         int version = current == null ? 0 : current.manifest.version;
+        int floor = highestAccepted;
         WORKER.execute(() -> {
             try {
                 byte[] manifest = download(PickupRuleManifest.MANIFEST, PickupRuleManifest.MAX_BYTES);
+                byte[] signature = download(PickupRuleSignature.FILE, PickupRuleSignature.MAX_BYTES);
+                verifySignature(manifest, signature);
                 PickupRuleManifest metadata = new PickupRuleManifest(utf8(manifest), BuildConfig.VERSION_NAME);
-                if (metadata.version <= version) {
+                if (metadata.version < floor) {
+                    MAIN.post(() -> finish(done, "이전에 검증한 버전보다 오래된 규칙은 적용하지 않습니다."));
+                    return;
+                }
+                if (!PickupRuleManifest.acceptsRemoteVersion(metadata.version, version, floor)) {
                     MAIN.post(() -> finish(done, "이미 최신 규칙을 사용 중입니다."));
                     return;
                 }
                 Snapshot next = snapshot(manifest, download(PickupRuleManifest.PARSER, PickupRules.MAX_FILE_BYTES),
-                        download(PickupRuleManifest.ADDRESS, PickupRules.MAX_FILE_BYTES));
+                        download(PickupRuleManifest.ADDRESS, PickupRules.MAX_FILE_BYTES), signature);
                 MAIN.post(() -> {
                     if (!manual && !auto()) { finish(done, "자동 업데이트가 꺼져 있습니다."); return; }
                     activate(next, done, true, manual);
@@ -154,16 +169,18 @@ final class PickupRuleStore {
         whenIdle(() -> {
             if (downloaded && !manual && !auto()) { finish(done, "자동 업데이트가 꺼져 있습니다."); return; }
             Snapshot old = active == null ? bundled : active;
+            int nextHighest = downloaded ? Math.max(highestAccepted, next.manifest.version) : highestAccepted;
             WORKER.execute(() -> {
                 try {
                     if (!downloaded && !prefs().edit().putBoolean("auto", false).commit()) {
                         MAIN.post(() -> finish(done, "자동 업데이트를 끄지 못해 현재 규칙을 유지합니다."));
                         return;
                     }
-                    save(next, old);
+                    save(next, old, nextHighest);
                     MAIN.post(() -> whenIdle(() -> {
                         active = next;
                         previous = old;
+                        highestAccepted = nextHighest;
                         finish(done, downloaded ? "새 문자 분석 규칙을 적용했습니다." : "규칙을 복원했습니다. 자동 업데이트는 꺼졌습니다.");
                     }));
                 } catch (Exception invalid) {
@@ -192,7 +209,7 @@ final class PickupRuleStore {
     }
 
     private static AtomicFile storage() {
-        return new AtomicFile(new File(context.getNoBackupFilesDir(), "pickup-parser-rules" + channelSuffix() + ".json"));
+        return new AtomicFile(new File(context.getNoBackupFilesDir(), "pickup-parser-rules-signed-v1" + channelSuffix() + ".json"));
     }
 
     private static SharedPreferences prefs() {
@@ -206,25 +223,37 @@ final class PickupRuleStore {
     private static Snapshot decode(JSONObject object) {
         if (object == null) return null;
         try {
-            return snapshot(bytes(object.getString("manifest")), bytes(object.getString("parser")), bytes(object.getString("address")));
+            if (object.length() == 1 && object.optBoolean("bundled")) return bundle();
+            byte[] metadata = bytes(object.getString("manifest"));
+            byte[] signature = bytes(object.getString("signature"));
+            verifySignature(metadata, signature);
+            return snapshot(metadata, bytes(object.getString("parser")), bytes(object.getString("address")), signature);
         } catch (Exception invalid) {
             return null;
         }
     }
 
-    private static Snapshot snapshot(byte[] metadata, byte[] parser, byte[] address) throws Exception {
+    private static void verifySignature(byte[] metadata, byte[] signature) throws Exception {
+        PickupRuleSignature.verify(BuildConfig.UPDATE_REPOSITORY, BuildConfig.PARSER_RULES_REF, metadata, signature);
+    }
+
+    private static Snapshot snapshot(byte[] metadata, byte[] parser, byte[] address, byte[] signature) throws Exception {
         PickupRules.require(metadata.length <= PickupRuleManifest.MAX_BYTES);
         String manifestText = utf8(metadata), parserText = utf8(parser), addressText = utf8(address);
         var manifest = new PickupRuleManifest(manifestText, BuildConfig.VERSION_NAME);
         manifest.verify(PickupRuleManifest.PARSER, parser);
         manifest.verify(PickupRuleManifest.ADDRESS, address);
         PickupRules rules = PickupRules.read(parserText, addressText);
-        PickupRules.require(rules.version == manifest.version);
-        return new Snapshot(manifest, rules, manifestText, parserText, addressText);
+        PickupRules.require(rules.version == manifest.version && rules.schema == manifest.schema);
+        return new Snapshot(manifest, rules, manifestText, parserText, addressText, signature == null ? null : utf8(signature));
     }
 
-    private static void save(Snapshot next, Snapshot old) throws Exception {
-        JSONObject saved = new JSONObject().put("current", next.encode());
+    private static int versionOf(Snapshot snapshot) {
+        return snapshot != null && snapshot.signature != null ? snapshot.manifest.version : 0;
+    }
+
+    private static void save(Snapshot next, Snapshot old, int floor) throws Exception {
+        JSONObject saved = new JSONObject().put("current", next.encode()).put("highestAccepted", floor);
         if (old != null) saved.put("previous", old.encode());
         byte[] value = bytes(saved.toString());
         PickupRules.require(value.length <= MAX_SAVED_BYTES);

@@ -28,6 +28,8 @@ jobs:
           java-version: '17'
       - name: Validate bundle and run parser fixtures
         shell: bash
+        env:
+          REQUESTED_CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
           python3 parser/tests/validate_json.py
@@ -43,6 +45,13 @@ jobs:
           java -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.delivery.overlaytest.ParserFixtures parser "$app_version"
           min_app_version=$(jq -er .minAppVersion parser/manifest.json)
           java -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.delivery.overlaytest.ParserFixtures parser "$min_app_version"
+          if [[ -f parser/manifest.sig ]]; then
+            javac -encoding UTF-8 -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" -d "$RUNNER_TEMP/classes" \
+              "$engine/PickupRuleSignature.java" parser/tests/RuleSignatureFixtures.java
+            signature_channel=parser-staging
+            if [[ "${REQUESTED_CHANNEL:-}" == parser-live ]]; then signature_channel=parser-live; fi
+            java -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.delivery.overlaytest.RuleSignatureFixtures parser "$app_version" "$signature_channel"
+          fi
 
   publish:
     needs: validate
@@ -65,9 +74,13 @@ jobs:
         run: |
           set -euo pipefail
           case "$CHANNEL" in parser-staging|parser-live) ;; *) exit 1 ;; esac
+          if [[ ! -s parser/manifest.sig ]]; then
+            echo "Publishing requires a validated signature pinned to the requested channel."
+            exit 1
+          fi
           bundle="$RUNNER_TEMP/parser"
           mkdir -p "$bundle"
-          cp parser/{manifest,parser_rules,address_rules}.json "$bundle/"
+          cp parser/{manifest,parser_rules,address_rules}.json parser/manifest.sig "$bundle/"
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
           if git ls-remote --exit-code --heads origin "$CHANNEL" >/dev/null; then
@@ -77,7 +90,7 @@ jobs:
             next=$(jq -er .version "$bundle/manifest.json")
             if (( next < old )); then exit 1; fi
             if (( next == old )); then
-              for file in manifest parser_rules address_rules; do cmp "parser/$file.json" "$bundle/$file.json"; done
+              for file in manifest.json manifest.sig parser_rules.json address_rules.json; do cmp "parser/$file" "$bundle/$file"; done
               exit 0
             fi
           else
@@ -85,7 +98,7 @@ jobs:
             git rm -rf .
           fi
           mkdir -p parser
-          cp "$bundle"/*.json parser/
-          git add parser/manifest.json parser/parser_rules.json parser/address_rules.json
+          cp "$bundle"/* parser/
+          git add parser/manifest.json parser/manifest.sig parser/parser_rules.json parser/address_rules.json
           git commit -m "Publish verified parser rules $(jq -r .version parser/manifest.json)"
           git push origin "HEAD:refs/heads/$CHANNEL"

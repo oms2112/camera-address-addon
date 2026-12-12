@@ -88,9 +88,16 @@ final class PickupRuleSettings {
                             case "배송요청사항" -> "배송요청사항";
                             default -> "";
                         };
-                        if (!label.isEmpty()) output.append(label).append("  ").append(entry.getValue()).append('\n');
+                        if (!label.isEmpty()) output.append(label).append("  추출 성공 · •••\n");
                     }
                     if (!result.uncertain().isEmpty()) output.append("\n확인 필요 항목 ").append(result.uncertain().size()).append("개");
+                    if (BuildConfig.PICKUP_NODE_PROBE) {
+                        output.append("\n\n스키마 ").append(rules.schema).append("\n원문 범위 · 시작 포함, 끝 제외\n");
+                        for (var span : result.spans().subList(0, Math.min(40, result.spans().size()))) {
+                            output.append(span.field()).append("  ").append(span.start()).append("–").append(span.end()).append('\n');
+                        }
+                        output.append(String.join("\n", result.diagnostics()));
+                    }
                     new AlertDialog.Builder(activity).setTitle("분석 결과 · 규칙 " + PickupRuleStore.version())
                             .setMessage(output.toString()).setPositiveButton("닫기", (resultBox, index) -> show(activity)).show();
                 }).create();
@@ -105,7 +112,7 @@ final class PickupRuleSettings {
         for (int i = 0; i < names.length; i++) {
             String value = result.fields().get(prefix + suffixes[i]);
             if (value == null || value.isEmpty()) continue;
-            output.append(names[i]).append("  ").append(value).append('\n');
+            output.append(names[i]).append("  추출 성공 · •••\n");
             any = true;
         }
         if (!any) output.append("인식된 정보 없음\n");

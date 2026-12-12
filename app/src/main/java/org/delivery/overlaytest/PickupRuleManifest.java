@@ -13,6 +13,7 @@ final class PickupRuleManifest {
     static final int MAX_BYTES = 16384;
 
     final int version;
+    final int schema;
     final String date;
     final String changes;
     private final JSONObject files;
@@ -21,7 +22,8 @@ final class PickupRuleManifest {
         JSONObject json = new JSONObject(text);
         PickupRules.require(PickupRules.keys(json).equals(new HashSet<>(Arrays.asList(
                 "version", "schema", "minAppVersion", "updatedAt", "changes", "files"))));
-        PickupRules.require(PickupRules.integer(json, "schema") == PickupRules.SCHEMA);
+        schema = PickupRules.integer(json, "schema");
+        PickupRules.require(schema == PickupRules.SCHEMA || schema == PickupRules.CONTEXT_SCHEMA);
         version = PickupRules.integer(json, "version");
         PickupRules.require(version > 0 && compatible(appVersion, json.getString("minAppVersion")));
         date = json.getString("updatedAt");
@@ -55,6 +57,10 @@ final class PickupRuleManifest {
             hex.append(Character.forDigit(part & 15, 16));
         }
         PickupRules.require(files.getJSONObject(name).getString("sha256").equals(hex.toString()));
+    }
+
+    static boolean acceptsRemoteVersion(int candidate, int current, int highestAccepted) {
+        return candidate > current && candidate >= highestAccepted;
     }
 
     private static boolean compatible(String installed, String required) {

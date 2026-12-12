@@ -6,9 +6,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -23,10 +21,9 @@ final class DashboardSheet extends Dialog {
     final LinearLayout body;
     final ScrollView scroll;
     private final LinearLayout panel;
-    private final TextView handle;
+    private final LinearLayout footer;
     private Runnable save = () -> {};
     private java.util.function.BooleanSupplier dirty = () -> false;
-    private float dragStart;
 
     DashboardSheet(DashboardUi ui, String title, int icon, int tint) {
         super(ui.activity);
@@ -40,12 +37,6 @@ final class DashboardSheet extends Dialog {
         panel.setFocusableInTouchMode(true);
         panel.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
         setContentView(panel);
-        handle = new TextView(ui.activity);
-        handle.setBackground(ui.shape(ui.outline, 3, false));
-        var grab = new LinearLayout.LayoutParams(ui.dp(32), ui.dp(4));
-        grab.gravity = Gravity.CENTER_HORIZONTAL;
-        grab.bottomMargin = ui.dp(6);
-        panel.addView(handle, grab);
         LinearLayout header = new LinearLayout(ui.activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
         panel.addView(header);
@@ -60,51 +51,66 @@ final class DashboardSheet extends Dialog {
         close.setPadding(ui.dp(12), 0, ui.dp(12), 0);
         close.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_close, ui.ink, 24), null, null, null);
         header.addView(close, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        header.setOnTouchListener((view, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                dragStart = event.getRawY();
-                return true;
-            }
-            if (event.getActionMasked() == MotionEvent.ACTION_UP && event.getRawY() - dragStart > ui.dp(72)) requestClose();
-            return true;
-        });
         scroll = new ScrollView(ui.activity);
         scroll.setFillViewport(false);
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         body = column();
         body.setPadding(0, ui.dp(8), 0, ui.dp(12));
         scroll.addView(body);
+        footer = new LinearLayout(ui.activity);
+        footer.setPadding(0, ui.dp(6), 0, 0);
+        panel.addView(footer);
+        Button cancel = button("취소", ui.ink, ui.tonal, this::requestClose);
+        var cancelSize = new LinearLayout.LayoutParams(0, -2, 1);
+        cancelSize.setMarginEnd(ui.dp(8));
+        footer.addView(cancel, cancelSize);
         Button complete = button("수정 완료", Color.WHITE, DashboardUi.NAVY, () -> save.run());
-        panel.addView(complete, new LinearLayout.LayoutParams(-1, -2));
+        footer.addView(complete, new LinearLayout.LayoutParams(0, -2, 2));
         panel.requestFocus();
     }
 
     void open(Runnable save, java.util.function.BooleanSupplier dirty) {
         this.save = save;
         this.dirty = dirty;
-        var configuration = ui.activity.getResources().getConfiguration();
-        boolean full = configuration.screenHeightDp < 580 || configuration.fontScale >= 1.25f;
-        handle.setVisibility(full ? View.GONE : View.VISIBLE);
-        GradientDrawable shape = ui.shape(ui.surface, 0, false);
-        int corner = full ? 0 : ui.dp(24);
-        shape.setCornerRadii(new float[]{corner, corner, corner, corner, 0, 0, 0, 0});
-        panel.setBackground(shape);
+        panel.setBackgroundColor(ui.surface);
         var window = getWindow();
-        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        window.setGravity(Gravity.BOTTOM);
+        window.setBackgroundDrawable(new ColorDrawable(ui.surface));
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        window.setStatusBarColor(ui.surface);
         window.setNavigationBarColor(ui.surface);
+        window.getDecorView().setSystemUiVisibility(ui.activity.getWindow().getDecorView().getSystemUiVisibility());
         show();
-        int height = full ? -1 : Math.round(ui.dp(configuration.screenHeightDp) * .88f);
-        window.setLayout(-1, height);
-        if (!full) {
-            panel.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
-                android.graphics.Rect visible = new android.graphics.Rect();
-                panel.getWindowVisibleDisplayFrame(visible);
-                int target = Math.min(height, visible.height());
-                if (target > 0 && window.getAttributes().height != target) window.setLayout(-1, target);
-            });
+        window.setLayout(-1, -1);
+    }
+
+    void openCompact(Runnable save, EditText focused, boolean immediate) {
+        this.save = save;
+        footer.setVisibility(immediate ? View.GONE : View.VISIBLE);
+        panel.setBackground(ui.shape(ui.surface, 16, false));
+        panel.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(12));
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+        var window = getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setGravity(Gravity.CENTER);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | (focused == null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                : WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE));
+        if (focused != null) {
+            focused.requestFocus();
+            focused.setSelection(focused.length());
+        }
+        show();
+        int width = Math.min(ui.activity.getResources().getDisplayMetrics().widthPixels - ui.dp(32), ui.dp(420));
+        window.setLayout(width, -2);
+        if (focused != null) {
+            focused.postDelayed(() -> {
+                if (!isShowing()) return;
+                var keyboard = ui.activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
+                if (keyboard != null) keyboard.showSoftInput(focused, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            }, 180);
         }
     }
 

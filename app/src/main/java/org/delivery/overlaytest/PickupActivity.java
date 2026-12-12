@@ -27,11 +27,22 @@ public final class PickupActivity extends Activity {
     private final java.util.Set<String> supplied = new java.util.HashSet<>();
     private boolean binding;
     private boolean analyzed;
+    private boolean inferredRecipient;
+    private boolean partyReview;
+    private int recipientExtracted, senderExtracted, cargoExtracted;
+    private String cargoWeight = "";
+    private String packageSize = PickupCargoTest.SIZE;
+    private boolean packageConfirmed;
+    private boolean weightUncertain;
+    private boolean pinnedSender, pinnedSenderPreserved;
     private LinearLayout original;
-    private TextView analysisStatus, senderSummary, recipientSummary, cargoDetails;
+    private TextView analysisStatus, senderSummary, recipientSummary, senderState, recipientState, cargoDetails, startHint;
     private final Map<String, TextView> cargoTiles = new LinkedHashMap<>();
     private final Map<String, TextView> cargoValues = new LinkedHashMap<>();
-    private Button startFlow, flowStatusButton;
+    private final Map<String, android.view.View> cargoActions = new LinkedHashMap<>();
+    private Button startFlow, flowStatusButton, stopFlow;
+    private android.app.Dialog formDialog;
+    private final Runnable refreshActiveStatus = this::refreshSummary;
     private LinearLayout debug;
     private ScrollView scroll;
     private Button foldSource;
@@ -86,6 +97,8 @@ public final class PickupActivity extends Activity {
         title.setTextColor(ink);
         title.setPadding(ui.dp(8), 0, 0, 0);
         toolbar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        iconButton(toolbar, "고객 접수 양식 복사", R.drawable.ui_copy_form, ui.info, this::copyCustomerForm)
+                .setTooltipText("고객 접수 양식 복사");
         iconButton(toolbar, "접수 설정", R.drawable.ui_settings, ink, this::showPickupSettings);
         shell.addView(toolbar);
         shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -101,12 +114,14 @@ public final class PickupActivity extends Activity {
                 () -> showOriginal(original.getVisibility() != android.view.View.VISIBLE));
         analysisStatus = label(paste, "");
         analysisStatus.setTextSize(12);
+        analysisStatus.setOnClickListener(view -> { if (partyReview) showPartyReview(); });
         original = column();
         paste.addView(original);
         source = new EditText(this);
         source.setHint("고객이 보낸 내용을 여기에 붙여넣으세요");
         source.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        source.setLines(3);
+        source.setMinLines(2);
+        source.setMaxLines(4);
         source.setGravity(android.view.Gravity.TOP);
         source.setVerticalScrollBarEnabled(true);
         source.setFilters(new InputFilter[] {new InputFilter.LengthFilter(8000)});
@@ -130,19 +145,21 @@ public final class PickupActivity extends Activity {
         }
         LinearLayout sourceActions = new LinearLayout(this);
         original.addView(sourceActions);
-        pairButton(sourceActions, "붙여넣기", ink, tileColor, this::pasteSource);
-        pairButton(sourceActions, "정보 분석", android.graphics.Color.WHITE, 0xFFC8202C, this::analyze);
+        pairButton(sourceActions, "붙여넣기", ink, tileColor, R.drawable.ui_clipboard_paste, this::pasteSource);
+        pairButton(sourceActions, "정보 분석", android.graphics.Color.WHITE, 0xFFC8202C, R.drawable.ui_scan_text, this::analyze);
 
         party(page, "보내는 사람", "s");
         LinearLayout swapRow = new LinearLayout(this);
         swapRow.setGravity(android.view.Gravity.CENTER);
-        page.addView(swapRow);
-        smallAction(swapRow, "송수하인 바꾸기", R.drawable.ui_autorenew, this::swap, false);
+        var swapLayout = new LinearLayout.LayoutParams(-1, -2);
+        swapLayout.bottomMargin = -ui.dp(8);
+        page.addView(swapRow, swapLayout);
+        smallAction(swapRow, "송수하인 바꾸기", R.drawable.ui_arrow_swap, this::swap, false);
         party(page, "받는 사람", "r");
         LinearLayout cargo = card(page, "");
         LinearLayout cargoHeader = cardHeader(cargo, "화물정보", R.drawable.ui_box_add, ui.info, tileColor);
         LinearLayout cargoEditor = column();
-        iconButton(cargoHeader, "화물정보 수정", R.drawable.ui_edit, ink, () -> toggle(cargoEditor));
+        iconButton(cargoHeader, "화물정보 수정", R.drawable.ui_edit, ink, () -> openEditor("", null, null));
         for (int i = 0; i < 4; i += 2) {
             LinearLayout row = new LinearLayout(this);
             row.setBaselineAligned(false);
@@ -150,15 +167,22 @@ public final class PickupActivity extends Activity {
             for (int k = i; k < i + 2; k++) {
                 String name = PickupText.CARGO_FIELDS[k];
                 LinearLayout tile = column();
-                tile.setBackground(ui.shape(tileColor, 12, false));
+                cargoAction(tile, name, tileColor);
                 tile.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
                 var cell = new LinearLayout.LayoutParams(0, -1, 1);
                 cell.topMargin = ui.dp(6);
                 if (k == i) cell.setMarginEnd(ui.dp(8));
                 row.addView(tile, cell);
-                TextView key = label(tile, name);
+                LinearLayout caption = new LinearLayout(this);
+                caption.setGravity(android.view.Gravity.TOP);
+                tile.addView(caption);
+                TextView key = label(caption, name);
                 key.setTextSize(12);
                 key.setTextColor(muted);
+                key.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+                var editMark = new android.widget.ImageView(this);
+                editMark.setImageDrawable(ui.icon(R.drawable.ui_edit, muted));
+                caption.addView(editMark, new LinearLayout.LayoutParams(ui.dp(14), ui.dp(14)));
                 TextView value = label(tile, "");
                 value.setTextSize(17);
                 value.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
@@ -167,8 +191,9 @@ public final class PickupActivity extends Activity {
             }
         }
         cargoDetails = label(cargo, "");
-        cargo.addView(cargoEditor);
-        cargoEditor.setVisibility(android.view.View.GONE);
+        cargoDetails.setCompoundDrawablesRelative(null, null, ui.smallIcon(R.drawable.ui_edit, muted, 14), null);
+        cargoDetails.setCompoundDrawablePadding(ui.dp(5));
+        cargoAction(cargoDetails, "배송요청사항", ui.surface);
         for (String name : PickupText.CARGO_FIELDS) {
             field(cargoEditor, name, name + (required(name) ? " *" : ""));
             set(name, cargoDefault(name));
@@ -187,13 +212,30 @@ public final class PickupActivity extends Activity {
         footer.setBackgroundColor(ui.surface);
         footer.setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(8));
         shell.addView(footer, new LinearLayout.LayoutParams(-1, -2));
-        flowReport = label(footer, PickupFlow.status());
-        flowStatusButton = action(footer, "자동 입력 상태 보기", this::showFlowStatus);
+        startHint = label(footer, "");
+        startHint.setTextSize(12);
+        startHint.setTextColor(ui.warning);
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        footer.addView(statusRow);
+        flowReport = label(statusRow, "");
+        flowReport.setTextSize(12);
+        flowReport.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        flowStatusButton = new Button(this);
+        flowStatusButton.setText("상태 보기");
+        styleButton(flowStatusButton, ui.info, android.graphics.Color.TRANSPARENT);
+        flowStatusButton.setOnClickListener(view -> showFlowStatus());
+        statusRow.addView(flowStatusButton);
+        stopFlow = new Button(this);
+        stopFlow.setText("중단");
+        styleButton(stopFlow, ui.accent, ui.surface);
+        stopFlow.setOnClickListener(view -> { PickupFlow.stop(); refreshSummary(); });
+        statusRow.addView(stopFlow);
         startFlow = action(footer, "스마일 마스터 자동 입력 시작", () -> confirmFlow(false));
         styleButton(startFlow, android.graphics.Color.WHITE, DashboardUi.NAVY);
         startFlow.setCompoundDrawablePadding(ui.dp(6));
         startFlow.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_play, android.graphics.Color.WHITE, 20), null, null, null);
-        if (BuildConfig.PICKUP_NODE_PROBE) {
+        if (BuildConfig.DEBUG || BuildConfig.PICKUP_NODE_PROBE && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
             debug = column();
             debug.setVisibility(android.view.View.GONE);
             page.addView(debug);
@@ -242,7 +284,19 @@ public final class PickupActivity extends Activity {
         if (fixedParty != null || fixedError != null) reviewFixedParty();
     }
 
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) refreshSummary();
+    }
+
+    @Override protected void onPause() {
+        fixedHandler.removeCallbacks(refreshActiveStatus);
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
+        if (formDialog != null) formDialog.dismiss();
+        fixedHandler.removeCallbacks(refreshActiveStatus);
         fixedHandler.removeCallbacks(fixedCapture);
         PickupNodeProbe.hideCountdown(fixedCapture);
         fixedParty = null;
@@ -326,6 +380,7 @@ public final class PickupActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(fixedRecipient ? "받는 사람 정보 확인" : "보내는 사람 정보 확인")
                 .setMessage(party[0] + " · " + displayPhone(party[1]) + "\n" + party[3] + " " + party[4])
                 .setNegativeButton("취소", null).setPositiveButton("카드에 적용", (box, which) -> {
+                    if (prefix.equals("s")) pinnedSender = true;
                     for (int i = 0; i < PickupText.PARTY_FIELDS.length; i++) {
                         String key = prefix + PickupText.PARTY_FIELDS[i];
                         set(key, party[i]);
@@ -350,6 +405,14 @@ public final class PickupActivity extends Activity {
 
     private void confirmFlow(boolean optionsOnly) {
         if (PickupFlow.active()) return;
+        if (!optionsOnly && needsSizeReview()) {
+            openEditor("", null, null);
+            return;
+        }
+        if (!optionsOnly && partyReview) {
+            showPartyReview();
+            return;
+        }
         if (!Activation.active(this)) {
             Toast.makeText(this, "사용 기간을 확인해 주세요.", Toast.LENGTH_SHORT).show();
             return;
@@ -383,16 +446,19 @@ public final class PickupActivity extends Activity {
         }
         String name = get("상품명");
         String amount = cargoValue("화물가액").replace(",", "").replaceFirst("원$", "").trim();
-        String request = PickupCargoTest.requestOption(cargoValue("배송요청사항"));
+        String request = cargoValue("배송요청사항");
         String quantity = cargoValue("박스 수량");
         String payment = cargoValue("운임구분");
         if (name.isEmpty() || name.length() > 20) { flowError("상품명", "상품명을 1~20자로 입력하세요."); return; }
         if (!amount.matches("[0-9]{1,9}")) { flowError("화물가액", "원 단위 숫자를 확인하세요."); return; }
-        if (request == null) { flowError("배송요청사항", "스마일 마스터 목록의 요청사항을 선택해 주세요."); return; }
+        if (PickupCargoTest.requestOption(request) == null && request.length() > PickupCargoTest.REQUEST_MAX_LENGTH) {
+            openEditor("", "배송요청사항", "스마일 마스터 기타 요청사항은 20자까지 입력할 수 있습니다. 원문을 확인하고 직접 수정해 주세요.");
+            return;
+        }
         if (!quantity.matches("[1-9][0-9]{0,3}")) { flowError("박스 수량", "박스 수량을 확인하세요."); return; }
         if (!payment.matches("선불|현불|착불")) { flowError("운임구분", "선불 또는 착불을 선택하세요."); return; }
         var draft = new PickupFlow.Draft(parties, get("s기본주소"), get("s상세주소"), get("r기본주소"), get("r상세주소"),
-                name, amount, request, quantity, freshFood.isChecked(), specialService.isChecked(), payment.equals("착불"));
+                name, amount, request, quantity, packageSize, freshFood.isChecked(), specialService.isChecked(), payment.equals("착불"));
         new AlertDialog.Builder(this).setTitle(optionsOnly ? "화물 옵션·운임 단독 진단" : "접수 자동 입력 시작")
                 .setMessage(optionsOnly ? "양쪽 주소와 상품명·규격·가액·배송요청사항을 미리 채우고 12초 안에 스마일 마스터로 돌아가세요."
                         : "확인한 정보로 자동 입력과 운임계산을 진행합니다. 기존 입력값이 다르면 멈춥니다. 운임 확인과 실제 접수는 직접 진행하세요.")
@@ -406,11 +472,7 @@ public final class PickupActivity extends Activity {
     }
 
     private void flowError(String key, String message) {
-        EditText input = inputs.get(key);
-        editors.get(key).setVisibility(android.view.View.VISIBLE);
-        input.setError(message);
-        input.requestFocus();
-        input.post(() -> input.requestRectangleOnScreen(new android.graphics.Rect(0, 0, input.getWidth(), input.getHeight())));
+        openEditor(key.startsWith("s") || key.startsWith("r") ? key.substring(0, 1) : "", key, message);
     }
 
     private void confirmAddressTest(boolean resume, boolean both) {
@@ -447,18 +509,19 @@ public final class PickupActivity extends Activity {
         LinearLayout editor = column();
         LinearLayout head = cardHeader(party, title, R.drawable.ui_person,
                 sender ? 0xFFC8202C : 0xFF2563EB, sender ? 0xFFFCE9EC : 0xFFEAF1FF);
-        iconButton(head, title + " 수정", R.drawable.ui_edit, ink, () -> toggle(editor));
+        iconButton(head, title + " 수정", R.drawable.ui_edit, ink, () -> openEditor(prefix, null, null));
+        TextView state = label(party, "");
+        state.setTextSize(12);
+        if (sender) senderState = state; else recipientState = state;
         TextView summary = label(party, "");
         if (prefix.equals("s")) senderSummary = summary; else recipientSummary = summary;
         LinearLayout buttons = new LinearLayout(this);
         party.addView(buttons);
-        smallAction(buttons, "고정송수하주", R.drawable.ui_person, () -> showFixedParty(sender), sender);
+        smallAction(buttons, "고정송수하주", R.drawable.ui_contact, () -> showFixedParty(sender), sender);
         if (prefix.equals("s")) {
-            smallAction(buttons, "불러오기", R.drawable.ui_database_restore, this::chooseSender, true);
-            smallAction(buttons, "저장", R.drawable.ui_check, this::offerSaveSender, true);
+            smallAction(buttons, "불러오기", R.drawable.ui_folder_open, this::chooseSender, true);
+            smallAction(buttons, "저장", R.drawable.ui_save, this::offerSaveSender, true);
         }
-        party.addView(editor);
-        editor.setVisibility(android.view.View.GONE);
         for (String name : PickupText.PARTY_FIELDS) {
             field(editor, prefix + name, name + (required(prefix + name) ? " *" : " (선택)"));
         }
@@ -489,6 +552,7 @@ public final class PickupActivity extends Activity {
                     String key = "sender" + index + "_";
                     if (!presets.getString(key + "이름", "").isEmpty()) {
                         fillPreset(key, PickupText.PARTY_FIELDS, "s");
+                        pinnedSender = true;
                         for (String field : PickupText.PARTY_FIELDS) manual.add("s" + field);
                         refreshSummary();
                     }
@@ -560,25 +624,114 @@ public final class PickupActivity extends Activity {
             return;
         }
         PickupText.Result result = PickupText.parse(source.getText().toString(), rules);
-        uncertainFields = result.uncertain();
-        supplied.clear();
-        supplied.addAll(result.fields().keySet());
-        changes.clear();
-        changes.putAll(result.changes());
+        boolean replaceSender = !pinnedSender && hasParty(result, "s") && needsPartyConfirmation(result, "s");
+        boolean replaceReceiver = !result.ambiguousParties() && hasParty(result, "r") && needsPartyConfirmation(result, "r");
+        if (replaceSender || replaceReceiver) {
+            String target = replaceSender && replaceReceiver ? "보내는 사람·받는 사람"
+                    : replaceSender ? "보내는 사람" : "받는 사람";
+            new AlertDialog.Builder(this).setTitle(target + " 정보 바꾸기")
+                    .setMessage("기존 카드와 새 문자 내용을 확인해 주세요. 새 정보로 바꾸면 문자에 없는 " + target + " 항목은 비워집니다.")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("새 정보로 바꾸기", (dialog, which) -> applyAnalysis(result, replaceSender, replaceReceiver))
+                    .show();
+            return;
+        }
+        applyAnalysis(result, false, false);
+    }
+
+    private boolean hasParty(PickupText.Result result, String role) {
+        for (String name : PickupText.PARTY_FIELDS) if (result.fields().containsKey(role + name)) return true;
+        return false;
+    }
+
+    private boolean needsPartyConfirmation(PickupText.Result result, String role) {
+        boolean existing = false, omitted = false, conflict = false;
+        for (String field : PickupText.PARTY_FIELDS) {
+            String key = role + field, current = get(key), incoming = result.fields().get(key);
+            if (current.isEmpty()) continue;
+            existing = true;
+            if (incoming == null) omitted = true;
+            else if (field.contains("전화번호")) {
+                conflict |= !PickupText.normalizedPhone(current).equals(PickupText.normalizedPhone(incoming));
+            } else conflict |= !current.equals(incoming);
+        }
+        if (!existing) return false;
+        String phone = PickupText.normalizedPhone(get(role + "전화번호1"));
+        boolean samePerson = !phone.isEmpty() && phone.equals(result.fields().get(role + "전화번호1"))
+                || !get(role + "이름").isEmpty() && get(role + "이름").equals(result.fields().get(role + "이름"))
+                && !get(role + "기본주소").isEmpty() && get(role + "기본주소").equals(result.fields().get(role + "기본주소"));
+        return conflict || omitted && !samePerson;
+    }
+
+    private void applyAnalysis(PickupText.Result result, boolean replaceSender, boolean replaceRecipient) {
+        var review = new java.util.HashSet<>(uncertainFields);
+        partyReview = result.ambiguousParties();
+        inferredRecipient = result.inferredRecipient();
+        recipientExtracted = senderExtracted = cargoExtracted = 0;
+        String detectedWeight = result.fields().getOrDefault("화물중량", "");
+        boolean unclearWeight = result.uncertain().contains("화물중량");
+        if (!cargoWeight.equals(detectedWeight) || weightUncertain != unclearWeight) packageConfirmed = false;
+        cargoWeight = detectedWeight;
+        weightUncertain = unclearWeight;
+        pinnedSenderPreserved = pinnedSender && hasParty(result, "s");
         analyzed = true;
-        for (var entry : inputs.entrySet()) {
-            String key = entry.getKey();
-            if (!manual.contains(key)) {
-                set(key, PickupText.resolve(result, key, get(key), false, cargoDefault(key)));
+        for (String key : inputs.keySet()) {
+            boolean received = result.fields().containsKey(key);
+            boolean receiverField = key.startsWith("r"), senderField = key.startsWith("s");
+            if (senderField && pinnedSender) continue;
+            if (replaceRecipient && receiverField || replaceSender && senderField) {
+                manual.remove(key);
+                supplied.remove(key);
+                changes.remove(key);
+                review.remove(key);
+                if (!received) set(key, "");
+            }
+            if (result.uncertain().contains(key)) review.add(key);
+            else if (received) review.remove(key);
+            if (received && (!manual.contains(key) || get(key).equals(result.fields().get(key)))) {
+                if (receiverField) recipientExtracted++;
+                else if (senderField) senderExtracted++;
+                else cargoExtracted++;
+                String value = result.fields().get(key);
+                if (key.equals("상품명") && !cargoWeight.isEmpty() && !weightUncertain
+                        && !value.matches("(?is).*\\d\\s*(?:kg|킬로그램|킬로|키로|그램|g).*")) {
+                    value += " " + cargoWeight + "kg";
+                }
+                set(key, value);
+                supplied.add(key);
+                var change = result.changes().get(key);
+                if (change == null) changes.remove(key); else changes.put(key, change);
             }
         }
-        validateFields(result.uncertain());
+        uncertainFields = review;
+        validateFields(uncertainFields);
+        var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(source.getWindowToken(), 0);
+        source.clearFocus();
         showOriginal(false);
         refreshSummary();
-        Toast.makeText(this, "분석한 내용을 아래에서 확인하고 수정하세요.", Toast.LENGTH_SHORT).show();
+        if (partyReview) showPartyReview();
+    }
+
+    private void showPartyReview() {
+        var dialog = new AlertDialog.Builder(this).setTitle("송수하인 구분 확인 필요")
+                .setMessage("여러 사람의 정보가 있어 역할을 자동으로 정하지 않았습니다. 원문에 보내는 사람과 받는 사람을 표시해 다시 분석하거나, 각 카드에서 정보를 확인하고 직접 입력해 주세요.")
+                .setNegativeButton("닫기", null)
+                .setPositiveButton("원문 확인", (box, which) -> showOriginal(true));
+        if (!partyMissing("s") && !partyMissing("r")) {
+            dialog.setNeutralButton("카드 확인 완료", (box, which) -> {
+                partyReview = false;
+                refreshSummary();
+            });
+        }
+        dialog.show();
     }
 
     private void swap() {
+        inferredRecipient = false;
+        pinnedSender = false;
+        pinnedSenderPreserved = false;
+        recipientExtracted = senderExtracted = cargoExtracted = 0;
         for (String name : PickupText.PARTY_FIELDS) {
             String sender = get("s" + name);
             set("s" + name, get("r" + name));
@@ -593,23 +746,21 @@ public final class PickupActivity extends Activity {
         boolean valid = true;
         for (var item : inputs.entrySet()) {
             String key = item.getKey();
-            String value = get(key);
-            String issue = null;
-            if (uncertain.contains(key) && !manual.contains(key))
-                issue = "내용을 확인해 주세요.";
-            else if (required(key) && value.isEmpty()) issue = "필수 입력 항목입니다.";
-            else if (!value.isEmpty() && key.contains("전화번호") && PickupText.normalizedPhone(value).isEmpty())
-                issue = "전화번호 형식을 확인하세요.";
-            else if (!value.isEmpty() && key.equals("운임구분") && !value.matches("선불|현불|착불"))
-                issue = "선불 또는 착불을 입력하세요.";
-            else if (!value.isEmpty() && key.equals("박스 수량") && !value.matches("[1-9][0-9]{0,3}"))
-                issue = "1~9999 사이의 수량을 입력하세요.";
-            else if (!value.isEmpty() && key.equals("화물가액") && !value.replace(",", "").matches("[0-9]{1,9}"))
-                issue = "원 단위 숫자를 입력하세요.";
+            String issue = uncertain.contains(key) && !manual.contains(key) ? "내용을 확인해 주세요."
+                    : fieldIssue(key, get(key));
             item.getValue().setError(issue);
             valid &= issue == null;
         }
         return valid;
+    }
+
+    private String fieldIssue(String key, String value) {
+        if (value.isEmpty()) return required(key) ? "필수 입력 항목입니다." : null;
+        if (key.contains("전화번호") && PickupText.normalizedPhone(value).isEmpty()) return "전화번호 형식을 확인하세요.";
+        if (key.equals("운임구분") && !value.matches("선불|현불|착불")) return "선불 또는 착불을 입력하세요.";
+        if (key.equals("박스 수량") && !value.matches("[1-9][0-9]{0,3}")) return "1~9999 사이의 수량을 입력하세요.";
+        if (key.equals("화물가액") && !value.replace(",", "").matches("[0-9]{1,9}")) return "원 단위 숫자를 입력하세요.";
+        return null;
     }
 
     private boolean required(String key) {
@@ -663,8 +814,8 @@ public final class PickupActivity extends Activity {
             return;
         }
         String amount = cargoValue("화물가액").replace(",", "").replaceFirst("원$", "").trim();
-        String request = PickupCargoTest.requestOption(cargoValue("배송요청사항"));
-        if (!amount.matches("[0-9]{1,9}") || request == null) {
+        String request = cargoValue("배송요청사항");
+        if (!amount.matches("[0-9]{1,9}")) {
             EditText invalid = inputs.get(!amount.matches("[0-9]{1,9}") ? "화물가액" : "배송요청사항");
             invalid.setError("입력값을 직접 확인해 주세요.");
             invalid.requestFocus();
@@ -676,7 +827,7 @@ public final class PickupActivity extends Activity {
                 .setMessage("화물가액 " + amount + "원\n배송요청사항 " + request
                         + "\n\n스마일 마스터에서 개인택배접수를 열어두세요. 12초 뒤 테스트합니다.")
                 .setNegativeButton("취소", null).setPositiveButton("시작", (dialog, which) ->
-                        PickupCargoTest.start(name, amount, request))
+                        PickupCargoTest.start(name, amount, request, packageSize))
                 .show();
     }
 
@@ -735,6 +886,17 @@ public final class PickupActivity extends Activity {
         });
     }
 
+    private void copyCustomerForm() {
+        var clipboard = getSystemService(android.content.ClipboardManager.class);
+        if (clipboard == null) {
+            Toast.makeText(this, "클립보드를 사용할 수 없습니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("고객 접수 양식", PickupText.CUSTOMER_FORM));
+        if (android.os.Build.VERSION.SDK_INT < 33)
+            Toast.makeText(this, "고객 접수 양식을 복사했습니다.", Toast.LENGTH_SHORT).show();
+    }
+
     private void pasteSource() {
         var clipboard = getSystemService(android.content.ClipboardManager.class);
         var clip = clipboard == null ? null : clipboard.getPrimaryClip();
@@ -758,9 +920,22 @@ public final class PickupActivity extends Activity {
             review |= state.equals("확인 필요");
         }
         analysisStatus.setVisibility(analyzed ? android.view.View.VISIBLE : android.view.View.GONE);
+        analysisStatus.setClickable(partyReview);
         analysisStatus.setTextColor(missing || review ? ui.warning : muted);
-        analysisStatus.setText(missing ? "필수 정보 확인 필요"
-                : review ? "확인이 필요한 항목이 있습니다." : "문자 분석 완료");
+        var counts = new java.util.ArrayList<String>();
+        if (pinnedSenderPreserved) counts.add("고정 송하인 유지");
+        if (senderExtracted > 0) counts.add("보내는 사람 " + senderExtracted + "개");
+        if (recipientExtracted > 0) counts.add((inferredRecipient ? "받는 사람으로 분류 " : "받는 사람 ") + recipientExtracted + "개");
+        if (cargoExtracted > 0) counts.add("화물정보 " + cargoExtracted + "개");
+        String resultStatus = partyReview ? "여러 사람의 정보가 있어 송수하인 구분 확인 필요"
+                : counts.isEmpty() ? "새로 반영된 정보 없음" : String.join(" · ", counts);
+        String senderPhone = PickupText.normalizedPhone(get("s전화번호1"));
+        boolean samePhone = !senderPhone.isEmpty()
+                && senderPhone.equals(PickupText.normalizedPhone(get("r전화번호1")));
+        if (review && !partyReview) resultStatus += " · 확인할 항목 있음";
+        if (samePhone) resultStatus += "\\n송수하인 전화번호가 같습니다. 확인해 주세요.";
+        analysisStatus.setTextColor(missing || review || partyReview || samePhone ? ui.warning : muted);
+        analysisStatus.setText(resultStatus);
         summarizeParty(senderSummary, "s");
         summarizeParty(recipientSummary, "r");
         for (var tile : cargoTiles.entrySet()) {
@@ -770,27 +945,483 @@ public final class PickupActivity extends Activity {
                 value = java.text.NumberFormat.getIntegerInstance(java.util.Locale.KOREA).format(Long.parseLong(value)) + "원";
             if (name.equals("박스 수량") && !value.isEmpty()) value += "박스";
             String origin = provenance(name);
-            tile.getValue().setText(name + ("기본값".equals(origin) ? " · 기본값" : ""));
+            String shortOrigin = origin.startsWith("고객 정정") || origin.equals("고객 제공")
+                    ? "문자 분석" : origin;
+            tile.getValue().setText(name + (shortOrigin.isEmpty() ? "" : " · " + shortOrigin));
+            tile.getValue().setTextColor(origin.equals("확인 필요") ? ui.warning : muted);
             TextView display = cargoValues.get(name);
             display.setText(value.isEmpty() ? "미입력" : value);
             display.setTextColor(value.isEmpty() ? muted : name.equals("운임구분")
                     ? ("착불".equals(value) ? 0xFFC8202C : 0xFF2563EB) : ink);
-            display.setContentDescription(name + " " + display.getText()
+            cargoActions.get(name).setContentDescription(name + " 수정, " + display.getText()
                     + (origin.isEmpty() ? "" : " " + origin));
         }
         String request = cargoValue("배송요청사항");
         String requestState = provenance("배송요청사항");
-        cargoDetails.setText("박스 규격 · " + PickupCargoTest.SIZE + " (자동 선택)\n"
-                + "신선식품 " + (freshFood.isChecked() ? "사용" : "미사용")
-                + " · " + (specialService.isChecked() ? "특화" : "일반")
+        boolean freshReview = java.util.regex.Pattern.compile("김치|과일|채소|냉장|냉동|사과|배추|딸기|포도|귤")
+                .matcher(get("상품명")).find();
+        cargoDetails.setText((cargoWeight.isEmpty() ? "" : "중량 " + cargoWeight + "kg · ")
+                + (needsSizeReview() ? "규격 확인 필요" : packageSize)
+                + (freshReview ? " · 신선식품 여부 확인" : "") + " · "
+                + (specialService.isChecked() ? "특화" : "일반")
+                + (freshFood.isChecked() ? " · 신선식품" : " · 신선식품 꺼짐")
                 + "\n배송요청 · " + (request.isEmpty() ? "확인 필요" : request)
                 + (requestState.isEmpty() ? "" : " · " + requestState));
+        cargoDetails.setContentDescription("배송요청사항 수정, " + (request.isEmpty() ? "미입력" : request)
+                + (requestState.isEmpty() ? "" : ", " + requestState));
+        updatePartyState("s", senderState);
+        updatePartyState("r", recipientState);
+        boolean running = PickupFlow.active();
         boolean recent = PickupFlow.hasWork();
-        flowReport.setVisibility(recent ? android.view.View.VISIBLE : android.view.View.GONE);
+        ((android.view.View) flowReport.getParent()).setVisibility(recent ? android.view.View.VISIBLE : android.view.View.GONE);
         flowStatusButton.setVisibility(recent ? android.view.View.VISIBLE : android.view.View.GONE);
-        flowReport.setText(PickupFlow.status());
-        startFlow.setEnabled(!missing && !PickupFlow.active());
+        stopFlow.setVisibility(running ? android.view.View.VISIBLE : android.view.View.GONE);
+        flowReport.setText(running ? PickupFlow.status() : "이전 자동 입력 기록");
+        String missingFields = missingFields();
+        startHint.setText(missing ? missingFields + " 입력 필요" : needsSizeReview()
+                ? "중량과 박스 크기를 확인해 규격을 직접 선택해 주세요."
+                : review ? "확인 필요한 항목을 검토해 주세요." : "");
+        startHint.setVisibility(!running && (missing || review || needsSizeReview()) ? android.view.View.VISIBLE : android.view.View.GONE);
+        startFlow.setText(running ? "자동 입력 진행 중" : "스마일 마스터 자동 입력 시작");
+        startFlow.setEnabled(!missing && !running && !partyReview);
         startFlow.setAlpha(startFlow.isEnabled() ? 1f : .48f);
+        fixedHandler.removeCallbacks(refreshActiveStatus);
+        if (running && hasWindowFocus()) fixedHandler.postDelayed(refreshActiveStatus, 750);
+    }
+
+    private boolean needsSizeReview() {
+        return (!cargoWeight.isEmpty() || weightUncertain) && !packageConfirmed;
+    }
+
+    private EditText requestEditor(DashboardSheet sheet, Map<String, EditText> draft) {
+        String key = "배송요청사항";
+        var group = sheet.group(sheet.body);
+        Button chooser = sheet.button(key, ink, tileColor, () -> {});
+        group.addView(chooser);
+        LinearLayout customFields = sheet.group(group);
+        EditText input = draftField(sheet, customFields, draft, key, "요청사항 직접 입력",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 2);
+        String current = cargoValue(key);
+        input.setText(current);
+        String option = PickupCargoTest.requestOption(current);
+        boolean custom = option == null;
+        String[] customText = {custom ? current : ""};
+        customFields.setVisibility(custom ? android.view.View.VISIBLE : android.view.View.GONE);
+        chooser.setText(key + " · " + (custom ? "기타 (직접 입력)" : option));
+        chooser.setOnClickListener(v -> {
+            String[] choices = java.util.Arrays.copyOf(PickupCargoTest.REQUEST_OPTIONS,
+                    PickupCargoTest.REQUEST_OPTIONS.length + 1);
+            choices[choices.length - 1] = "기타 (직접 입력)";
+            new AlertDialog.Builder(this).setTitle(key).setItems(choices, (dialog, index) -> {
+                if (customFields.getVisibility() == android.view.View.VISIBLE) customText[0] = input.getText().toString();
+                boolean other = index == choices.length - 1;
+                input.setText(other ? customText[0] : choices[index]);
+                customFields.setVisibility(other ? android.view.View.VISIBLE : android.view.View.GONE);
+                chooser.setText(key + " · " + choices[index]);
+                if (other) input.requestFocus();
+            }).show();
+        });
+        return input;
+    }
+
+
+
+    private void cargoAction(android.view.View target, String key, int background) {
+        target.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x225A7086),
+                ui.shape(background, 12, false), ui.shape(android.graphics.Color.WHITE, 12, false)));
+        target.setFocusable(true);
+        target.setOnClickListener(view -> openCargoItem(key));
+        cargoActions.put(key, target);
+    }
+
+    private void openCargoItem(String key) {
+        if (formDialog != null) return;
+        DashboardSheet sheet = new DashboardSheet(ui, key + " 수정", R.drawable.ui_edit, ui.info);
+        formDialog = sheet;
+        sheet.setOnDismissListener(dialog -> formDialog = null);
+        if (key.equals("운임구분")) {
+            addPayment(sheet, new String[]{cargoValue(key)}, value -> {
+                commitCargoItem(key, value);
+                sheet.dismiss();
+            });
+            sheet.openCompact(() -> {}, null, true);
+            return;
+        }
+        Map<String, EditText> draft = new LinkedHashMap<>();
+        EditText input;
+        if (key.equals("박스 수량")) {
+            addQuantity(sheet, draft);
+            input = draft.get(key);
+        } else if (key.equals("배송요청사항")) {
+            input = requestEditor(sheet, draft);
+        } else {
+            boolean money = key.equals("화물가액");
+            int type = money ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT;
+            input = draftField(sheet, sheet.body, draft, key, key, type, 1);
+            if (money) {
+                input.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789,"));
+                input.setRawInputType(InputType.TYPE_CLASS_NUMBER);
+                sheet.suffix(input, "원");
+                formatCargoAmount(input);
+            }
+        }
+        sheet.openCompact(() -> {
+            String value = draftValue(key, input);
+            String problem = fieldIssue(key, value);
+            if (problem != null) {
+                sheet.outline(input, true);
+                input.setError(problem);
+                input.requestFocus();
+                return;
+            }
+            commitCargoItem(key, value);
+            sheet.dismiss();
+        }, key.equals("박스 수량") || key.equals("배송요청사항") ? null : input, false);
+    }
+
+    private void commitCargoItem(String key, String value) {
+        if (!value.equals(get(key)) || uncertainFields.contains(key)) {
+            set(key, value);
+            manual.add(key);
+        }
+        refreshSummary();
+    }
+
+    private String missingFields() {
+        var missing = new java.util.ArrayList<String>();
+        if (partyMissing("s")) missing.add("보내는 사람");
+        if (partyMissing("r")) missing.add("받는 사람");
+        if (get("상품명").isEmpty()) missing.add("상품명");
+        return String.join(" · ", missing);
+    }
+
+    private boolean partyMissing(String prefix) {
+        return get(prefix + "이름").isEmpty() || get(prefix + "전화번호1").isEmpty() || get(prefix + "기본주소").isEmpty();
+    }
+
+    private void updatePartyState(String prefix, TextView output) {
+        var fields = new java.util.ArrayList<String>();
+        for (String name : new String[]{"이름", "전화번호1", "기본주소"}) {
+            if (get(prefix + name).isEmpty()) fields.add(name);
+        }
+        boolean review = false;
+        for (String name : PickupText.PARTY_FIELDS) {
+            String key = prefix + name;
+            String value = get(key);
+            review |= uncertainFields.contains(key) && !manual.contains(key)
+                    || name.startsWith("전화번호") && !value.isEmpty() && PickupText.normalizedPhone(value).isEmpty();
+        }
+        boolean complete = fields.isEmpty() && !review;
+        output.setText(complete ? "필수 정보 입력 완료" : fields.isEmpty()
+                ? "필수 정보 확인 필요" : String.join(" · ", fields) + " 입력 필요");
+        output.setTextColor(complete ? (ui.surface == android.graphics.Color.WHITE ? 0xFF15803D : 0xFF86EFAC) : ui.warning);
+    }
+
+    private void openEditor(String prefix, String errorKey, String error) {
+        if (formDialog != null) return;
+        boolean cargo = prefix.isEmpty(), sender = prefix.equals("s");
+        String title = cargo ? "화물정보 수정" : sender ? "보내는 사람 수정" : "받는 사람 수정";
+        DashboardSheet sheet = new DashboardSheet(ui, title, cargo ? R.drawable.ui_box_add : R.drawable.ui_person,
+                sender ? ui.accent : ui.info);
+        Map<String, EditText> draft = new LinkedHashMap<>();
+        String[] payment = {get("운임구분")};
+        String[] selectedSize = {packageSize};
+        boolean[] confirmedSize = {packageConfirmed};
+        Switch fresh = null, special = null;
+        if (cargo) {
+            draftField(sheet, sheet.body, draft, "상품명", "상품명", InputType.TYPE_CLASS_TEXT, 1);
+            EditText amount = draftField(sheet, sheet.body, draft, "화물가액", "화물가액", InputType.TYPE_CLASS_NUMBER, 1);
+            amount.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789,"));
+            amount.setRawInputType(InputType.TYPE_CLASS_NUMBER);
+            sheet.suffix(amount, "원");
+            formatCargoAmount(amount);
+            if (provenance("화물가액").equals("기본값")) {
+                TextView note = sheet.text("기본 설정값입니다. 고객이 신고한 가액을 확인하세요.", 12);
+                note.setTextColor(ui.warning);
+                sheet.group(sheet.body).addView(note);
+            }
+            addQuantity(sheet, draft);
+            addPayment(sheet, payment);
+            Button size = sheet.button("박스 규격 · " + (needsSizeReview() ? "확인 필요" : packageSize),
+                    ink, tileColor, () -> {});
+            size.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("실제 중량과 크기에 맞는 규격")
+                    .setSingleChoiceItems(PickupCargoTest.SIZES, confirmedSize[0]
+                            ? java.util.Arrays.asList(PickupCargoTest.SIZES).indexOf(selectedSize[0]) : -1,
+                            (dialog, index) -> {
+                                String choice = PickupCargoTest.SIZES[index];
+                                int limit = Integer.parseInt(choice.substring(0, choice.indexOf("kg")));
+                                if (!cargoWeight.isEmpty() && new java.math.BigDecimal(cargoWeight)
+                                        .compareTo(java.math.BigDecimal.valueOf(limit)) > 0) {
+                                    dialog.dismiss();
+                                    new AlertDialog.Builder(this).setMessage("추출된 중량 " + cargoWeight
+                                            + "kg이 이 규격의 허용 중량을 초과합니다.")
+                                            .setPositiveButton("확인", null).show();
+                                    return;
+                                }
+                                selectedSize[0] = choice;
+                                confirmedSize[0] = true;
+                                size.setText("박스 규격 · " + choice);
+                                dialog.dismiss();
+                            }).setNegativeButton("취소", null).show());
+            sheet.group(sheet.body).addView(size);
+            requestEditor(sheet, draft);
+            fresh = sheet.toggle(sheet.body, "신선식품", R.drawable.ui_fresh, freshFood.isChecked());
+            special = sheet.toggle(sheet.body, "특화 배송", R.drawable.ui_box_add, specialService.isChecked());
+        } else {
+            draftField(sheet, sheet.body, draft, prefix + "이름", "이름", InputType.TYPE_CLASS_TEXT, 1);
+            LinearLayout phones = new LinearLayout(this);
+            sheet.body.addView(phones, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout[] columns = {column(), column()};
+            for (int i = 0; i < columns.length; i++) {
+                phones.addView(columns[i]);
+                String name = "전화번호" + (i + 1);
+                draftField(sheet, columns[i], draft, prefix + name, name, InputType.TYPE_CLASS_PHONE, 1);
+            }
+            boolean initialWide = getResources().getConfiguration().screenWidthDp >= 360
+                    && getResources().getConfiguration().fontScale < 1.23f;
+            layoutPhoneFields(phones, columns, initialWide);
+            phones.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                boolean wide = right - left >= ui.dp(328) && getResources().getConfiguration().fontScale < 1.23f;
+                if ((phones.getOrientation() == LinearLayout.HORIZONTAL) != wide) {
+                    phones.post(() -> layoutPhoneFields(phones, columns, wide));
+                }
+            });
+            int addressInput = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+            draftField(sheet, sheet.body, draft, prefix + "기본주소", "기본주소", addressInput, 2);
+            draftField(sheet, sheet.body, draft, prefix + "상세주소", "상세주소", addressInput, 2);
+        }
+        Switch newFresh = fresh, newSpecial = special;
+        formDialog = sheet;
+        sheet.setOnDismissListener(dialog -> formDialog = null);
+        sheet.open(() -> {
+            for (var entry : draft.entrySet()) {
+                String key = entry.getKey();
+                String value = draftValue(key, entry.getValue());
+                if (!value.equals(get(key)) || key.equals(errorKey) && !value.isEmpty()) {
+                    set(key, value);
+                    manual.add(key);
+                }
+            }
+            if (cargo) {
+                packageSize = selectedSize[0];
+                packageConfirmed = confirmedSize[0];
+                if (!payment[0].equals(get("운임구분"))) {
+                    set("운임구분", payment[0]);
+                    manual.add("운임구분");
+                }
+                freshFood.setChecked(newFresh.isChecked());
+                specialService.setChecked(newSpecial.isChecked());
+            }
+            sheet.dismiss();
+            refreshSummary();
+        }, () -> {
+            if (cargo && (!selectedSize[0].equals(packageSize) || confirmedSize[0] != packageConfirmed
+                    || !payment[0].equals(get("운임구분")) || newFresh.isChecked() != freshFood.isChecked()
+                    || newSpecial.isChecked() != specialService.isChecked())) return true;
+            for (var entry : draft.entrySet()) {
+                if (!draftValue(entry.getKey(), entry.getValue()).equals(get(entry.getKey()))) return true;
+            }
+            return false;
+        });
+        EditText invalid = draft.get(errorKey);
+        if (invalid != null) {
+            sheet.outline(invalid, true);
+            invalid.setError(error);
+            invalid.requestFocus();
+            invalid.post(() -> invalid.requestRectangleOnScreen(
+                    new android.graphics.Rect(0, 0, invalid.getWidth(), invalid.getHeight())));
+        }
+    }
+
+    private void layoutPhoneFields(LinearLayout phones, LinearLayout[] columns, boolean wide) {
+        phones.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        for (int i = 0; i < columns.length; i++) {
+            var params = new LinearLayout.LayoutParams(wide ? 0 : -1, -2, wide ? 1 : 0);
+            if (wide && i == 0) params.setMarginEnd(ui.dp(12));
+            columns[i].setLayoutParams(params);
+        }
+    }
+
+    private EditText draftField(DashboardSheet sheet, LinearLayout parent, Map<String, EditText> draft,
+                                String key, String title, int type, int lines) {
+        var group = sheet.group(parent);
+        TextView state = sheet.caption(group, title, required(key), provenance(key).split(" · ", 2)[0]);
+        EditText input = sheet.input(group, title, type, lines);
+        input.setText(get(key));
+        draft.put(key, input);
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                String value = draftValue(key, input);
+                state.setText(value.equals(get(key)) ? provenance(key).split(" · ", 2)[0] : "직접 수정");
+                sheet.outline(input, false);
+            }
+            @Override public void afterTextChanged(android.text.Editable text) { }
+        });
+        return input;
+    }
+
+    private String draftValue(String key, EditText field) {
+        String value = field.getText().toString().trim();
+        if (!key.equals("화물가액")) return value;
+        String digits = value.replace(",", "");
+        return digits.equals(get(key).replace(",", "")) ? get(key) : digits;
+    }
+
+    private void formatCargoAmount(EditText amount) {
+        var formatter = new android.text.TextWatcher() {
+            private boolean editing;
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable text) {
+                if (editing) return;
+                String digits = text.toString().replace(",", "");
+                if (!digits.matches("[0-9]{1,9}")) return;
+                String formatted = digits.replaceAll("\\B(?=(\\d{3})+(?!\\d))", ",");
+                if (text.toString().equals(formatted)) return;
+                int cursor = Math.max(0, amount.getSelectionStart());
+                int digitsBefore = text.subSequence(0, Math.min(cursor, text.length())).toString().replace(",", "").length();
+                editing = true;
+                text.replace(0, text.length(), formatted);
+                int position = 0;
+                while (position < text.length() && digitsBefore > 0) {
+                    if (text.charAt(position++) != ',') digitsBefore--;
+                }
+                amount.setSelection(position);
+                editing = false;
+            }
+        };
+        amount.addTextChangedListener(formatter);
+        formatter.afterTextChanged(amount.getText());
+    }
+
+    private void addQuantity(DashboardSheet sheet, Map<String, EditText> draft) {
+        LinearLayout group = sheet.group(sheet.body);
+        TextView state = sheet.caption(group, "박스 수량", false, provenance("박스 수량"));
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        group.addView(row);
+        LinearLayout center = column();
+        EditText quantity = sheet.input(center, "박스 수량", InputType.TYPE_CLASS_NUMBER, 1);
+        quantity.setGravity(android.view.Gravity.CENTER);
+        quantity.setText(get("박스 수량"));
+        draft.put("박스 수량", quantity);
+        Button less = sheet.button("−", ink, tileColor, () -> stepQuantity(quantity, -1, state));
+        less.setContentDescription("박스 수량 감소");
+        row.addView(less, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(52)));
+        var middle = new LinearLayout.LayoutParams(0, -2, 1);
+        middle.setMarginStart(ui.dp(8));
+        middle.setMarginEnd(ui.dp(8));
+        row.addView(center, middle);
+        Button more = sheet.button("+", ink, tileColor, () -> stepQuantity(quantity, 1, state));
+        more.setContentDescription("박스 수량 증가");
+        row.addView(more, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(52)));
+        quantity.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                state.setText(text.toString().equals(get("박스 수량")) ? provenance("박스 수량") : "직접 수정");
+            }
+            @Override public void afterTextChanged(android.text.Editable text) { }
+        });
+    }
+
+    private void stepQuantity(EditText quantity, int delta, TextView state) {
+        String value = quantity.getText().toString();
+        int number = value.matches("[0-9]{1,4}") ? Integer.parseInt(value) : 1;
+        quantity.setText(Integer.toString(Math.max(1, Math.min(9999, number + delta))));
+        state.setText("직접 수정");
+    }
+
+    private void addPayment(DashboardSheet sheet, String[] payment) {
+        addPayment(sheet, payment, null);
+    }
+
+    private void addPayment(DashboardSheet sheet, String[] payment, java.util.function.Consumer<String> immediate) {
+        LinearLayout group = sheet.group(sheet.body);
+        TextView state = sheet.caption(group, "운임구분", false, provenance("운임구분"));
+        LinearLayout row = new LinearLayout(this);
+        group.addView(row);
+        Button[] choices = new Button[2];
+        String[] options = {"선불", "착불"};
+        Runnable repaint = () -> {
+            for (int i = 0; i < options.length; i++) {
+                boolean selected = options[i].equals(payment[0]) || i == 0 && "현불".equals(payment[0]);
+                int color = selected ? android.graphics.Color.WHITE : ink;
+                styleButton(choices[i], color, selected ? (i == 0 ? 0xFF2563EB : 0xFFC8202C) : tileColor);
+                choices[i].setText(options[i]);
+                choices[i].setSelected(selected);
+                choices[i].setContentDescription(options[i] + (selected ? ", 선택됨" : ", 선택 안 됨"));
+                choices[i].setCompoundDrawablePadding(ui.dp(5));
+                choices[i].setCompoundDrawablesRelative(selected ? ui.smallIcon(R.drawable.ui_check, color, 18) : null,
+                        null, null, null);
+            }
+        };
+        for (int i = 0; i < options.length; i++) {
+            String value = options[i];
+            Button choice = new Button(this);
+            choices[i] = choice;
+            var position = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i == 0) position.setMarginEnd(ui.dp(8));
+            row.addView(choice, position);
+            choice.setOnClickListener(v -> {
+                if (immediate != null) {
+                    immediate.accept(value);
+                    return;
+                }
+                payment[0] = value;
+                state.setText(value.equals(get("운임구분")) ? provenance("운임구분") : "직접 수정");
+                repaint.run();
+            });
+        }
+        repaint.run();
+    }
+
+    private void showSettingsCard(java.util.List<String> options, String[] descriptions, int[] icons,
+                                  java.util.function.IntConsumer selected) {
+        var dialog = new android.app.Dialog(this);
+        var window = dialog.getWindow();
+        window.requestFeature(android.view.Window.FEATURE_NO_TITLE);
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        var panel = column();
+        panel.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(10));
+        panel.setBackground(ui.shape(ui.surface, 16, false));
+        LinearLayout head = cardHeader(panel, "접수 설정", R.drawable.ui_settings, ui.info, tileColor);
+        iconButton(head, "닫기", R.drawable.ui_close, muted, dialog::dismiss);
+        var scroller = new ScrollView(this);
+        scroller.addView(panel);
+        dialog.setContentView(scroller);
+        for (int i = 0; i < options.size(); i++) {
+            int index = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(ui.dp(6), ui.dp(9), ui.dp(6), ui.dp(9));
+            row.setMinimumHeight(ui.dp(56));
+            row.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x22475C73), null, ui.shape(android.graphics.Color.WHITE, 12, false)));
+            var badge = new android.widget.ImageView(this);
+            badge.setImageDrawable(ui.icon(icons[i], ui.info));
+            row.addView(badge, new LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)));
+            LinearLayout words = column();
+            words.setPadding(ui.dp(12), 0, ui.dp(8), 0);
+            row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView title = label(words, options.get(i));
+            title.setTypeface(null, android.graphics.Typeface.BOLD);
+            TextView description = label(words, descriptions[i]);
+            description.setTextSize(12);
+            description.setTextColor(muted);
+            row.setContentDescription(options.get(i) + ", " + descriptions[i]);
+            words.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            row.setFocusable(true);
+            row.setOnClickListener(v -> {
+                dialog.dismiss();
+                selected.accept(index);
+            });
+            panel.addView(row);
+        }
+        dialog.show();
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels - ui.dp(32), ui.dp(440));
+        window.setLayout(width, -2);
     }
 
     private void summarizeParty(TextView summary, String prefix) {
@@ -855,7 +1486,11 @@ public final class PickupActivity extends Activity {
         options.add("자동 입력 상태 및 진단");
         options.add("문자 분석 설정");
         if (debug != null) options.add("개발용 진단");
-        new AlertDialog.Builder(this).setTitle("접수 설정").setItems(options.toArray(new String[0]), (dialog, which) -> {
+        int[] icons = {R.drawable.ui_box_add, R.drawable.ui_contact, R.drawable.ui_activity_line,
+                R.drawable.ui_scan_text, R.drawable.ui_settings};
+        String[] descriptions = {"수량 · 운임구분 · 배송 요청 기본값", "스마일 마스터에 저장된 보내는 사람·받는 사람",
+                "현재 진행 단계와 이전 자동 입력 기록", "규칙 버전 · 업데이트 · 분석 테스트", "스테이징 검증 도구"};
+        showSettingsCard(options, descriptions, icons, which -> {
             switch (which) {
                 case 0 -> editCargoDefaults();
                 case 1 -> new AlertDialog.Builder(this).setTitle("고정송수하주")
@@ -872,7 +1507,7 @@ public final class PickupActivity extends Activity {
                 }
                 default -> { }
             }
-        }).setNegativeButton("닫기", null).show();
+        });
     }
 
     private LinearLayout cardHeader(LinearLayout parent, String text, int icon, int tint, int background) {
@@ -907,10 +1542,12 @@ public final class PickupActivity extends Activity {
         button.setCompoundDrawablesRelative(ui.smallIcon(icon, tint, 20), null, null, null);
     }
 
-    private void pairButton(LinearLayout row, String title, int foreground, int background, Runnable click) {
+    private void pairButton(LinearLayout row, String title, int foreground, int background, int icon, Runnable click) {
         Button button = new Button(this);
         button.setText(title);
         styleButton(button, foreground, background);
+        button.setCompoundDrawablePadding(ui.dp(5));
+        button.setCompoundDrawablesRelative(ui.smallIcon(icon, foreground, 18), null, null, null);
         button.setOnClickListener(view -> click.run());
         var params = new LinearLayout.LayoutParams(0, -2, 1);
         params.topMargin = ui.dp(8);
