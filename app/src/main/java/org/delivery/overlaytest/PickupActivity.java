@@ -43,7 +43,7 @@ public final class PickupActivity extends Activity {
     private Button startFlow, flowStatusButton, stopFlow;
     private android.app.Dialog formDialog;
     private final Runnable refreshActiveStatus = this::refreshSummary;
-    private LinearLayout debug;
+    private final PickupDeveloperDiagnostics developerDiagnostics = new PickupDeveloperDiagnostics(this);
     private ScrollView scroll;
     private Button foldSource;
     private int canvas, tileColor, ink, muted;
@@ -57,8 +57,6 @@ public final class PickupActivity extends Activity {
     private DashboardUi ui;
     private SharedPreferences presets;
     private EditText source;
-    private TextView report;
-    private TextView addressReport;
     private TextView flowReport;
     private Switch freshFood;
     private Switch specialService;
@@ -235,51 +233,13 @@ public final class PickupActivity extends Activity {
         styleButton(startFlow, android.graphics.Color.WHITE, DashboardUi.NAVY);
         startFlow.setCompoundDrawablePadding(ui.dp(6));
         startFlow.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_play, android.graphics.Color.WHITE, 20), null, null, null);
-        if (BuildConfig.DEBUG || BuildConfig.PICKUP_NODE_PROBE && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
-            debug = column();
-            debug.setVisibility(android.view.View.GONE);
-            page.addView(debug);
-            action(debug, "택배 접수 화면 진단", () -> PickupNodeProbe.show(this));
-            action(debug, "수량·운임구분·운임계산 단독 진단", () -> confirmFlow(true));
-
-            LinearLayout test = card(debug, "이름·전화번호 자동 입력 테스트");
-            label(test, "아래 테스트는 가상 정보 6개로만 진행합니다. 스마일 마스터에서 빈 개인택배접수 화면을 먼저 열어두세요.");
-            report = label(test, PickupInputTest.status());
-            action(test, "가상 이름·전화번호 입력 테스트", this::startTest);
-            action(test, "테스트 중단", () -> {
-                PickupInputTest.stop();
-                refreshReport();
-            });
-            action(test, "진단 결과 보기", this::showReport);
-            LinearLayout addressTest = card(debug, "주소 자동 입력 테스트");
-            label(addressTest, "시·도를 포함한 공개 예시 주소를 입력하고, 스마일 마스터의 빈 주소 칸에서 테스트하세요.");
-            addressReport = label(addressTest, PickupAddressTest.status());
-            action(addressTest, "송하인 주소 테스트 시작", () -> confirmAddressTest(false, false));
-            action(addressTest, "송하인·수하인 주소 테스트 시작", () -> confirmAddressTest(false, true));
-            action(addressTest, "주소 테스트 재개", () -> confirmAddressTest(true, false));
-            action(addressTest, "주소 테스트 중단", () -> {
-                PickupAddressTest.stop();
-                addressReport.setText(PickupAddressTest.status());
-            });
-            action(addressTest, "주소 진단 결과 보기", () ->
-                    new AlertDialog.Builder(this).setTitle("주소 자동 입력 진단")
-                            .setMessage(PickupAddressTest.status()).setPositiveButton("닫기", null).show());
-            LinearLayout cargoTest = card(debug, "화물정보 자동 입력 테스트");
-            label(cargoTest, "상품명, 첫 번째 박스 규격, 화물가액, 배송요청사항을 입력합니다.");
-            action(cargoTest, "화물정보 입력 테스트", this::confirmCargoTest);
-            action(cargoTest, "화물 테스트 중단", () -> {
-                PickupCargoTest.stop();
-                showCargoReport();
-            });
-            action(cargoTest, "화물 진단 결과 보기", this::showCargoReport);
-        }
+        developerDiagnostics.attach(page);
         refreshSummary();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (report != null) refreshReport();
-        if (addressReport != null) addressReport.setText(PickupAddressTest.status());
+        developerDiagnostics.onResume();
         refreshSummary();
         if (fixedParty != null || fixedError != null) reviewFixedParty();
     }
@@ -403,7 +363,7 @@ public final class PickupActivity extends Activity {
         dialog.show();
     }
 
-    private void confirmFlow(boolean optionsOnly) {
+    void confirmFlow(boolean optionsOnly) {
         if (PickupFlow.active()) return;
         if (!optionsOnly && needsSizeReview()) {
             openEditor("", null, null);
@@ -473,34 +433,6 @@ public final class PickupActivity extends Activity {
 
     private void flowError(String key, String message) {
         openEditor(key.startsWith("s") || key.startsWith("r") ? key.substring(0, 1) : "", key, message);
-    }
-
-    private void confirmAddressTest(boolean resume, boolean both) {
-        if (!Activation.active(this)) {
-            Toast.makeText(this, "사용 기간을 확인해 주세요.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (resume && !PickupAddressTest.resumable()) {
-            Toast.makeText(this, "재개할 주소 단계가 없습니다.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        new AlertDialog.Builder(this).setTitle(resume ? "주소 테스트 재개" : both ? "송하인·수하인 주소 테스트" : "송하인 주소 테스트")
-                .setMessage("시작 후 12초 안에 스마일 마스터로 돌아가세요. 주소에 맞는 시·도와 시·군·구를 찾습니다.")
-                .setNegativeButton("취소", null).setPositiveButton("시작", (dialog, action) -> {
-                    if (resume) {
-                        PickupAddressTest.resume();
-                    } else if (!PickupAddressTest.start(get("s기본주소"), get("s상세주소"),
-                            get("r기본주소"), get("r상세주소"), both)) {
-                        var sender = PickupAddress.parse(get("s기본주소"));
-                        EditText invalid = inputs.get(sender == null || sender.province().isEmpty() ? "s기본주소" : "r기본주소");
-                        invalid.setError("시·도와 시·군·구, 번지를 포함한 주소를 입력하세요.");
-                        invalid.requestFocus();
-                        Toast.makeText(this, "기본주소 형식을 확인하세요.", Toast.LENGTH_LONG).show();
-                        return;
-                    }
-                    addressReport.setText(PickupAddressTest.status());
-                    Toast.makeText(this, "12초 안에 스마일 마스터로 돌아가세요.", Toast.LENGTH_LONG).show();
-                }).show();
     }
 
     private void party(LinearLayout page, String title, String prefix) {
@@ -779,73 +711,17 @@ public final class PickupActivity extends Activity {
         };
     }
 
-    private String cargoValue(String key) {
+    String cargoValue(String key) {
         String value = get(key);
         return value.isEmpty() && (!uncertainFields.contains(key) || manual.contains(key)) ? cargoDefault(key) : value;
     }
 
-    private void startTest() {
-        if (!Activation.active(this)) {
-            Toast.makeText(this, "사용 기간을 확인해 주세요.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        boolean overwrite = PickupInputTest.needsApproval();
-        new AlertDialog.Builder(this).setTitle(overwrite ? "기존 입력 덮어쓰기 확인" : "가상 정보 테스트")
-                .setMessage(overwrite ? "같은 테스트 화면의 기존 이름과 전화번호를 가상 값으로 바꿀까요?"
-                        : "가상 이름과 전화번호만 입력합니다. 시작 후 12초 안에 최근 앱에서 스마일 마스터로 돌아가세요.")
-                .setNegativeButton("취소", null).setPositiveButton(overwrite ? "덮어쓰기 승인" : "시작", (dialog, which) -> {
-                    PickupInputTest.start(overwrite);
-                    refreshReport();
-                    Toast.makeText(this, "12초 안에 개인택배접수 화면으로 돌아가세요.", Toast.LENGTH_LONG).show();
-                }).show();
-    }
+    EditText diagnosticInput(String key) { return inputs.get(key); }
+    String diagnosticPackageSize() { return packageSize; }
 
-    private void refreshReport() { report.setText(PickupInputTest.status()); }
+    String get(String key) { return inputs.get(key).getText().toString().trim(); }
 
-    private void confirmCargoTest() {
-        if (!Activation.active(this)) {
-            Toast.makeText(this, "사용 기간을 확인해 주세요.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String name = get("상품명");
-        if (name.isEmpty() || name.length() > 20) {
-            inputs.get("상품명").setError("상품명을 1~20자로 입력하세요.");
-            inputs.get("상품명").requestFocus();
-            return;
-        }
-        String amount = cargoValue("화물가액").replace(",", "").replaceFirst("원$", "").trim();
-        String request = cargoValue("배송요청사항");
-        if (!amount.matches("[0-9]{1,9}")) {
-            EditText invalid = inputs.get(!amount.matches("[0-9]{1,9}") ? "화물가액" : "배송요청사항");
-            invalid.setError("입력값을 직접 확인해 주세요.");
-            invalid.requestFocus();
-            return;
-        }
-        set("화물가액", amount);
-        set("배송요청사항", request);
-        new AlertDialog.Builder(this).setTitle("화물정보 입력 테스트")
-                .setMessage("화물가액 " + amount + "원\n배송요청사항 " + request
-                        + "\n\n스마일 마스터에서 개인택배접수를 열어두세요. 12초 뒤 테스트합니다.")
-                .setNegativeButton("취소", null).setPositiveButton("시작", (dialog, which) ->
-                        PickupCargoTest.start(name, amount, request, packageSize))
-                .show();
-    }
-
-    private void showCargoReport() {
-        new AlertDialog.Builder(this).setTitle("화물정보 자동 입력 진단")
-                .setMessage(PickupCargoTest.status()).setPositiveButton("닫기", null).show();
-    }
-
-    private void showReport() {
-        refreshReport();
-        new AlertDialog.Builder(this).setTitle("자동 입력 진단 결과")
-                .setMessage(PickupInputTest.status())
-                .setPositiveButton("닫기", null).show();
-    }
-
-    private String get(String key) { return inputs.get(key).getText().toString().trim(); }
-
-    private void set(String key, String value) {
+    void set(String key, String value) {
         EditText field = inputs.get(key);
         binding = true;
         try {
@@ -1485,11 +1361,12 @@ public final class PickupActivity extends Activity {
         options.add("고정송수하주 가져오기");
         options.add("자동 입력 상태 및 진단");
         options.add("문자 분석 설정");
-        if (debug != null) options.add("개발용 진단");
+        String diagnosticOption = developerDiagnostics.option();
+        if (diagnosticOption != null) options.add(diagnosticOption);
         int[] icons = {R.drawable.ui_box_add, R.drawable.ui_contact, R.drawable.ui_activity_line,
                 R.drawable.ui_scan_text, R.drawable.ui_settings};
         String[] descriptions = {"수량 · 운임구분 · 배송 요청 기본값", "스마일 마스터에 저장된 보내는 사람·받는 사람",
-                "현재 진행 단계와 이전 자동 입력 기록", "규칙 버전 · 업데이트 · 분석 테스트", "스테이징 검증 도구"};
+                "현재 진행 단계와 이전 자동 입력 기록", "규칙 버전 · 업데이트 · 분석 테스트", developerDiagnostics.description()};
         showSettingsCard(options, descriptions, icons, which -> {
             switch (which) {
                 case 0 -> editCargoDefaults();
@@ -1500,11 +1377,7 @@ public final class PickupActivity extends Activity {
                     PickupRuleStore.initialize(this);
                     PickupRuleSettings.show(this);
                 }
-                case 4 -> {
-                    if (debug == null) return;
-                    toggle(debug);
-                    if (debug.getVisibility() == android.view.View.VISIBLE) scroll.post(() -> scroll.smoothScrollTo(0, debug.getTop()));
-                }
+                case 4 -> developerDiagnostics.open(scroll);
                 default -> { }
             }
         });
@@ -1577,7 +1450,7 @@ public final class PickupActivity extends Activity {
                 ui.shape(fill, 12, false), ui.shape(android.graphics.Color.WHITE, 12, false)));
     }
 
-    private LinearLayout card(LinearLayout parent, String title) {
+    LinearLayout card(LinearLayout parent, String title) {
         LinearLayout card = column();
         card.setBackground(ui.shape(ui.surface, 16, false));
         card.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(14));
@@ -1592,7 +1465,7 @@ public final class PickupActivity extends Activity {
         return card;
     }
 
-    private TextView label(LinearLayout parent, String value) {
+    TextView label(LinearLayout parent, String value) {
         TextView label = new TextView(this);
         label.setText(value);
         label.setTextColor(ink);
@@ -1601,7 +1474,7 @@ public final class PickupActivity extends Activity {
         return label;
     }
 
-    private Button action(LinearLayout parent, String title, Runnable task) {
+    Button action(LinearLayout parent, String title, Runnable task) {
         Button button = new Button(this);
         button.setText(title);
         styleButton(button, ui.info, tileColor);
@@ -1610,7 +1483,7 @@ public final class PickupActivity extends Activity {
         return button;
     }
 
-    private LinearLayout column() {
+    LinearLayout column() {
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         return column;

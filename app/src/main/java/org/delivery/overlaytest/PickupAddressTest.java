@@ -69,7 +69,7 @@ final class PickupAddressTest {
         if (both && (next == null || next.province().isEmpty())) return false;
         PickupCargoTest.stop();
         stop();
-        PickupInputTest.stop();
+        PickupInputDiagnostic.stop();
         recipient = next;
         recipientDetail = receivingDetail;
         prepareAddress(key, suffix);
@@ -92,7 +92,7 @@ final class PickupAddressTest {
     static void resume() {
         if (stage == null || running) return;
         PickupCargoTest.stop();
-        PickupInputTest.stop();
+        PickupInputDiagnostic.stop();
         if (PickupFlow.addressPhase()) {
             continueIntegrated();
             return;

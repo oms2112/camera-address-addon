@@ -73,7 +73,7 @@ final class PickupCargoTest {
 
     static void start(String name, String value, String deliveryRequest, String size) {
         stop();
-        PickupInputTest.stop();
+        PickupInputDiagnostic.stop();
         PickupAddressTest.stop();
         item = name;
         amount = value;

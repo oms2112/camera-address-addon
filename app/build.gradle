@@ -1,6 +1,7 @@
 plugins { id 'com.android.application' version '8.9.1' }
 def updateRepository = providers.gradleProperty('updateRepository').orElse('').get()
 def parserRulesRef = providers.gradleProperty('parserRulesRef').orElse('parser-live').get()
+def developerRelease = parserRulesRef == 'parser-staging' && providers.gradleProperty('pickupNodeProbe').isPresent()
 if (!(parserRulesRef in ['parser-live', 'parser-staging'])) {
     throw new GradleException('parserRulesRef must be parser-live or parser-staging')
 }
@@ -16,21 +17,42 @@ android {
         applicationId 'org.delivery.overlaytest'
         minSdk 26
         targetSdk 34
-        versionCode 184
+        versionCode 185
         if (providers.gradleProperty('arm64Only').isPresent()) {
             ndk { abiFilters 'arm64-v8a' }
         }
-        versionName '1.2.111'
-        buildConfigField 'boolean', 'PICKUP_NODE_PROBE', providers.gradleProperty('pickupNodeProbe').isPresent().toString()
+        versionName '1.2.112'
+        buildConfigField 'boolean', 'PICKUP_NODE_PROBE', developerRelease.toString()
         buildConfigField 'String', 'UPDATE_REPOSITORY', '"' + updateRepository + '"'
         buildConfigField 'String', 'PARSER_RULES_REF', '"' + parserRulesRef + '"'
     }
     buildTypes {
+        debug {
+            buildConfigField 'boolean', 'PICKUP_NODE_PROBE', providers.gradleProperty('pickupNodeProbe').isPresent().toString()
+        }
         release { signingConfig signingConfigs.debug }
+    }
+    sourceSets {
+        debug.java.srcDir 'src/developerDiagnostics/java'
+        release.java.srcDir(developerRelease ? 'src/developerDiagnostics/java' : 'src/productionDiagnostics/java')
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+if (parserRulesRef == 'parser-live') {
+    def checkProductionApk = tasks.register('verifyProductionApk', Exec) {
+        dependsOn 'packageRelease'
+        def apk = layout.buildDirectory.file('outputs/apk/release/app-release.apk')
+        inputs.file(apk)
+        inputs.file(rootProject.file('tools/verify-production-apk.py'))
+        def python = System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3'
+        commandLine python, rootProject.file('tools/verify-production-apk.py'), apk.get().asFile
+    }
+    tasks.configureEach {
+        if (name == 'assembleRelease') dependsOn checkProductionApk
     }
 }
 

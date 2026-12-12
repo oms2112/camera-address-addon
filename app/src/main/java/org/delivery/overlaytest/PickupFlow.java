@@ -70,7 +70,7 @@ final class PickupFlow {
         if (active() || DeliveryService.current == null || !DeliveryService.current.isRunning()) return false;
         var launch = activity.getPackageManager().getLaunchIntentForPackage(DeliveryService.MALPS);
         if (!optionsOnly && launch == null) return false;
-        PickupInputTest.stop();
+        PickupInputDiagnostic.stop();
         PickupAddressTest.stop();
         PickupCargoTest.stop();
         DeliveryService.current.dismissAllBanners();
