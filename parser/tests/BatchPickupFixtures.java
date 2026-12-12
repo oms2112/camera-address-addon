@@ -188,6 +188,9 @@ public final class BatchPickupFixtures {
         }
         var priority = PickupText.parse("받는 사람: 가상  대표 님\n다른이름\n경기 시흥시 예시로 100\n010-0000-0007", rules);
         check("가상  대표 님".equals(priority.fields().get("r이름")), "role name has priority and spaces stay literal");
+        var splitLabel = PickupText.parse("받는 사람\n이름: 예시 물류 귀하 (12345) 경기 시흥시 예시로 100\n전화번호: 010-0000-0007", rules);
+        check("예시 물류 귀하".equals(splitLabel.fields().get("r이름"))
+                && "경기 시흥시 예시로 100".equals(splitLabel.fields().get("r기본주소")), "labeled name before zip with phone on separate line");
     }
 
     private static void verifyFareAndAddress() {

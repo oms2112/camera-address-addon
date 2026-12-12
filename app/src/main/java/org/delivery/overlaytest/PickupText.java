@@ -329,7 +329,8 @@ final class PickupText {
                 key = label.group().replaceAll("[\\s:：=]", "");
                 line = trimPart(line.substring(label.end()));
                 if (rules.companyLabel(key)) key = "이름";
-                if (key.matches("성명|이름") && !rules.pattern("PHONE").matcher(line).find()) {
+                if (key.matches("성명|이름") && !rules.pattern("PHONE").matcher(line).find()
+                        && !POSTAL_AFTER_NAME.matcher(line).find()) {
                     if (!line.isEmpty()) candidates.add(new NameCandidate(line, "label", piece));
                     continue;
                 }
