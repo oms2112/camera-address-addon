@@ -11,29 +11,31 @@ final class PickupRuleSettings {
     static void show(Activity activity) {
         boolean auto = PickupRuleStore.auto();
         String[] menu = {
-                "규칙 " + PickupRuleStore.version() + " · 배포일 " + PickupRuleStore.date(),
+                "앱 버전 " + BuildConfig.VERSION_NAME,
+                "문자 분석 규칙 " + PickupRuleStore.version() + " · 배포일 " + PickupRuleStore.date(),
                 "자동 업데이트 · " + (auto ? "켜짐" : "꺼짐"),
                 "지금 업데이트 확인", "업데이트 변경 내역", "문자 분석 테스트",
                 "이전 규칙으로 복원", "내장 기본 규칙으로 초기화"
         };
         new AlertDialog.Builder(activity).setTitle("문자 분석 설정")
                 .setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, menu) {
-                    @Override public boolean isEnabled(int position) { return position != 0; }
+                    @Override public boolean areAllItemsEnabled() { return false; }
+                    @Override public boolean isEnabled(int position) { return position >= 2; }
                 }, (dialog, choice) -> {
                     switch (choice) {
-                        case 1 -> { PickupRuleStore.setAuto(!auto); show(activity); }
-                        case 2 -> {
+                        case 2 -> { PickupRuleStore.setAuto(!auto); show(activity); }
+                        case 3 -> {
                             Toast.makeText(activity, "규칙 버전을 확인합니다.", Toast.LENGTH_SHORT).show();
                             PickupRuleStore.update(true, message -> notify(activity, message));
                         }
-                        case 3 -> new AlertDialog.Builder(activity).setTitle("규칙 " + PickupRuleStore.version() + " 변경 내역")
+                        case 4 -> new AlertDialog.Builder(activity).setTitle("규칙 " + PickupRuleStore.version() + " 변경 내역")
                                 .setMessage(PickupRuleStore.changes()).setPositiveButton("닫기", (box, which) -> show(activity)).show();
-                        case 4 -> test(activity);
-                        case 5, 6 -> new AlertDialog.Builder(activity).setTitle(menu[choice])
+                        case 5 -> test(activity);
+                        case 6, 7 -> new AlertDialog.Builder(activity).setTitle(menu[choice])
                                 .setMessage("복원하면 자동 업데이트가 꺼집니다.")
                                 .setNegativeButton("취소", (box, which) -> show(activity))
                                 .setPositiveButton("복원", (box, which) ->
-                                        PickupRuleStore.restore(choice == 6, message -> notify(activity, message))).show();
+                                        PickupRuleStore.restore(choice == 7, message -> notify(activity, message))).show();
                         default -> { }
                     }
                 }).setNegativeButton("닫기", null).show();

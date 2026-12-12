@@ -92,6 +92,7 @@ final class PickupRuleStore {
     static boolean auto() { return prefs().getBoolean("auto", true); }
 
     static void setAuto(boolean value) {
+        if (busy) return;
         prefs().edit().putBoolean("auto", value).apply();
         if (value) update(false, message -> {});
     }
@@ -122,7 +123,7 @@ final class PickupRuleStore {
                     if (!manual && !auto()) { finish(done, "자동 업데이트가 꺼져 있습니다."); return; }
                     activate(next, done, true, manual);
                 });
-            } catch (Exception invalid) {
+            } catch (Exception | LinkageError invalid) {
                 MAIN.post(() -> finish(done, "규칙을 확인하거나 검증할 수 없어 현재 규칙을 유지합니다."));
             }
         });
@@ -143,11 +144,14 @@ final class PickupRuleStore {
             Snapshot old = active == null ? bundled : active;
             WORKER.execute(() -> {
                 try {
+                    if (!downloaded && !prefs().edit().putBoolean("auto", false).commit()) {
+                        MAIN.post(() -> finish(done, "자동 업데이트를 끄지 못해 현재 규칙을 유지합니다."));
+                        return;
+                    }
                     save(next, old);
                     MAIN.post(() -> whenIdle(() -> {
                         active = next;
                         previous = old;
-                        if (!downloaded) setAuto(false);
                         finish(done, downloaded ? "새 문자 분석 규칙을 적용했습니다." : "규칙을 복원했습니다. 자동 업데이트는 꺼졌습니다.");
                     }));
                 } catch (Exception invalid) {
@@ -175,11 +179,15 @@ final class PickupRuleStore {
     }
 
     private static AtomicFile storage() {
-        return new AtomicFile(new File(context.getNoBackupFilesDir(), "pickup-parser-rules.json"));
+        return new AtomicFile(new File(context.getNoBackupFilesDir(), "pickup-parser-rules" + channelSuffix() + ".json"));
     }
 
     private static SharedPreferences prefs() {
-        return context.getSharedPreferences("pickup-parser-update", Context.MODE_PRIVATE);
+        return context.getSharedPreferences("pickup-parser-update" + channelSuffix(), Context.MODE_PRIVATE);
+    }
+
+    private static String channelSuffix() {
+        return "parser-staging".equals(BuildConfig.PARSER_RULES_REF) ? "-staging" : "";
     }
 
     private static Snapshot decode(JSONObject object) {
@@ -221,7 +229,7 @@ final class PickupRuleStore {
     private static byte[] download(String name, int limit) throws Exception {
         String repository = BuildConfig.UPDATE_REPOSITORY;
         PickupRules.require(repository.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"));
-        URL url = new URL("https://raw.githubusercontent.com/" + repository + "/parser-live/parser/" + name);
+        URL url = new URL("https://raw.githubusercontent.com/" + repository + "/" + BuildConfig.PARSER_RULES_REF + "/parser/" + name);
         HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(5000);
