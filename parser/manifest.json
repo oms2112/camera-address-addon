@@ -1,19 +1,19 @@
 {
-  "version": 2,
-  "schema": 1,
-  "minAppVersion": "1.2.94",
+  "version": 3,
+  "schema": 2,
+  "minAppVersion": "1.2.110",
   "updatedAt": "2026-12-12",
   "changes": [
-    "스테이징에서 발송 접수처를 송하인 표기로 인식하는 규칙을 확인합니다."
+    "전자서명 검증 전환"
   ],
   "files": {
     "parser_rules.json": {
       "path": "parser_rules.json",
-      "sha256": "20b5136a4dcd67755f87941e0ad293789aa750e926c5ac3b261402c9b3f003ce"
+      "sha256": "316e15430a4270ce24c6520083673c5a510836d7c70b0e35fc3eeccd3c89a037"
     },
     "address_rules.json": {
       "path": "address_rules.json",
-      "sha256": "d0328ae05cd25a5448df71f4c0257462df4010d91a2e0eb9c2f300783e2257aa"
+      "sha256": "cff3fc51aa1b6d5a3a5b9fb705e91277a664c89f5f9bc70a81814865fd33092f"
     }
   }
 }
