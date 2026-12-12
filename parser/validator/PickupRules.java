@@ -23,7 +23,7 @@ final class PickupRules {
     private static final Set<String> PARSER_TOKENS = new HashSet<>(Arrays.asList("sender", "receiver", "payments",
             "quantityWords", "quantityUnits", "corrections", "nameSuffixes", "phoneSeparators",
             "companyLabels", "senderPays", "receiverPays"));
-    private static final Pattern SLOT = Pattern.compile("\\{\\{([A-Za-z]+)}}");
+    private static final Pattern SLOT = Pattern.compile("\\{\\{([A-Za-z]+)\\}\\}");
     private final Map<String, Pattern> patterns;
     private final Map<String, String> normalization;
     private final Set<String> ignore;
