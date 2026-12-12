@@ -8,10 +8,10 @@ import java.util.Map;
 
 final class PickupBatch {
     static final int LIMIT = 20;
-    static final String[] CARGO = {"상품명", "화물가액", "박스 수량", "운임구분", "박스 규격", "화물중량", "배송요청사항", "신선식품", "배송 유형"};
+    static final String[] CARGO = {"상품명", "화물가액", "박스 수량", "운임구분", PickupFare.FIELD, "박스 규격", "화물중량", "배송요청사항", "신선식품", "배송 유형"};
     static final Map<String, String> DEFAULTS = Map.of("화물가액", "400000", "박스 수량", "1",
             "운임구분", "선불", "박스 규격", "5kg 110cm 이하", "배송요청사항", "배송 전 연락바랍니다.",
-            "신선식품", "아니오", "배송 유형", "일반");
+            PickupFare.FIELD, PickupFare.DEFAULT, "신선식품", "아니오", "배송 유형", "일반");
     private final List<PickupBatchItem> items = new ArrayList<>();
     private final Map<String, String> common = new LinkedHashMap<>();
 
@@ -80,6 +80,7 @@ final class PickupBatch {
         if (!get(item, "화물가액").replace(",", "").matches("[0-9]{1,9}")) issues.add("화물가액");
         if (!get(item, "박스 수량").matches("[1-9][0-9]{0,3}")) issues.add("박스 수량");
         if (!get(item, "운임구분").matches("선불|현불|착불")) issues.add("운임구분");
+        if (PickupFare.digits(get(item, PickupFare.FIELD)).isEmpty()) issues.add(PickupFare.FIELD);
         if (!get(item, "박스 규격").contains("kg")) issues.add("박스 규격");
         if (!get(item, "화물중량").matches("(?:[0-9]{1,6}(?:\\.[0-9]{1,6})?)?")) issues.add("화물중량");
         if (!duplicate(item).isEmpty()) issues.add("중복 후보");

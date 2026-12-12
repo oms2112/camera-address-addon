@@ -9,6 +9,8 @@ public final class BatchPickupFixtures {
     private static final String NAMES = "가나다라마바사아자차카타파하거너더러머버서";
 
     public static void main(String[] args) throws Exception {
+        verifyProvinceSelectionLabels();
+        verifyFareAndAddress();
         Path root = Path.of(args[0]);
         var rules = PickupRules.read(Files.readString(root.resolve("parser_rules.json")),
                 Files.readString(root.resolve("address_rules.json")));
@@ -75,6 +77,57 @@ public final class BatchPickupFixtures {
         check(batch.selectedReady() == 1, "select all");
         check(!parser.parse("알 수 없는 문구", true).errors().isEmpty() && batch.items().size() == 1, "failure preserves list");
         System.out.println(checks + " batch checks passed");
+    }
+
+    private static void verifyFareAndAddress() {
+        var batch = new PickupBatch();
+        var item = new PickupBatchItem();
+        check(batch.get(item, PickupFare.FIELD).equals("4000"), "default fare");
+        for (String amount : List.of("4300", "4500", "5250", "6700", "1", "12345678901234567890")) {
+            check(PickupFare.displayedDigits(PickupFare.display(amount)).equals(amount), "exact fare round trip");
+        }
+        for (String invalid : List.of("-1", "1.5", "금액", "4,30", "")) {
+            check(PickupFare.digits(invalid).isEmpty(), "invalid fare");
+        }
+        batch.setCommon(PickupFare.FIELD, "4300");
+        check(batch.get(item, PickupFare.FIELD).equals("4300"), "common fare");
+        item.edit(PickupFare.FIELD, "5250");
+        batch.setCommon(PickupFare.FIELD, "6700");
+        check(batch.get(item, PickupFare.FIELD).equals("5250"), "manual fare survives common change");
+        item.inherit(PickupFare.FIELD);
+        check(batch.get(item, PickupFare.FIELD).equals("6700"), "common fare restored");
+
+        String base = "전북 전주시 완산구 예시동";
+        String alternateBase = "전북특별자치도 전주시 완산구 예시동";
+        var parcel = PickupAddress.parse(base + " 849-75");
+        check("849-75 예시 부동산".equals(PickupAddress.merge(parcel, alternateBase, "849-75", "예시 부동산")), "parcel with business");
+        check("849-75 예시 부동산".equals(PickupAddress.merge(parcel, alternateBase, "849-75", "849-75 예시 부동산")), "deduplicate hydrated parcel");
+        for (String alternate : List.of("예시로 84", "예시 부동산 (예시로 84)", "예시 부동산 (예시로 84", "예시로84")) {
+            check(PickupAddress.merge(parcel, base, "849-75", alternate) == null, "unverified alternate is blocked");
+        }
+        String both = "예시 부동산 (예시로 84";
+        check("예시 부동산".equals(PickupAddress.verifiedParcelDetail(parcel, both,
+                "전북특별자치도 전주시 완산구 예시로 84")), "confirmed paired road removes only alternate");
+        check(both.equals(PickupAddress.verifiedParcelDetail(parcel, both,
+                "전북 전주시 완산구 예시로 85")), "different paired number preserves original");
+        check(PickupAddress.merge(parcel, base, "849-76", "예시 부동산") == null, "wrong minor parcel");
+        var mountain = PickupAddress.parse(base + " 산 23-4");
+        check("산 23-4 예시 펜션".equals(PickupAddress.merge(mountain, base, "산 23-4", "산23-4 예시 펜션")),
+                "hydrated mountain parcel");
+    }
+
+    private static void verifyProvinceSelectionLabels() {
+        List<String> choices = List.of("서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기",
+                "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주");
+        List<String> customerLabels = List.of("서울특별시", "부산광역시", "대구광역시", "인천광역시", "광주광역시",
+                "대전광역시", "울산광역시", "세종특별자치시", "경기도", "강원도", "충청북도", "충청남도",
+                "전북특별자치도", "전라남도", "경상북도", "경상남도", "제주도");
+        for (int i = 0; i < choices.size(); i++) {
+            String target = choices.get(i);
+            var expected = PickupAddress.parse(customerLabels.get(i) + " 예시시 예시로 10");
+            check(expected != null && choices.stream().filter(label -> PickupAddress.provinceLabel(expected, label))
+                    .toList().equals(List.of(target)), "exact province option " + target);
+        }
     }
 
     private static String sender(int i) {

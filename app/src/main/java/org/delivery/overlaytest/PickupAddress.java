@@ -17,6 +17,29 @@ final class PickupAddress {
             "^((?:[가-힣]+[시군구]\\s+){1,3})([가-힣0-9·. -]+?(?:대로|번길|로|길|읍|면|리|동|가))\\s*((?:산\\s*)?[0-9]{1,6}(?:\\s*-\\s*[0-9]{1,6})?)$");
     private static final Pattern UNIT = Pattern.compile("([A-Za-z가-힣]?[0-9]+)(동|층|호)");
 
+    private static final Pattern ALTERNATE_ROAD = Pattern.compile(
+            "(?:^|[\\s(])([가-힣0-9·.-]+(?:대로|번길|로|길))\\s*([0-9]{1,6}(?:\\s*-\\s*[0-9]{1,6})?)(?=$|[\\s),])");
+
+    static boolean hasAlternateRoad(Key expected, String detail) {
+        return !expected.road() && ALTERNATE_ROAD.matcher(plain(detail)).find();
+    }
+
+    static String verifiedParcelDetail(Key expected, String detail, String alternateLabel) {
+        if (expected.road()) return detail;
+        Key alternate = parse(alternateLabel);
+        if (alternate == null || !alternate.road() || !alternate.province().equals(expected.province())
+                || !alternate.locality().equals(expected.locality())) return detail;
+        String normalized = plain(detail);
+        var road = ALTERNATE_ROAD.matcher(normalized);
+        if (!road.find()) return detail;
+        int start = road.start(1), end = road.end(2);
+        boolean matches = alternate.street().equals(road.group(1)) && alternate.number().equals(compact(road.group(2)));
+        if (!matches || road.find() || !normalized.substring(end).matches("\\s*[)]?\\s*")) return detail;
+        String prefix = normalized.substring(0, start).trim();
+        if (prefix.endsWith("(")) prefix = prefix.substring(0, prefix.length() - 1).trim();
+        return prefix;
+    }
+
     record Key(String province, String locality, String street, String number) {
         boolean road() { return street.matches(".*(?:로|길)$"); }
     }
@@ -76,14 +99,24 @@ final class PickupAddress {
     static String merge(Key expected, String base, String existing, String requested) {
         String original = plain(existing);
         String suffix = plain(requested);
+        if (hasAlternateRoad(expected, suffix)) return null;
         if (!matches(expected, base)) {
             var number = NUMBER.matcher(original);
             if (!number.lookingAt() || !matches(expected, base + " " + number.group())) return null;
             if (number.end() < original.length() && original.charAt(number.end()) != ' ') return null;
         }
+        var duplicate = NUMBER.matcher(suffix);
+        if (duplicate.lookingAt() && compact(duplicate.group()).equals(expected.number())
+                && (duplicate.end() == suffix.length() || suffix.charAt(duplicate.end()) == ' ')) {
+            suffix = suffix.substring(duplicate.end()).trim();
+        }
         if (suffix.isEmpty()) return existing;
         if (compact(original).endsWith(compact(suffix))) return existing;
-        String[] before = tokens(original);
+        var baseNumber = NUMBER.matcher(original);
+        String originalDetail = baseNumber.lookingAt() && compact(baseNumber.group()).equals(expected.number())
+                && (baseNumber.end() == original.length() || original.charAt(baseNumber.end()) == ' ')
+                ? original.substring(baseNumber.end()).trim() : original;
+        String[] before = tokens(originalDetail);
         var merged = new LinkedHashSet<String>();
         java.util.Collections.addAll(merged, before);
         for (String token : tokens(suffix)) {

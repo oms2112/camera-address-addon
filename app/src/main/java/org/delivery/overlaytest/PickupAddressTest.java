@@ -1,5 +1,9 @@
 package org.delivery.overlaytest;
 
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,7 +37,11 @@ final class PickupAddressTest {
     private static int stableSignature;
     private static int previousResults;
     private static boolean retryResultSearch;
-    private static boolean districtScrollBackward;
+    private static final int MAX_REGION_SWIPES = 16;
+    private static int regionSwipes;
+    private static String previousRegionViewport;
+    private static boolean lastRegionScrollWasGesture;
+    private static long regionGestureReadyAt;
     private static String status = "아직 송하인 주소 테스트를 하지 않았습니다.";
 
     static String status() { return status; }
@@ -46,7 +54,7 @@ final class PickupAddressTest {
 
     static void wake() {
         if (running && stage != null && SystemClock.uptimeMillis() >= settleUntil
-                && stage != Stage.RESULTS && stage != Stage.DISTRICT_OPTION) {
+                && stage != Stage.RESULTS && stage != Stage.DISTRICT_OPTION && stage != Stage.PROVINCE_OPTION) {
             MAIN.removeCallbacks(RUN);
             settleUntil = SystemClock.uptimeMillis() + 160;
             MAIN.postAtTime(RUN, settleUntil);
@@ -57,6 +65,7 @@ final class PickupAddressTest {
         if (stage == null) return;
         running = true;
         retryResultSearch = stage == Stage.RESULTS;
+        resetRegionScan();
         deadline = SystemClock.uptimeMillis() + 12000;
         MAIN.removeCallbacks(RUN);
         MAIN.post(RUN);
@@ -100,7 +109,7 @@ final class PickupAddressTest {
         running = true;
         stableCount = 0;
         retryResultSearch = stage == Stage.RESULTS;
-        districtScrollBackward = false;
+        resetRegionScan();
         status = partyName() + " 주소 테스트 대기 · 12초 안에 스마일 마스터로 돌아가세요.";
         long startAt = SystemClock.uptimeMillis() + PickupNodeProbe.WAIT_MS;
         deadline = startAt + 12_000;
@@ -126,15 +135,18 @@ final class PickupAddressTest {
         running = false;
     }
 
-    private static void pause(String reason) {
+    private static void pause(String reason) { pause(reason, true); }
+
+    private static void pause(String reason, boolean error) {
         MAIN.removeCallbacks(RUN);
         running = false;
         status = reason;
-        if (PickupFlow.addressPhase()) PickupFlow.pause(reason);
+        if (PickupFlow.addressPhase()) PickupFlow.pause(reason, error);
     }
 
     private static void next(Stage next, String progress) {
         stage = next;
+        if (next == Stage.PROVINCE_OPTION || next == Stage.DISTRICT_OPTION) resetRegionScan();
         stableCount = 0;
         deadline = SystemClock.uptimeMillis() + 12_000;
         status = progress;
@@ -151,6 +163,11 @@ final class PickupAddressTest {
     private static void step() {
         PickupNodeProbe.hideCountdown(RUN);
         if (!running || stage == null) return;
+        if ((stage == Stage.PROVINCE_OPTION || stage == Stage.DISTRICT_OPTION)
+                && SystemClock.uptimeMillis() < regionGestureReadyAt) {
+            MAIN.postAtTime(RUN, regionGestureReadyAt);
+            return;
+        }
         var service = DeliveryService.current;
         if (service == null || !service.isRunning() || (PickupFlow.addressPhase() && !Activation.active(service))) {
             pause("접근성 서비스가 연결되어 있지 않습니다.");
@@ -230,7 +247,7 @@ final class PickupAddressTest {
                 } else {
                     Node option = regionOption(tree, controls, label -> PickupAddress.provinceLabel(expected, label));
                     if (option != null && click(option)) next(Stage.DISTRICT, "선택한 시·도를 다시 확인하는 중입니다.");
-                    else waitFor("일치하는 시·도 항목을 찾지 못했습니다. 시·도를 직접 선택한 뒤 재개하세요.");
+                    else findMoreRegions(tree, true, option == null);
                 }
                 break;
             }
@@ -241,7 +258,6 @@ final class PickupAddressTest {
                 } else if (districtMatches(controls.district().value())) {
                     next(Stage.QUERY, "시·군·구를 확인했습니다. 검색어를 입력합니다.");
                 } else if (click(controls.district())) {
-                    districtScrollBackward = false;
                     next(Stage.DISTRICT_OPTION, "주소와 일치하는 시·군·구를 찾는 중입니다.");
                 } else pause("시·군·구 선택 메뉴를 열 수 없습니다.");
                 break;
@@ -253,10 +269,7 @@ final class PickupAddressTest {
                 } else {
                     Node option = regionOption(tree, controls, PickupAddressTest::districtMatches);
                     if (option != null && click(option)) next(Stage.DISTRICT, "선택한 시·군·구를 다시 확인하는 중입니다.");
-                    else {
-                        if (option == null && SystemClock.uptimeMillis() < deadline) scrollDistrictOptions(tree);
-                        waitFor("목록에서 일치하는 시·군·구 항목을 찾지 못했습니다. 직접 선택한 뒤 재개하세요.");
-                    }
+                    else findMoreRegions(tree, false, option == null);
                 }
                 break;
             }
@@ -342,7 +355,9 @@ final class PickupAddressTest {
                 if (matches.size() > 1) {
                     pause("일치하는 주소가 여러 건입니다. 스마일 마스터에서 직접 선택 후 재개하세요.");
                 } else if (matches.size() == 1 && previousResults != signature && ++stableCount >= 3) {
+                    String confirmedDetail = pairedRoadDetail(matches.get(0), search);
                     if (click(matches.get(0))) {
+                        detail = confirmedDetail;
                         selectedParcel = parcel;
                         next(Stage.CONFIRM, "주소 확인 팝업을 기다리는 중입니다.");
                     } else pause("주소 결과 선택에 실패했습니다. 직접 선택 후 재개할 수 있습니다.");
@@ -369,6 +384,10 @@ final class PickupAddressTest {
                 Node input = detailField(group);
                 if (search != null || base == null || input == null || value(base).isEmpty()) {
                     waitFor(partyName() + " 주소 반영을 확인하지 못했습니다. 확인 팝업과 접수 화면을 확인하세요.");
+                    return;
+                }
+                if (PickupAddress.hasAlternateRoad(expected, detail)) {
+                    pause("지번과 함께 적힌 도로명주소가 같은 곳인지 확인할 수 없습니다. 원문을 확인하고 접수 정보에서 주소를 정리해 주세요.", false);
                     return;
                 }
                 written = mergeAddress(value(base), value(input), detail);
@@ -555,6 +574,21 @@ final class PickupAddressTest {
         return false;
     }
 
+    private static String pairedRoadDetail(Node radio, Node scope) {
+        if (!PickupAddress.hasAlternateRoad(expected, detail)) return detail;
+        for (Node row = radio.parent; row != null && row != scope; row = row.parent) {
+            if (classIs(row, "android.widget.ListView")
+                    || find(row, n -> classIs(n, "android.widget.RadioButton")).size() != 1) break;
+            var labels = find(row, n -> n.info.isVisibleToUser() && !n.info.isEditable());
+            if (labels.stream().noneMatch(n -> PickupAddress.matches(expected, n.value()))) continue;
+            for (Node label : labels) {
+                String resolved = PickupAddress.verifiedParcelDetail(expected, detail, label.value());
+                if (!resolved.equals(detail)) return resolved;
+            }
+        }
+        return detail;
+    }
+
     private static PickupAddress.Key singleParcelResult(Node radio, Node scope) {
         PickupAddress.Key parcel = null;
         boolean insideList = false;
@@ -638,15 +672,93 @@ final class PickupAddressTest {
         return options.size() == 1 ? options.get(0) : null;
     }
 
-    private static void scrollDistrictOptions(Node tree) {
-        Node list = unique(tree, node -> node.info.isVisibleToUser() && node.info.isScrollable()
-                && (classIs(node, "android.widget.ListView") || classIs(node, "androidx.recyclerview.widget.RecyclerView"))
-                && find(node, item -> item.info.isVisibleToUser() && item.children.isEmpty()
-                    && PickupAddress.compact(item.value()).matches("(?:[가-힣]+[시군구]){1,3}")).size() >= 2);
-        if (list == null) return;
-        if (!districtScrollBackward && perform(list, ACTION_SCROLL_FORWARD)) return;
-        districtScrollBackward = true;
-        perform(list, ACTION_SCROLL_BACKWARD);
+    private static void resetRegionScan() {
+        regionSwipes = 0;
+        previousRegionViewport = null;
+        lastRegionScrollWasGesture = false;
+    }
+
+    private static void findMoreRegions(Node tree, boolean province, boolean missing) {
+        String region = province ? "시·도" : "시·군·구";
+        String failure = "목록에서 일치하는 " + region + " 항목을 찾지 못했습니다. 직접 선택한 뒤 재개하세요.";
+        if (SystemClock.uptimeMillis() >= deadline) {
+            pause(failure, false);
+            return;
+        }
+        if (!missing) {
+            waitFor(failure);
+            return;
+        }
+
+        Predicate<Node> regionRow = node -> node.info.isVisibleToUser() && node.children.isEmpty()
+                && (province ? !PickupAddress.provinceName(node.value()).isEmpty()
+                    : PickupAddress.compact(node.value()).matches("(?:[가-힣]+[시군구]){1,3}"));
+        Node list = unique(tree, node -> node.info.isVisibleToUser()
+                && (classIs(node, "android.widget.ListView") || classIs(node, "androidx.recyclerview.widget.RecyclerView")
+                    || classIs(node, "android.widget.ScrollView"))
+                && find(node, regionRow).size() >= 2);
+        if (list == null) {
+            waitFor(failure);
+            return;
+        }
+
+        Rect listBounds = new Rect();
+        list.info.getBoundsInScreen(listBounds);
+        StringBuilder viewport = new StringBuilder();
+        for (Node row : find(list, regionRow)) {
+            Rect bounds = new Rect();
+            row.info.getBoundsInScreen(bounds);
+            if (Rect.intersects(listBounds, bounds)) viewport.append(row.value()).append('@').append(bounds.top).append('|');
+        }
+        String fingerprint = viewport.toString();
+        boolean unchanged = fingerprint.equals(previousRegionViewport);
+        if (regionSwipes >= MAX_REGION_SWIPES || (unchanged && lastRegionScrollWasGesture)) {
+            resetRegionScan();
+            pause("스크롤이 더 진행되지 않아 " + region + " 항목을 찾지 못했습니다. 직접 선택한 뒤 재개하세요.", false);
+            return;
+        }
+
+        previousRegionViewport = fingerprint;
+        regionSwipes++;
+        lastRegionScrollWasGesture = unchanged || !perform(list, ACTION_SCROLL_FORWARD);
+        if (lastRegionScrollWasGesture && !swipeRegionList(listBounds)) {
+            resetRegionScan();
+            pause(region + " 목록을 스크롤할 수 없습니다. 직접 선택한 뒤 재개하세요.", false);
+            return;
+        }
+        MAIN.postDelayed(RUN, lastRegionScrollWasGesture ? 750 : 350);
+    }
+
+    private static boolean swipeRegionList(Rect bounds) {
+        var service = DeliveryService.current;
+        if (service == null) return false;
+        var metrics = service.getResources().getDisplayMetrics();
+        if (!bounds.intersect(0, 0, metrics.widthPixels, metrics.heightPixels)
+                || bounds.height() < 48 * metrics.density) return false;
+        Path path = new Path();
+        path.moveTo(bounds.centerX(), bounds.bottom - bounds.height() * 0.22f);
+        path.lineTo(bounds.centerX(), bounds.top + bounds.height() * 0.22f);
+        var gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 330)).build();
+        // Let WindowManager apply the touch flags before injecting the swipe.
+        regionGestureReadyAt = SystemClock.uptimeMillis() + 700;
+        PickupFlowOverlay.passGestures(true);
+        MAIN.postDelayed(() -> {
+            if (!running || (stage != Stage.PROVINCE_OPTION && stage != Stage.DISTRICT_OPTION)) {
+                PickupFlowOverlay.passGestures(false);
+                return;
+            }
+            var callback = new AccessibilityService.GestureResultCallback() {
+                @Override public void onCompleted(GestureDescription completed) { PickupFlowOverlay.passGestures(false); }
+                @Override public void onCancelled(GestureDescription cancelled) { PickupFlowOverlay.passGestures(false); }
+            };
+            try {
+                if (!service.dispatchGesture(gesture, callback, MAIN)) PickupFlowOverlay.passGestures(false);
+            } catch (RuntimeException unavailable) {
+                PickupFlowOverlay.passGestures(false);
+            }
+        }, 60);
+        return true;
     }
 
     private static boolean classIs(Node node, String expectedClass) {

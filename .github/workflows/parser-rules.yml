@@ -47,7 +47,7 @@ jobs:
           java -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.delivery.overlaytest.ParserFixtures parser "$min_app_version"
           if [[ -f "$engine/BatchPickupParser.java" ]]; then
             javac -encoding UTF-8 -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" -d "$RUNNER_TEMP/classes" \
-              "$engine"/{BatchPickupParser,PickupBatch,PickupBatchItem,PickupBatchResult,PickupAddress}.java parser/tests/BatchPickupFixtures.java
+              "$engine"/{BatchPickupParser,PickupBatch,PickupBatchItem,PickupBatchResult,PickupAddress,PickupFare}.java parser/tests/BatchPickupFixtures.java
             java -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.delivery.overlaytest.BatchPickupFixtures parser
           fi
           if [[ -f parser/manifest.sig ]]; then

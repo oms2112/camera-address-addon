@@ -1,46 +1,57 @@
 package org.delivery.overlaytest;
 
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 final class PickupFlowOverlay {
+    private static final int FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Runnable DISMISS = PickupFlowOverlay::hide;
     private static WindowManager manager;
     private static WindowManager.LayoutParams params;
     private static LinearLayout root, controls;
     private static TextView header, message;
+    private static ProgressBar gauge;
     private static Button pause;
-    private static boolean collapsed;
+    private static boolean collapsed, wasPaused, pauseError, finished;
 
     static boolean show() {
+        if (finished) hide();
         if (root != null) return true;
         var service = DeliveryService.current;
         if (service == null) return false;
         manager = service.getSystemService(WindowManager.class);
         if (manager == null) return false;
-        float density = service.getResources().getDisplayMetrics().density;
         root = new LinearLayout(service);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(8 * density);
-        root.setPadding(pad, 0, pad, pad);
-        var background = new GradientDrawable();
-        background.setColor(0xFF152634);
-        background.setCornerRadius(16 * density);
-        root.setBackground(background);
+        root.setPadding(dp(service, 10), 0, dp(service, 10), dp(service, 8));
+        applyOpacity();
         header = new TextView(service);
-        header.setTextColor(0xFF6EE7B7);
-        header.setTextSize(14);
-        header.setMinHeight(Math.round(48 * density));
+        header.setTextSize(13);
+        header.setMinHeight(dp(service, 48));
         header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setCompoundDrawablePadding(dp(service, 6));
         header.setOnClickListener(view -> {
-            collapsed = !collapsed;
-            update();
+            if (!finished) {
+                collapsed = !collapsed;
+                update();
+            }
         });
         header.setOnTouchListener(new View.OnTouchListener() {
             float x, y;
@@ -59,33 +70,37 @@ final class PickupFlowOverlay {
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         float dx = event.getRawX() - x, dy = event.getRawY() - y;
-                        moving |= Math.abs(dx) + Math.abs(dy) > 8 * density;
-                        if (moving && manager != null && root != null) {
-                            var screen = service.getResources().getDisplayMetrics();
-                            params.x = Math.max(0, Math.min(screen.widthPixels - root.getWidth(), originX + Math.round(dx)));
-                            params.y = Math.max(0, Math.min(screen.heightPixels - root.getHeight(), originY + Math.round(dy)));
-                            try { manager.updateViewLayout(root, params); }
-                            catch (IllegalArgumentException detached) { hide(); }
+                        moving |= Math.hypot(dx, dy) > android.view.ViewConfiguration.get(service).getScaledTouchSlop();
+                        if (moving) {
+                            params.x = originX + Math.round(dx);
+                            params.y = originY + Math.round(dy);
+                            place();
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
                         if (!moving) view.performClick();
+                        else if (params != null) settings(service).edit().putInt("x", params.x)
+                                .putInt("y", params.y).apply();
                         return true;
                     default: return true;
                 }
             }
         });
         root.addView(header);
+        gauge = new ProgressBar(service, null, android.R.attr.progressBarStyleHorizontal);
+        gauge.setMax(100);
+        gauge.setProgressBackgroundTintList(ColorStateList.valueOf(0xFFDDE3EA));
+        root.addView(gauge, new LinearLayout.LayoutParams(-1, dp(service, 6)));
         message = new TextView(service);
-        message.setTextColor(0xFFE0E8EF);
+        message.setTextColor(0xFF152634);
         message.setTextSize(13);
+        message.setPadding(0, dp(service, 6), 0, 0);
         root.addView(message);
         controls = new LinearLayout(service);
         pause = new Button(service);
-        pause.setText("일시정지");
         pause.setOnClickListener(view -> {
             if (PickupFlow.paused()) PickupFlow.resume();
-            else PickupFlow.pause("기사님이 일시정지했습니다. 같은 화면에서 재개하세요.");
+            else PickupFlow.pause("기사님이 일시정지했습니다. 같은 화면에서 재개하세요.", false);
         });
         Button stop = new Button(service);
         stop.setText("중단");
@@ -93,13 +108,16 @@ final class PickupFlowOverlay {
         controls.addView(pause, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(stop, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(controls);
-        params = new WindowManager.LayoutParams(Math.round(240 * density), -2,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+        params = new WindowManager.LayoutParams(dp(service, 244), -2,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, FLAGS, PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.LEFT;
-        params.x = Math.round(12 * density);
-        params.y = Math.round(92 * density);
+        params.x = settings(service).getInt("x", dp(service, 12));
+        params.y = settings(service).getInt("y", dp(service, 92));
         collapsed = true;
+        wasPaused = false;
+        root.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (root == view && (r - l != oldR - oldL || b - t != oldB - oldT)) place();
+        });
         update();
         try {
             manager.addView(root, params);
@@ -110,18 +128,113 @@ final class PickupFlowOverlay {
         }
     }
 
+    private static void place() {
+        if (root == null || params == null || manager == null) return;
+        var metrics = new android.util.DisplayMetrics();
+        manager.getDefaultDisplay().getMetrics(metrics);
+        params.width = Math.min(dp(root.getContext(), 244), metrics.widthPixels);
+        params.x = Math.max(0, Math.min(metrics.widthPixels - params.width, params.x));
+        params.y = Math.max(0, Math.min(metrics.heightPixels - root.getHeight(), params.y));
+        relayout();
+    }
+
+    private static void relayout() {
+        if (root != null && root.isAttachedToWindow()) {
+            try { manager.updateViewLayout(root, params); }
+            catch (IllegalArgumentException detached) { hide(); }
+        }
+    }
+
+    static void passGestures(boolean passThrough) {
+        if (params == null) return;
+        params.flags = FLAGS | (passThrough || finished ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
+        relayout();
+    }
+
+    static void setPauseError(boolean error) { pauseError = error; }
+
     static void update() {
         if (root == null) return;
-        header.setText(PickupFlow.stageLabel() + "  " + PickupFlow.completed() + "/7 · "
-                + Math.round(PickupFlow.completed() * 100f / 7) + "%  " + (collapsed ? "펼치기" : "접기"));
-        if (PickupFlow.paused()) collapsed = false;
+        boolean paused = PickupFlow.paused();
+        if (paused != wasPaused) collapsed = !paused;
+        wasPaused = paused;
+        int count = finished ? 7 : PickupFlow.completed();
+        int percent = Math.round(count * 100f / 7);
+        int color = finished ? 0xFF15803D : paused ? (pauseError ? 0xFFB91C1C : 0xFFB45309) : 0xFF1D4ED8;
+        int icon = finished ? R.drawable.ui_check : paused ? R.drawable.ui_warning : R.drawable.ui_activity_line;
+        String label = finished ? "자동 입력 완료" : paused
+                ? (pauseError ? "오류 · " : "일시정지 · ") + PickupFlow.stageLabel() : PickupFlow.stageLabel();
+        header.setText(label + "\n" + count + "/7 · " + percent + "%"
+                + (finished ? " · 접수 대기" : ""));
+        header.setTextColor(color);
+        var drawable = root.getContext().getDrawable(icon).mutate();
+        drawable.setTint(color);
+        int size = dp(root.getContext(), 16);
+        drawable.setBounds(0, 0, size, size);
+        header.setCompoundDrawables(drawable, null, null, null);
+        gauge.setProgressTintList(ColorStateList.valueOf(color));
+        gauge.setProgress(percent, !finished);
         message.setText(PickupFlow.status());
-        message.setVisibility(collapsed ? View.GONE : View.VISIBLE);
-        controls.setVisibility(collapsed ? View.GONE : View.VISIBLE);
-        pause.setText(PickupFlow.paused() ? "재개" : "일시정지");
+        message.setVisibility(collapsed || finished ? View.GONE : View.VISIBLE);
+        controls.setVisibility(collapsed || finished ? View.GONE : View.VISIBLE);
+        pause.setText(paused ? "재개" : "일시정지");
+    }
+
+    static void complete() {
+        if (root == null) return;
+        finished = true;
+        passGestures(true);
+        update();
+        MAIN.removeCallbacks(DISMISS);
+        MAIN.postDelayed(DISMISS, 2_000);
+    }
+
+    static void editOpacity(Activity activity) {
+        var layout = new LinearLayout(activity);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(activity, 20);
+        layout.setPadding(pad, pad, pad, 0);
+        var label = new TextView(activity);
+        var slider = new SeekBar(activity);
+        slider.setMax(50);
+        slider.setProgress(settings(activity).getInt("opacity", 75) - 50);
+        label.setText((slider.getProgress() + 50) + "%");
+        layout.addView(label);
+        layout.addView(slider, new LinearLayout.LayoutParams(-1, dp(activity, 48)));
+        slider.setContentDescription("진행 배너 배경 불투명도");
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {
+                label.setText((progress + 50) + "%");
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        new AlertDialog.Builder(activity).setTitle("진행 배너 불투명도").setView(layout)
+                .setNegativeButton("취소", null).setPositiveButton("저장", (dialog, which) -> {
+                    settings(activity).edit().putInt("opacity", slider.getProgress() + 50).apply();
+                    applyOpacity();
+                }).show();
+    }
+
+    private static android.content.SharedPreferences settings(Context context) {
+        return context.getSharedPreferences("pickup_flow_overlay", Context.MODE_PRIVATE);
+    }
+
+    private static void applyOpacity() {
+        if (root == null) return;
+        int opacity = settings(root.getContext()).getInt("opacity", 75);
+        var background = new GradientDrawable();
+        background.setColor((Math.round(opacity * 255f / 100) << 24) | 0xFFFFFF);
+        background.setCornerRadius(dp(root.getContext(), 12));
+        root.setBackground(background);
+    }
+
+    private static int dp(Context context, int value) {
+        return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
     static void hide() {
+        MAIN.removeCallbacks(DISMISS);
         if (manager != null && root != null) {
             try { manager.removeViewImmediate(root); }
             catch (IllegalArgumentException alreadyDetached) { /* The system removed the service window. */ }
@@ -129,8 +242,10 @@ final class PickupFlowOverlay {
         root = controls = null;
         header = message = null;
         pause = null;
+        gauge = null;
         params = null;
         manager = null;
+        finished = false;
     }
 
     private PickupFlowOverlay() {}

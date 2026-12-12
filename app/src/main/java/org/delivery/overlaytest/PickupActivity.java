@@ -191,6 +191,18 @@ public final class PickupActivity extends Activity {
                 cargoValues.put(name, value);
             }
         }
+        LinearLayout fare = column();
+        cargo.addView(fare);
+        fare.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
+        fare.setMinimumHeight(ui.dp(48));
+        cargoAction(fare, PickupFare.FIELD, tileColor);
+        TextView fareLabel = label(fare, PickupFare.FIELD);
+        fareLabel.setTextSize(12);
+        fareLabel.setCompoundDrawablesRelative(null, null, ui.smallIcon(R.drawable.ui_edit, muted, 14), null);
+        cargoTiles.put(PickupFare.FIELD, fareLabel);
+        cargoValues.put(PickupFare.FIELD, label(fare, ""));
+        field(cargoEditor, PickupFare.FIELD, PickupFare.FIELD);
+        set(PickupFare.FIELD, PickupFare.DEFAULT);
         cargoDetails = label(cargo, "");
         cargoDetails.setCompoundDrawablesRelative(null, null, ui.smallIcon(R.drawable.ui_edit, muted, 14), null);
         cargoDetails.setCompoundDrawablePadding(ui.dp(5));
@@ -421,7 +433,7 @@ public final class PickupActivity extends Activity {
         if (!quantity.matches("[1-9][0-9]{0,3}")) { flowError("박스 수량", "박스 수량을 확인하세요."); return; }
         if (!payment.matches("선불|현불|착불")) { flowError("운임구분", "선불 또는 착불을 선택하세요."); return; }
         var draft = new PickupFlow.Draft(parties, get("s기본주소"), get("s상세주소"), get("r기본주소"), get("r상세주소"),
-                name, amount, request, quantity, packageSize, freshFood.isChecked(), specialService.isChecked(), payment.equals("착불"));
+                name, amount, request, quantity, packageSize, freshFood.isChecked(), specialService.isChecked(), payment.equals("착불"), cargoValue(PickupFare.FIELD));
         new AlertDialog.Builder(this).setTitle(optionsOnly ? "화물 옵션·운임 단독 진단" : "접수 자동 입력 시작")
                 .setMessage(optionsOnly ? "양쪽 주소와 상품명·규격·가액·배송요청사항을 미리 채우고 12초 안에 스마일 마스터로 돌아가세요."
                         : "확인한 정보로 자동 입력과 운임계산을 진행합니다. 기존 입력값이 다르면 멈춥니다. 운임 확인과 실제 접수는 직접 진행하세요.")
@@ -456,6 +468,8 @@ public final class PickupActivity extends Activity {
         if (prefix.equals("s")) {
             smallAction(buttons, "불러오기", R.drawable.ui_folder_open, this::chooseSender, true);
             smallAction(buttons, "저장", R.drawable.ui_save, this::offerSaveSender, true);
+        } else {
+            smallAction(buttons, "불러오기", R.drawable.ui_folder_open, () -> showSavedParties(false), true);
         }
         for (String name : PickupText.PARTY_FIELDS) {
             field(editor, prefix + name, name + (required(prefix + name) ? " *" : " (선택)"));
@@ -480,18 +494,78 @@ public final class PickupActivity extends Activity {
                         }).show()).show();
     }
 
-    private void chooseSender() {
-        var slots = senderSlots();
-        new AlertDialog.Builder(this).setTitle("저장한 보내는 사람 선택")
-                .setItems(slots, (box, index) -> {
-                    String key = "sender" + index + "_";
-                    if (!presets.getString(key + "이름", "").isEmpty()) {
-                        fillPreset(key, PickupText.PARTY_FIELDS, "s");
-                        pinnedSender = true;
-                        for (String field : PickupText.PARTY_FIELDS) manual.add("s" + field);
+    private void chooseSender() { showSavedParties(true); }
+
+    private void showSavedParties(boolean sender) {
+        String side = sender ? "s" : "r";
+        DashboardSheet sheet = new DashboardSheet(ui, sender ? "저장한 보내는 사람" : "저장한 받는 사람",
+                R.drawable.ui_contact, ui.info);
+        for (int i = 0; i < 3; i++) {
+            String slot = (sender ? "sender" : "recipient") + i + "_";
+            String name = presets.getString(slot + "이름", "");
+            String ordinal = "슬롯 " + (i + 1);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            sheet.group(sheet.body).addView(row);
+            Button choose = sheet.button(ordinal + " · " + (name.isEmpty() ? "비어 있음" : name),
+                    ink, tileColor, () -> {
+                        fillPreset(slot, PickupText.PARTY_FIELDS, side);
+                        if (sender) pinnedSender = true;
+                        for (String field : PickupText.PARTY_FIELDS) manual.add(side + field);
+                        sheet.dismiss();
                         refreshSummary();
-                    }
-                }).setNegativeButton("닫기", null).show();
+                    });
+            choose.setEnabled(!name.isEmpty());
+            row.addView(choose, new LinearLayout.LayoutParams(0, -2, 1));
+            iconButton(row, ordinal + (name.isEmpty() ? " 추가" : " 수정"),
+                    name.isEmpty() ? R.drawable.ui_box_add : R.drawable.ui_edit, ui.info, () -> {
+                        sheet.dismiss();
+                        editSavedParty(sender, slot, ordinal);
+                    });
+            if (!name.isEmpty()) iconButton(row, ordinal + " 삭제", R.drawable.ui_trash, ui.accent,
+                    () -> new AlertDialog.Builder(this).setTitle(ordinal + " 삭제")
+                            .setMessage("이 슬롯에 저장한 정보를 모두 삭제할까요?")
+                            .setNegativeButton("취소", null).setPositiveButton("삭제", (dialog, which) -> {
+                                var change = presets.edit();
+                                for (String field : PickupText.PARTY_FIELDS) change.remove(slot + field);
+                                change.apply();
+                                sheet.dismiss();
+                                showSavedParties(sender);
+                            }).show());
+        }
+        sheet.openCompact(() -> {}, null, true);
+    }
+
+    private void editSavedParty(boolean sender, String slot, String title) {
+        DashboardSheet sheet = new DashboardSheet(ui, title + " 저장 정보 수정", R.drawable.ui_edit, ui.info);
+        Map<String, EditText> fields = new LinkedHashMap<>();
+        for (String name : PickupText.PARTY_FIELDS) {
+            LinearLayout group = sheet.group(sheet.body);
+            sheet.caption(group, name, name.equals("이름") || name.equals("전화번호1"), "");
+            EditText input = sheet.input(group, name, name.startsWith("전화번호")
+                    ? InputType.TYPE_CLASS_PHONE : InputType.TYPE_CLASS_TEXT, 1);
+            input.setText(presets.getString(slot + name, ""));
+            fields.put(name, input);
+        }
+        sheet.open(() -> {
+            String side = sender ? "s" : "r";
+            for (var entry : fields.entrySet()) {
+                String value = entry.getValue().getText().toString().trim();
+                String issue = entry.getKey().equals("기본주소") && value.isEmpty()
+                        ? null : fieldIssue(side + entry.getKey(), value);
+                if (issue != null) {
+                    entry.getValue().setError(issue);
+                    entry.getValue().requestFocus();
+                    return;
+                }
+            }
+            var change = presets.edit();
+            fields.forEach((name, input) -> change.putString(slot + name, input.getText().toString().trim()));
+            change.apply();
+            sheet.dismiss();
+            showSavedParties(sender);
+        }, () -> fields.entrySet().stream().anyMatch(entry -> !entry.getValue().getText().toString()
+                .equals(presets.getString(slot + entry.getKey(), ""))));
     }
 
     private String[] senderSlots() {
@@ -690,6 +764,7 @@ public final class PickupActivity extends Activity {
     }
 
     private String fieldIssue(String key, String value) {
+        if (key.equals(PickupFare.FIELD) && PickupFare.digits(value).isEmpty()) return "0 이상의 원 단위 정수를 입력하세요.";
         if (value.isEmpty()) return required(key) ? "필수 입력 항목입니다." : null;
         if (key.contains("전화번호") && PickupText.normalizedPhone(value).isEmpty()) return "전화번호 형식을 확인하세요.";
         if (key.equals("운임구분") && !value.matches("선불|현불|착불")) return "선불 또는 착불을 입력하세요.";
@@ -706,6 +781,7 @@ public final class PickupActivity extends Activity {
         String saved = presets.getString("cargo_" + key, "");
         if (!saved.isEmpty()) return saved;
         return switch (key) {
+            case PickupFare.FIELD -> PickupFare.DEFAULT;
             case "화물가액" -> PickupCargoTest.DEFAULT_AMOUNT;
             case "배송요청사항" -> PickupCargoTest.DEFAULT_REQUEST;
             case "박스 수량" -> "1";
@@ -820,6 +896,7 @@ public final class PickupActivity extends Activity {
         for (var tile : cargoTiles.entrySet()) {
             String name = tile.getKey();
             String value = cargoValue(name);
+            if (name.equals(PickupFare.FIELD)) value = PickupFare.display(value);
             if (name.equals("화물가액") && value.matches("[0-9]{1,9}"))
                 value = java.text.NumberFormat.getIntegerInstance(java.util.Locale.KOREA).format(Long.parseLong(value)) + "원";
             if (name.equals("박스 수량") && !value.isEmpty()) value += "박스";
@@ -935,10 +1012,14 @@ public final class PickupActivity extends Activity {
         } else if (key.equals("배송요청사항")) {
             input = requestEditor(sheet, draft);
         } else {
-            boolean money = key.equals("화물가액");
+            boolean money = key.equals("화물가액") || key.equals(PickupFare.FIELD);
             int type = money ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT;
-            input = draftField(sheet, sheet.body, draft, key, key, type, 1);
-            if (money) {
+            input = draftField(sheet, sheet.body, draft, key, key,
+                    key.equals(PickupFare.FIELD) ? InputType.TYPE_CLASS_TEXT : type, 1);
+            if (key.equals(PickupFare.FIELD)) {
+                input.setRawInputType(InputType.TYPE_CLASS_NUMBER);
+                sheet.suffix(input, "원");
+            } else if (money) {
                 input.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789,"));
                 input.setRawInputType(InputType.TYPE_CLASS_NUMBER);
                 sheet.suffix(input, "원");
@@ -1020,6 +1101,10 @@ public final class PickupActivity extends Activity {
                 note.setTextColor(ui.warning);
                 sheet.group(sheet.body).addView(note);
             }
+            EditText fare = draftField(sheet, sheet.body, draft, PickupFare.FIELD, PickupFare.FIELD,
+                    InputType.TYPE_CLASS_TEXT, 1);
+            fare.setRawInputType(InputType.TYPE_CLASS_NUMBER);
+            sheet.suffix(fare, "원");
             addQuantity(sheet, draft);
             addPayment(sheet, payment);
             Button size = sheet.button("박스 규격 · " + (needsSizeReview() ? "확인 필요" : packageSize),
@@ -1074,6 +1159,12 @@ public final class PickupActivity extends Activity {
         formDialog = sheet;
         sheet.setOnDismissListener(dialog -> formDialog = null);
         sheet.open(() -> {
+            if (cargo && PickupFare.digits(draftValue(PickupFare.FIELD, draft.get(PickupFare.FIELD))).isEmpty()) {
+                EditText fare = draft.get(PickupFare.FIELD);
+                fare.setError("0 이상의 원 단위 정수를 입력하세요.");
+                fare.requestFocus();
+                return;
+            }
             for (var entry : draft.entrySet()) {
                 String key = entry.getKey();
                 String value = draftValue(key, entry.getValue());
@@ -1143,6 +1234,10 @@ public final class PickupActivity extends Activity {
 
     private String draftValue(String key, EditText field) {
         String value = field.getText().toString().trim();
+        if (key.equals(PickupFare.FIELD)) {
+            String digits = PickupFare.digits(value);
+            return digits.isEmpty() ? value : digits;
+        }
         if (!key.equals("화물가액")) return value;
         String digits = value.replace(",", "");
         return digits.equals(get(key).replace(",", "")) ? get(key) : digits;
@@ -1364,12 +1459,13 @@ public final class PickupActivity extends Activity {
         options.add("고정송수하주 가져오기");
         options.add("자동 입력 상태 및 진단");
         options.add("문자 분석 설정");
+        options.add("진행 배너 불투명도");
         String diagnosticOption = developerDiagnostics.option();
         if (diagnosticOption != null) options.add(diagnosticOption);
         int[] icons = {R.drawable.ui_box_add, R.drawable.ui_contact, R.drawable.ui_activity_line,
-                R.drawable.ui_scan_text, R.drawable.ui_settings};
+                R.drawable.ui_scan_text, R.drawable.ui_activity_line, R.drawable.ui_settings};
         String[] descriptions = {"수량 · 운임구분 · 배송 요청 기본값", "스마일 마스터에 저장된 보내는 사람·받는 사람",
-                "현재 진행 단계와 이전 자동 입력 기록", "규칙 버전 · 업데이트 · 분석 테스트", developerDiagnostics.description()};
+                "현재 진행 단계와 이전 자동 입력 기록", "규칙 버전 · 업데이트 · 분석 테스트", "자동 입력 배너의 흰색 배경 조절", developerDiagnostics.description()};
         showSettingsCard(options, descriptions, icons, which -> {
             switch (which) {
                 case 0 -> editCargoDefaults();
@@ -1380,7 +1476,8 @@ public final class PickupActivity extends Activity {
                     PickupRuleStore.initialize(this);
                     PickupRuleSettings.show(this);
                 }
-                case 4 -> developerDiagnostics.open(scroll);
+                case 4 -> PickupFlowOverlay.editOpacity(this);
+                case 5 -> developerDiagnostics.open(scroll);
                 default -> { }
             }
         });

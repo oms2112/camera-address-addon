@@ -16,7 +16,7 @@ import static android.view.accessibility.AccessibilityNodeInfo.AccessibilityActi
 final class PickupFlow {
     record Draft(String[] people, String senderBase, String senderDetail, String recipientBase,
                  String recipientDetail, String item, String amount, String request, String quantity, String size,
-                 boolean fresh, boolean special, boolean cash) {}
+                 boolean fresh, boolean special, boolean cash, String fare) {}
     private enum Phase { NAVIGATION, ADDRESS, CARGO, OPTIONS, FARE }
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Runnable RUN = PickupFlow::step;
@@ -28,6 +28,7 @@ final class PickupFlow {
     private static long deadline, nextAction;
     private static String[] addresses;
     private static String priorFare;
+    private static boolean fareWriteIssued;
     private static String status = "통합 자동 입력을 시작하지 않았습니다.";
     private static final String[] TIMING_STAGES = {"화면 이동", "송하인 확인", "송하인 입력", "수하인 입력",
             "화물정보", "수량·운임구분", "운임계산"};
@@ -79,6 +80,7 @@ final class PickupFlow {
         addresses = null;
         priorFare = "";
         fareCleared = false;
+        fareWriteIssued = false;
         optionIssued = false;
         paused = false;
         launchPending = true;
@@ -145,9 +147,12 @@ final class PickupFlow {
         PickupFlowOverlay.update();
     }
 
-    static void pause(String reason) {
+    static void pause(String reason) { pause(reason, true); }
+
+    static void pause(String reason, boolean error) {
         if (!active()) return;
         paused = true;
+        PickupFlowOverlay.setPauseError(error);
         closeSegment("일시정지");
         MAIN.removeCallbacks(RUN);
         queued = false;
@@ -176,7 +181,9 @@ final class PickupFlow {
 
     static void stop() { end("자동 입력 중단 · 실제 접수는 진행되지 않았습니다."); }
 
-    private static void end(String message) {
+    private static void end(String message) { end(message, false); }
+
+    private static void end(String message, boolean completedInput) {
         closeSegment("종료");
         phase = null;
         PickupRuleStore.onPickupIdle();
@@ -190,7 +197,8 @@ final class PickupFlow {
         addresses = null;
         priorFare = "";
         status = message;
-        PickupFlowOverlay.hide();
+        if (completedInput) PickupFlowOverlay.complete();
+        else PickupFlowOverlay.hide();
         var service = DeliveryService.current;
         if (service != null) android.widget.Toast.makeText(service, message, android.widget.Toast.LENGTH_LONG).show();
     }
@@ -373,9 +381,22 @@ final class PickupFlow {
         Node row = PickupCargoTest.row(form, "운임");
         Node value = unique(row, n -> className(n).equals("android.widget.EditText"));
         if (value != null) {
-            String fare = number(value.value());
+            String fare = PickupFare.displayedDigits(value.value());
             if (fare.isEmpty()) fareCleared = true;
             if (!fare.isEmpty() && (fareCleared || !fare.equals(priorFare))) {
+                String requested = PickupFare.digits(draft.fare());
+                if (!fare.equals(requested)) {
+                    if (!fareWriteIssued && !requested.isEmpty()) {
+                        fareWriteIssued = true;
+                        if (set(value, requested)) {
+                            coast();
+                            return;
+                        }
+                    }
+                    pause("설정 운임 " + PickupFare.display(requested)
+                            + "과 화면 운임이 다릅니다. 운임을 직접 수정한 뒤 재개하세요.", false);
+                    return;
+                }
                 if (!verify(form)) {
                     pause("운임 표시 후 입력값이 변경됐습니다. 접수 화면을 확인하세요.");
                     return;
@@ -386,11 +407,10 @@ final class PickupFlow {
                 if (vibrator != null && vibrator.hasVibrator()) {
                     vibrator.vibrate(android.os.VibrationEffect.createOneShot(100, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
                 }
-                String formatted = java.text.NumberFormat.getIntegerInstance(java.util.Locale.KOREA)
-                        .format(Long.parseLong(fare));
-                end("자동 입력 완료 · " + formatted + "원 · "
+                String formatted = PickupFare.display(fare);
+                end("자동 입력 완료 · " + formatted + " · "
                         + (draft.cash() ? "착불" : "선불") + " · " + draft.quantity()
-                        + "박스\n금액을 확인하거나 수정한 뒤 직접 접수하세요.");
+                        + "박스\n금액을 확인하거나 수정한 뒤 직접 접수하세요.", true);
                 return;
             }
         }
