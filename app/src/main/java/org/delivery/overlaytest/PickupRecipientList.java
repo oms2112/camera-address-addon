@@ -17,7 +17,9 @@ final class PickupRecipientList {
     private static final Pattern ADDRESS_LABEL = Pattern.compile("^(?:기본\\h*)?주소\\h*[:：=]\\h*");
     private static final Pattern PHONE_LABEL = Pattern.compile("^(?:전화번호[12]?|연락처[12]?|휴대폰)\\h*[:：=]\\h*");
     private static final Pattern DETAIL_LABEL = Pattern.compile("^(?:상세\\h*주소|나머지\\h*주소)\\h*[:：=]\\h*");
-    private static final Pattern CARGO_LABEL = Pattern.compile("^(?:상품명|품목|상품가액|상품가격|화물가액|박스\\h*수량|운임\\h*구분|운임|배송\\h*요청사항)\\h*[:：=]");
+    private static final Pattern CARGO_LABEL = Pattern.compile(
+            "^(?:(?:상품명|품목|상품가액|상품가격|물품가액|물품가격|물건값|화물가액|박스\\h*수량|운임\\h*구분|운임|택배비|배송비|배송\\h*요청사항)"
+                    + "(?=\\h|[:：=])|(?:선불|현불|착불)\\h+(?:[:：=]\\h*)?[0-9일이삼사오육칠팔구십백천])");
     private static final Pattern DETAIL = Pattern.compile(
             "(?i).*(?:[0-9]\\h*[동호층]|지하|아파트|원룸|빌라|오피스텔|상가|빌딩|건물|\\().*");
     private static final Pattern STREET_NUMBER = Pattern.compile("(대로|번길|로|길|읍|면|리|동|가)(?=[0-9]|산[0-9])");

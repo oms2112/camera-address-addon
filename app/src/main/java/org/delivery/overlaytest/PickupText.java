@@ -46,12 +46,12 @@ final class PickupText {
                     || line.equals("감사합니다.") || line.equals("■ 화물정보")) FORM_INSTRUCTIONS.add(line);
         }
     }
-    private static final Pattern FORM_VALUE_LABEL = Pattern.compile("^(?:상품가액|상품가격|물품가격)(?=[ \\t:：=]|$)");
     private static final String AMOUNT_NUMBER = "(?:[0-9]{1,3}(?:,[0-9]{3}){1,2}|[0-9]{1,9}(?:\\.[0-9]{1,4})?|[일이삼사오육칠팔구십백천]{1,12})";
-    private static final String WON_AMOUNT = "(?<![0-9.,])(?:" + AMOUNT_NUMBER
-            + "\\s*만(?:\\s*" + AMOUNT_NUMBER + "\\s*천)?\\s*원?|" + AMOUNT_NUMBER + "\\s*원)(?![0-9만천])";
-    private static final Pattern FREIGHT = Pattern.compile("(?:택배비|배송비|운임(?!\\s*구분))\\s*(?:는|은|:|：|=)?\\s*(?:"
-            + WON_AMOUNT + "|[0-9][0-9,]{0,10})");
+    private static final String WON_AMOUNT = "(?<![0-9.,-])(?:" + AMOUNT_NUMBER
+            + "\\h*만(?:\\h*" + AMOUNT_NUMBER + "\\h*천)?(?:\\h*원)?|" + AMOUNT_NUMBER
+            + "\\h*(?:천\\h*)?원)(?=$|[^\\p{L}\\p{N}]|(?:이요|입니다|이에요|예요)(?![\\p{L}\\p{N}]))";
+    private static final String FEE_LABEL = "(?:운임(?!\\h*구분)|배송비|택배비)";
+    private static final String VALUE_LABEL = "(?:화물가액|물품가액|상품가액|상품가격|물품가격|물건값)";
     private static final Pattern WEIGHT = Pattern.compile(
             "(?i)(?<![0-9.,])([0-9]{1,6}(?:\\.[0-9]{1,3})?)\\s*(킬로그램|킬로|키로|kg|그램|g)(?![A-Za-z가-힣])");
     private static final String BOX_NUMBER = "([1-9][0-9]{0,3}|다섯|여섯|일곱|여덟|아홉|한|두|세|네|열)";
@@ -60,7 +60,9 @@ final class PickupText {
                     + "|(?:박스(?:\\s*수량)?|수량)\\s*[:：=]?\\s*" + BOX_NUMBER + "(?:\\s*개)?(?![0-9])");
     private static final Pattern PAYMENT_ALIAS = Pattern.compile("수취인\\s*부담|발송인\\s*부담|선결제");
     private static final Pattern LABELED_PAYMENT = Pattern.compile("^(?:운임\\s*구분|결제\\s*방식)(?=[ :：=]|$)");
-    private static final Pattern LABELED_FREIGHT = Pattern.compile("^운임\\h*[:：=]\\h*(.*?)\\h*$");
+    private static final Pattern ADDRESS_FRAGMENT = Pattern.compile(
+            "^(?:\\(?\\h*(?:산\\h*)?[0-9]{1,6}\\h*-\\h*[0-9]{1,6}(?=\\h|[),]|$)|[A-Za-z]?[0-9]{1,6}\\h*[동층호](?=\\h|[0-9A-Za-z),]|$))");
+    private static final Pattern POSTAL_TOKEN = Pattern.compile("[（(]\\h*[0-9０-９]{5}\\h*[）)]");
     private static final Pattern UNSPECIFIED_PRICE = Pattern.compile("^(?:가격|가액|금액)\\s*[:：=]?\\s*[0-9]");
     private static final Pattern ITEM_COUNT = Pattern.compile("(?<![0-9])[0-9]{1,4}\\s*개(?![가-힣])");
     private static final Pattern CARGO_HEADING = Pattern.compile("^(?:■\\s*)?화물\\s*정보\\s*(?:[:：=]\\s*|$)");
@@ -72,7 +74,7 @@ final class PickupText {
     static final String[] CARGO_FIELDS = {"상품명", "화물가액", "박스 수량", "운임구분", "배송요청사항"};
     private final PickupRules rules;
     private final Pattern sections;
-    private final Pattern weightPattern, pricePattern, freightPattern;
+    private final Pattern fields, weightPattern, pricePattern, freightPattern;
     private final java.util.List<SourceSpan> spans = new java.util.ArrayList<>();
     private final java.util.List<String> diagnostics = new java.util.ArrayList<>();
 
@@ -99,7 +101,12 @@ final class PickupText {
         String units = literalOptions(rules.context.moneyUnits());
         String amount = WON_AMOUNT.replace("원", units);
         pricePattern = Pattern.compile(amount);
-        freightPattern = Pattern.compile(FREIGHT.pattern().replace(WON_AMOUNT, amount));
+        freightPattern = Pattern.compile("(?<![\\p{L}\\p{N}])(?:(?:" + FEE_LABEL
+                + ")\\h*(?:는|은|:|：|=)?\\h*(" + amount + "|[0-9][0-9,]{0,10}(?![\\p{L}\\p{N}]))"
+                + "|(선불|현불|착불)\\h+(?:[:：=]\\h*)?(" + amount + "))");
+        // Aliases are local, so a signed older rule bundle keeps working without a schema change.
+        fields = Pattern.compile("(?:" + rules.pattern("FIELD").pattern() + "|(?<![가-힣])(?:"
+                + VALUE_LABEL + "|" + FEE_LABEL + ")(?=\\s|[:：=]|$)[ \\t:：=]*)");
         var weights = new java.util.ArrayList<>(rules.context.kilos());
         weights.addAll(rules.context.grams());
         weightPattern = Pattern.compile(WEIGHT.pattern().replace("킬로그램|킬로|키로|kg|그램|g",
@@ -138,7 +145,7 @@ final class PickupText {
         blocks.put("s", new ContactBlock());
         blocks.put("r", new ContactBlock());
         var edits = new java.util.ArrayList<String>();
-        var cargo = new java.util.ArrayList<String>();
+        var cargo = new java.util.ArrayList<Piece>();
         String role = "";
         String normalized = source;
         var boundaries = LINE_BREAK.matcher(normalized);
@@ -156,15 +163,6 @@ final class PickupText {
                 line = line.substring(heading.end());
             }
             if (line.isEmpty()) continue;
-            line = FORM_VALUE_LABEL.matcher(line).replaceFirst("화물가액");
-            var freight = LABELED_FREIGHT.matcher(line);
-            if (freight.matches()) {
-                String amount = freight.group(1).replaceFirst("\\h*원$", "").trim();
-                if (amount.matches("[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2}"))
-                    add(values, uncertain, "운임", amount.replace(",", "").replaceFirst("^0+(?=[0-9])", ""));
-                else if (!amount.isEmpty()) mark("운임", values, uncertain);
-                continue;
-            }
             var header = sections.matcher(line);
             if (correctionLine(line)) {
                 edits.add(line);
@@ -174,8 +172,8 @@ final class PickupText {
                 appendContactOrCargo(line, lineOffset, line.length(), false, blocks.get(role), cargo);
                 continue;
             }
-            if (isPaymentSentence(line)) {
-                cargo.add(line);
+            if (isPaymentSentence(line) && !addressText(line)) {
+                cargo.add(new Piece(line, lineOffset, line.length(), false));
                 continue;
             }
             int start = 0;
@@ -208,10 +206,13 @@ final class PickupText {
             values.putAll(loose.fields());
             uncertain.addAll(loose.uncertain());
         }
-        for (var block : blocks.values()) readCargoLabels(block.text.toString(), values, uncertain);
+        for (var block : blocks.values()) readCargoLabels(block, values, uncertain);
         var inferred = new LinkedHashMap<String, String>();
         var inferredUncertain = new HashSet<String>();
-        for (String line : cargo) readCargo(line, inferred, inferredUncertain);
+        for (Piece piece : cargo) {
+            String line = availableCargo(piece, source);
+            if (!line.isBlank()) readCargo(line, inferred, inferredUncertain);
+        }
         for (String key : inferredUncertain) {
             if (!values.containsKey(key) || rules.inferredFirst()) mark(key, values, uncertain);
         }
@@ -246,7 +247,7 @@ final class PickupText {
         return rules.pattern("CHANGE").matcher(line).find()
                 && (paymentOf(line) != null || rules.pattern("PAY_CHANGE").matcher(line).find()
                 || rules.pattern("COUNT").matcher(line).find() || rules.pattern("PHONE").matcher(line).find()
-                || rules.pattern("ROOM").matcher(line).find() || rules.pattern("MONEY").matcher(line).find());
+                || rules.pattern("ROOM").matcher(line).find() || pricePattern.matcher(line).find());
     }
 
     private boolean isPaymentSentence(String line) {
@@ -254,18 +255,51 @@ final class PickupText {
                 || rules.pattern("PAYER_SENDER").matcher(line).matches()
                 || PAYMENT_ALIAS.matcher(line).find() && !REGION_SEARCH.matcher(line).find()
                 && !rules.pattern("PHONE").matcher(line).find()
-                && !rules.pattern("FIELD").matcher(line).lookingAt();
+                && !fields.matcher(line).lookingAt();
+    }
+
+    private boolean addressText(String text) {
+        String value = text.strip();
+        return REGION_SEARCH.matcher(value).find() || ADDRESS_FRAGMENT.matcher(value).find()
+                || rules.pattern("ADDRESS").matcher(value).matches()
+                || value.matches("^(?:기본\\h*주소|상세\\h*주소|주소)(?=\\h|[:：=]|$).*");
+    }
+
+    private String availableCargo(Piece piece, String source) {
+        String text = piece.text();
+        var contact = new java.util.BitSet();
+        for (SourceSpan span : spans) {
+            if (!span.field().matches("[sr](?:이름|전화번호[12]?|기본주소|상세주소|영역)")) continue;
+            int start = Math.max(piece.offset(), span.start());
+            int end = Math.min(piece.offset() + piece.sourceLength(), span.end());
+            if (start >= end) continue;
+            if (piece.sourceLength() != text.length()) return "";
+            contact.set(start - piece.offset(), end - piece.offset());
+        }
+        if (contact.isEmpty() && piece.sourceLength() == text.length()
+                && source.regionMatches(piece.offset(), text, 0, text.length())
+                && addressText(text)) return "";
+        var phone = rules.pattern("PHONE").matcher(text);
+        while (phone.find()) if (!normalizedPhone(phone.group()).isEmpty()) contact.set(phone.start(), phone.end());
+        var zip = POSTAL_TOKEN.matcher(text);
+        while (zip.find()) contact.set(zip.start(), zip.end());
+        char[] mask = text.toCharArray();
+        for (int pos = contact.nextSetBit(0); pos >= 0; pos = contact.nextSetBit(pos + 1)) mask[pos] = ' ';
+        return new String(mask).trim();
     }
 
     private void appendContactOrCargo(String line, int offset, int length, boolean roleHeader,
-                                      ContactBlock block, java.util.List<String> cargo) {
+                                      ContactBlock block, java.util.List<Piece> cargo) {
         String text = line.trim();
-        var labeled = rules.pattern("FIELD").matcher(text);
-        boolean cargoLabel = labeled.lookingAt() && labeled.group().replaceAll("[\\s:：=]", "")
-                .matches("상품명|품목|화물가액|물품가액|박스수량|수량|운임구분|결제방식|박스규격|규격|배송요청사항|배송메모");
-        boolean contact = REGION_SEARCH.matcher(text).find() || rules.pattern("PHONE").matcher(text).find();
+        var labeled = fields.matcher(text);
+        boolean hasLabel = labeled.lookingAt();
+        boolean cargoLabel = hasLabel && labeled.group().replaceAll("[\\s:：=]", "")
+                .matches("상품명|품목|" + VALUE_LABEL + "|" + FEE_LABEL + "|박스수량|수량|운임구분|결제방식|박스규격|규격|배송요청사항|배송메모");
+        boolean contact = addressText(text) || rules.pattern("PHONE").matcher(text).find() || hasLabel && !cargoLabel;
         if (!text.isEmpty() && !contact && (cargoLabel || cargoEvidence(text))) {
-            cargo.add(text);
+            int trimStart = line.indexOf(text);
+            boolean aligned = line.length() == length;
+            cargo.add(new Piece(text, offset + (aligned ? trimStart : 0), aligned ? text.length() : length, roleHeader));
             if (cargoLabel) block.append(line, offset, length, roleHeader);
             else spans.add(new SourceSpan(offset, offset + length, "화물정보"));
         } else if (!text.isEmpty()) block.append(line, offset, length, roleHeader);
@@ -323,7 +357,7 @@ final class PickupText {
             Piece piece = segments.get(index);
             String line = trimPart(piece.text());
             if (line.isEmpty() || line.length() > 240) continue;
-            var label = rules.pattern("FIELD").matcher(line);
+            var label = fields.matcher(line);
             String key = "";
             if (label.lookingAt()) {
                 key = label.group().replaceAll("[\\s:：=]", "");
@@ -479,7 +513,7 @@ final class PickupText {
             warnings.add(addressField);
         }
         if (!details.isEmpty() && (party.containsKey(addressField)
-                || rules.pattern("FIELD").matcher(base).find())) {
+                || fields.matcher(base).find())) {
             String detail = String.join(" ", new java.util.LinkedHashSet<>(details));
             party.put(role + "상세주소", JOINED_UNITS.matcher(detail).replaceAll("$1 "));
         }
@@ -529,7 +563,7 @@ final class PickupText {
                 lines.add(piece);
                 continue;
             }
-            var labels = rules.pattern("FIELD").matcher(line);
+            var labels = fields.matcher(line);
             int start = 0;
             while (labels.find()) {
                 if (labels.start() > start) lines.add(slice(piece, start, labels.start()));
@@ -624,13 +658,13 @@ final class PickupText {
 
     private boolean cargoEvidence(String text) {
         return weightPattern.matcher(text).find() || pricePattern.matcher(text).find() || BOX_COUNT.matcher(text).find()
-                || rules.pattern("MONEY").matcher(text).find() || paymentOf(text) != null
+                || freightPattern.matcher(text).find() || paymentOf(text) != null
                 || rules.pattern("COUNT").matcher(text).matches() || UNSPECIFIED_PRICE.matcher(text).find();
     }
 
     private int productScore(String text) {
         if (!ITEM_CANDIDATE.matcher(text).matches() || rules.context.productExclude().contains(text)
-                || rules.pattern("FIELD").matcher(text).lookingAt() || REGION_SEARCH.matcher(text).find()
+                || fields.matcher(text).lookingAt() || REGION_SEARCH.matcher(text).find()
                 || DETAIL_HINT.matcher(text).find() || sections.matcher(text).find()
                 || rules.context.addressTerms().stream().anyMatch(text::contains)
                 || rules.context.conversationSuffixes().stream().anyMatch(text::endsWith)
@@ -673,15 +707,23 @@ final class PickupText {
     }
 
     private void readCargo(String line, Map<String, String> values, Set<String> uncertain) {
-        var label = rules.pattern("FIELD").matcher(line);
+        var label = fields.matcher(line);
         String explicit = "";
         if (label.lookingAt()) {
             explicit = label.group().replaceAll("[\\s:：=]", "");
-            if (explicit.matches("배송요청사항|배송메모|박스규격|규격")) return;
+            if (explicit.matches("배송요청사항|배송메모|박스규격|규격|" + VALUE_LABEL + "|" + FEE_LABEL)) return;
             line = line.substring(label.end()).trim();
         }
         if (line.matches("선불\\s*/\\s*착불")) return;
-        String text = freightPattern.matcher(line).replaceAll(" ");
+        var fee = freightPattern.matcher(line);
+        var remainder = new StringBuffer();
+        while (fee.find()) {
+            String value = fee.group(1) != null ? fee.group(1) : fee.group(3);
+            add(values, uncertain, "운임", amountOf(value));
+            fee.appendReplacement(remainder, fee.group(2) == null ? " " : " " + fee.group(2) + " ");
+        }
+        fee.appendTail(remainder);
+        String text = remainder.toString();
         String payment = paymentOf(text);
         if (payment != null && !explicit.matches("운임구분|결제방식")) add(values, uncertain, "운임구분", payment);
 
@@ -693,7 +735,8 @@ final class PickupText {
         }
         text = weight.replaceAll(" ");
         var prices = pricePattern.matcher(text);
-        if (explicit.isEmpty() && UNSPECIFIED_PRICE.matcher(text).find()) {
+        if (explicit.isEmpty() && (UNSPECIFIED_PRICE.matcher(text).find()
+                || pricePattern.matcher(trimPart(PAYMENT_WORD.matcher(text).replaceAll(" "))).matches())) {
             mark("화물가액", values, uncertain);
         } else if (!explicit.matches("화물가액|물품가액")) {
             while (prices.find()) add(values, uncertain, "화물가액", amountOf(prices.group()));
@@ -737,6 +780,10 @@ final class PickupText {
             input = compact.substring(0, compact.length() - moneyUnit.length()) + "원";
         }
         String text = input.replaceAll("[,\\s]", "");
+        if (text.matches("[0-9]{1,6}천원")) {
+            long won = Long.parseLong(text.substring(0, text.length() - 2)) * 1000;
+            return won <= 999999999 ? Long.toString(won) : "";
+        }
         int man = text.indexOf('만');
         if (man > 0 && text.substring(0, man).matches("[0-9]{1,9}(?:\\.[0-9]{1,4})?")) {
             String tail = text.substring(man + 1).replaceFirst("원$", "");
@@ -791,8 +838,8 @@ final class PickupText {
                 else mark("박스 수량", values, uncertain);
             }
         }
-        if (line.matches(".*(?:화물가액|물품가액|상품가액).*")) {
-            var money = rules.pattern("MONEY").matcher(line);
+        if (line.matches(".*" + VALUE_LABEL + ".*") && !addressText(line)) {
+            var money = pricePattern.matcher(line);
             if (money.find()) {
                 String old = amountOf(money.group());
                 if (!money.find()) corrected("화물가액", "", old, values, uncertain, changes);
@@ -873,16 +920,40 @@ final class PickupText {
         uncertain.add(key);
     }
 
-    private void readCargoLabels(String block, Map<String, String> values, Set<String> uncertain) {
-        var fields = rules.pattern("FIELD").matcher(block);
+    private void readCargoLabels(ContactBlock contact, Map<String, String> values, Set<String> uncertain) {
+        String block = contact.text.toString();
+        var matches = fields.matcher(block);
         int previous = 0;
         String key = "";
-        while (fields.find()) {
-            readCargoValue(key, block.substring(previous, fields.start()), values, uncertain);
-            key = fields.group().replaceAll("[\\s:：=]", "");
-            previous = fields.end();
+        while (matches.find()) {
+            String label = matches.group().replaceAll("[\\s:：=]", "");
+            if (label.matches(VALUE_LABEL + "|" + FEE_LABEL) && consumedLabel(contact, matches.start(), matches.end()))
+                continue;
+            readCargoValue(key, block.substring(previous, matches.start()), values, uncertain);
+            key = label;
+            previous = matches.end();
         }
         readCargoValue(key, block.substring(previous), values, uncertain);
+    }
+
+    /** Map a label from the rebuilt role block back to its original source offsets. */
+    private boolean consumedLabel(ContactBlock block, int start, int end) {
+        int at = 0;
+        for (Piece piece : block.pieces) {
+            int next = at + piece.text().length() + 1;
+            if (start >= at && start < next) {
+                boolean exact = piece.text().length() == piece.sourceLength();
+                int from = piece.offset() + (exact ? start - at : 0);
+                int to = exact ? piece.offset() + Math.min(piece.sourceLength(), end - at)
+                        : piece.offset() + piece.sourceLength();
+                for (SourceSpan span : spans)
+                    if (span.field().matches("[sr](?:이름|전화번호[12]?|기본주소|상세주소|영역)")
+                            && from < span.end() && span.start() < to) return true;
+                return false;
+            }
+            at = next;
+        }
+        return true;
     }
 
     private void readCargoValue(String key, String raw, Map<String, String> values, Set<String> uncertain) {
@@ -895,11 +966,16 @@ final class PickupText {
             }
         }
         if (rules.companyLabel(key)) key = "이름";
+        if (key.matches(VALUE_LABEL + "|" + FEE_LABEL)) {
+            String token = firstLine(line);
+            String amount = token.matches("[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2}") || pricePattern.matcher(token).matches()
+                    ? amountOf(token) : "";
+            if (key.matches(VALUE_LABEL) || !token.isBlank())
+                add(values, uncertain, key.matches(VALUE_LABEL) ? "화물가액" : "운임", amount);
+            return;
+        }
         switch (key) {
             case "상품명", "품목": add(values, uncertain, "상품명", firstLine(line)); return;
-            case "화물가액", "물품가액":
-                String amount = amountOf(firstLine(line));
-                add(values, uncertain, "화물가액", amount.matches("[0-9]{1,9}") ? amount : ""); return;
             case "박스수량", "수량":
                 String quantity = quantityOf(firstLine(line));
                 add(values, uncertain, "박스 수량", quantity.matches("[1-9][0-9]{0,3}") ? quantity : ""); return;

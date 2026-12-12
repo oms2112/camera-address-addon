@@ -18,6 +18,7 @@ public final class BatchPickupFixtures {
         verifyRecipientList(parser);
         verifyPhotoText(rules, parser);
         verifyNames(rules, parser);
+        verifyMoneyBoundaries(rules, parser);
         for (int count : new int[]{2, 20, 21}) {
             var shared = parser.parse(group(count, true, false), false);
             check(shared.errors().isEmpty() && shared.items().size() == count && shared.confirmationRequired(), "shared " + count);
@@ -191,6 +192,55 @@ public final class BatchPickupFixtures {
         var splitLabel = PickupText.parse("받는 사람\n이름: 예시 물류 귀하 (12345) 경기 시흥시 예시로 100\n전화번호: 010-0000-0007", rules);
         check("예시 물류 귀하".equals(splitLabel.fields().get("r이름"))
                 && "경기 시흥시 예시로 100".equals(splitLabel.fields().get("r기본주소")), "labeled name before zip with phone on separate line");
+    }
+
+    private static void verifyMoneyBoundaries(PickupRules rules, BatchPickupParser parser) {
+        String party = "받는 사람: 가상수하 님 010-0000-0007\n";
+        String prefix = "전북 전주시 완산구 가상동 ";
+        for (String address : List.of("849-75 만주부동산", "123-50 만수빌라", "100-20 천일빌딩",
+                "75 만석아파트", "50 만물상회", "100 천사마트", "61 103동 1301호",
+                "849-75 가상상호 (가상로 84)")) {
+            String raw = party + prefix + address;
+            for (String text : List.of(raw, PickupImportText.normalized(raw))) {
+                var result = PickupText.parse(text, rules);
+                check(!result.fields().containsKey("화물가액") && !result.fields().containsKey("운임")
+                        && !result.uncertain().contains("화물가액") && !result.uncertain().contains("운임"), "address is not amount");
+                check("가상수하 님".equals(result.fields().get("r이름"))
+                        && "01000000007".equals(result.fields().get("r전화번호1"))
+                        && result.fields().containsKey("r기본주소"), "contact fields retained");
+                var item = parser.parse(text, true).items().get(0);
+                var batch = new PickupBatch();
+                check(batch.get(item, "화물가액").equals("400000") && batch.get(item, "운임").equals("4000")
+                        && batch.origin(item, "화물가액").equals("기본값") && batch.origin(item, "운임").equals("기본값"), "defaults and origins");
+                check(PickupText.resolve(result, "화물가액", "222000", true, "400000").equals("222000"), "manual declaration unchanged");
+            }
+        }
+        for (String line : List.of(prefix + "\n849-75 만주부동산 (가상로 84)",
+                "서울 중구 가상로 75 만석빌라 (가상동 76-25)",
+                "전북 전주시 완산구 가상동 849-75\n75 만수빌라")) {
+            var result = PickupText.parse(party + line, rules);
+            check(!result.fields().containsKey("화물가액") && !result.fields().containsKey("운임"), "address alternate or continuation protected");
+        }
+        for (String label : List.of("화물가액 75만", "물품가액 75만원", "상품가격 750,000원", "물건값 75만원")) {
+            for (String join : List.of("\n", " ")) {
+                var result = PickupText.parse(party + prefix + "849-75 만주부동산 (가상로 84)" + join + label, rules);
+                check("750000".equals(result.fields().get("화물가액")), "actual explicit value with address " + label);
+            }
+        }
+        for (String fee : List.of("운임 5,250원", "착불 5천원", "선불 4천원")) {
+            String expected = fee.startsWith("운임") ? "5250" : fee.startsWith("착불") ? "5000" : "4000";
+            var result = PickupText.parse(party + prefix + "849-75 만주부동산\n" + fee, rules);
+            check(expected.equals(result.fields().get("운임")) && !result.fields().containsKey("화물가액"), "freight purpose " + fee);
+        }
+        var combined = PickupText.parse("운임 5,250원\n화물가액 75만", rules);
+        check("5250".equals(combined.fields().get("운임")) && "750000".equals(combined.fields().get("화물가액")), "separate fare and cargo value");
+        check(!PickupText.parse("75만", rules).fields().containsKey("화물가액"), "standalone amount purpose unconfirmed");
+        check(!PickupText.parse("75만원 선불", rules).fields().containsKey("화물가액"), "amount before payment mode alone not assumed to be cargo");
+        var recipients = parser.parse("가상수하 님 (01234) " + prefix + "849-75 만주부동산 010-0000-0007\n"
+                + "가상수취 서울 중구 가상로 75 만석빌라 010-0000-0008\n물건값 75만원\n운임 5,250원", false);
+        check(recipients.items().size() == 2 && !recipients.items().get(0).explicit("화물가액")
+                && "750000".equals(recipients.items().get(1).local("화물가액"))
+                && "5250".equals(recipients.items().get(1).local("운임")), "bulk recipient values remain with correct row");
     }
 
     private static void verifyFareAndAddress() {
