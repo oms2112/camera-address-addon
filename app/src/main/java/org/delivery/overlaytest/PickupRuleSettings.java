@@ -9,21 +9,26 @@ import android.widget.Toast;
 
 final class PickupRuleSettings {
     static void show(Activity activity) {
-        boolean auto = PickupRuleStore.auto();
         String[] menu = {
                 "앱 버전 " + BuildConfig.VERSION_NAME,
-                "문자 분석 규칙 " + PickupRuleStore.version() + " · 배포일 " + PickupRuleStore.date(),
-                "자동 업데이트 · " + (auto ? "켜짐" : "꺼짐"),
+                PickupRuleStore.statusLine(),
+                autoLabel(),
                 "지금 업데이트 확인", "업데이트 변경 내역", "문자 분석 테스트",
                 "이전 규칙으로 복원", "내장 기본 규칙으로 초기화"
         };
-        new AlertDialog.Builder(activity).setTitle("문자 분석 설정")
-                .setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, menu) {
+        var adapter = new ArrayAdapter<String>(activity, android.R.layout.simple_list_item_1, java.util.Arrays.asList(menu)) {
                     @Override public boolean areAllItemsEnabled() { return false; }
                     @Override public boolean isEnabled(int position) { return position >= 2; }
-                }, (dialog, choice) -> {
+                };
+        Runnable refresh = () -> {
+            menu[1] = PickupRuleStore.statusLine();
+            menu[2] = autoLabel();
+            adapter.notifyDataSetChanged();
+        };
+        var settings = new AlertDialog.Builder(activity).setTitle("문자 분석 설정")
+                .setAdapter(adapter, (dialog, choice) -> {
                     switch (choice) {
-                        case 2 -> { PickupRuleStore.setAuto(!auto); show(activity); }
+                        case 2 -> { PickupRuleStore.setAuto(!PickupRuleStore.auto()); show(activity); }
                         case 3 -> {
                             Toast.makeText(activity, "규칙 버전을 확인합니다.", Toast.LENGTH_SHORT).show();
                             PickupRuleStore.update(true, message -> notify(activity, message));
@@ -38,7 +43,15 @@ final class PickupRuleSettings {
                                         PickupRuleStore.restore(choice == 7, message -> notify(activity, message))).show();
                         default -> { }
                     }
-                }).setNegativeButton("닫기", null).show();
+                }).setNegativeButton("닫기", null).create();
+        settings.setOnDismissListener(dialog -> PickupRuleStore.unobserve(refresh));
+        settings.show();
+        PickupRuleStore.observe(refresh);
+        refresh.run();
+    }
+
+    private static String autoLabel() {
+        return "자동 업데이트 · " + (PickupRuleStore.auto() ? "켜짐" : "꺼짐");
     }
 
     private static void notify(Activity activity, String message) {

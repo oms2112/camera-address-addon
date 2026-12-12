@@ -30,6 +30,7 @@ final class PickupRuleStore {
     private static boolean busy;
     private static boolean loaded;
     private static Runnable deferred;
+    private static final java.util.Set<Runnable> observers = new java.util.LinkedHashSet<>();
 
     private record Snapshot(PickupRuleManifest manifest, PickupRules rules, String metadata, String parser, String address) {
         JSONObject encode() throws Exception {
@@ -60,6 +61,7 @@ final class PickupRuleStore {
                 active = current;
                 previous = old;
                 loaded = true;
+                notifyObservers();
                 if (auto()) update(false, message -> {});
             });
         });
@@ -89,11 +91,21 @@ final class PickupRuleStore {
     static String version() { return active != null || bundled != null ? Integer.toString(current().manifest.version) : "미확인"; }
     static String date() { return active != null || bundled != null ? current().manifest.date : "미확인"; }
     static String changes() { return active != null || bundled != null ? current().manifest.changes : "규칙을 읽지 못했습니다."; }
+    static String statusLine() {
+        if (active != null || bundled != null) return "문자 분석 규칙 " + version() + " · 배포일 " + date();
+        return loaded ? "문자 분석 규칙을 읽지 못했습니다." : "문자 분석 규칙 확인 중…";
+    }
+    static void observe(Runnable listener) { observers.add(listener); }
+    static void unobserve(Runnable listener) { observers.remove(listener); }
+    private static void notifyObservers() {
+        for (Runnable listener : new java.util.ArrayList<>(observers)) listener.run();
+    }
     static boolean auto() { return prefs().getBoolean("auto", true); }
 
     static void setAuto(boolean value) {
         if (busy) return;
         prefs().edit().putBoolean("auto", value).apply();
+        notifyObservers();
         if (value) update(false, message -> {});
     }
 
@@ -175,6 +187,7 @@ final class PickupRuleStore {
 
     private static void finish(Consumer<String> done, String message) {
         busy = false;
+        notifyObservers();
         done.accept(message);
     }
 
