@@ -1,0 +1,151 @@
+{
+  "schema": 2,
+  "version": 2,
+  "patterns": {
+    "SECTION": "(?<![가-힣])(?:({{sender}})|({{receiver}}))(?=\\s|[:：,=/]|$)[\\s:：=]*",
+    "FIELD": "(?<![가-힣])(?:성명|이름|{{companyLabels}}|전화번호\\s*[12]?|연락처\\s*[12]?|휴대폰|기본\\s*주소|상세\\s*주소|주소|상품명|품목|화물가액|물품가액|박스\\s*수량|수량|결제\\s*방식|운임\\s*구분|박스\\s*규격|규격|배송\\s*요청사항|배송\\s*메모)(?=\\s|[:：=]|$)[ \\t:：=]*",
+    "PHONE": "(?<![\\d-])0\\d{1,3}(?:{{phoneSeparators}}|\\t)?\\d{3,4}(?:{{phoneSeparators}}|\\t)?\\d{4}(?![\\d-])",
+    "PAYMENT": "(?<![가-힣])({{payments}})(?![가-힣])",
+    "MONEY": "(?<![\\d,])([0-9][0-9,]*|[일이삼사오육칠팔구십백천]+)\\s*(만\\s*)?원",
+    "CHANGE": "{{corrections}}",
+    "PAYMENT_TOKEN": "({{payments}})",
+    "COUNT": "([1-9][0-9]{0,3}|{{quantityWords}})\\s*(?:{{quantityUnits}})",
+    "REPLACE": "\\s*(?:이?\\s*아니고|이?\\s*아니라|\\s*말고)\\s*",
+    "PERSON_NAME": "(?:[가-힣]{2,5}{{nameSuffixes}})",
+    "ITEM_NAME": "[가-힣A-Za-z][가-힣A-Za-z0-9 ]{0,19}",
+    "PAYER_RECEIVER": ".*택배비.{0,16}받는\\s*(?:사람|분).{0,8}낼.*",
+    "PAYER_SENDER": ".*제가.{0,12}택배비.{0,8}낼.*"
+  },
+  "tokens": {
+    "sender": [
+      "송하인",
+      "발송인",
+      "보내는 분",
+      "보내는 사람"
+    ],
+    "receiver": [
+      "수하인",
+      "수취인",
+      "받는 분",
+      "받는 사람"
+    ],
+    "payments": [
+      "선불",
+      "현불",
+      "착불"
+    ],
+    "quantityWords": [
+      "한",
+      "두",
+      "세",
+      "네",
+      "다섯",
+      "여섯",
+      "일곱",
+      "여덟",
+      "아홉",
+      "열"
+    ],
+    "quantityUnits": [
+      "개",
+      "박스",
+      "상자"
+    ],
+    "corrections": [
+      "아니고",
+      "아니라",
+      "말고",
+      "정정",
+      "변경",
+      "잘못 적",
+      "다시",
+      "수정"
+    ],
+    "nameSuffixes": [],
+    "phoneSeparators": [
+      " ",
+      "-",
+      "."
+    ],
+    "companyLabels": [
+      "업체명",
+      "상호명"
+    ],
+    "senderPays": [
+      "보내는 사람이 낼게요"
+    ],
+    "receiverPays": [
+      "받는 사람이 낼게요"
+    ]
+  },
+  "ignoreLines": [
+    "기사님 안녕하세요",
+    "안녕하세요",
+    "감사합니다"
+  ],
+  "priority": [
+    "explicit",
+    "inferred"
+  ],
+  "context": {
+    "nameOrder": [
+      "label",
+      "role",
+      "phoneLine",
+      "adjacentPhone",
+      "standalone"
+    ],
+    "nameInclude": [],
+    "nameExclude": [],
+    "products": [
+      "낚시용품",
+      "의류",
+      "생활용품",
+      "자동차 부품",
+      "겨울 작업용 장갑",
+      "김치",
+      "쌀",
+      "전자제품",
+      "중고 휴대폰",
+      "운동화"
+    ],
+    "productSuffixes": [
+      "용품",
+      "부품",
+      "제품",
+      "장갑",
+      "신발",
+      "의류",
+      "가방",
+      "케이블"
+    ],
+    "productExclude": [],
+    "conversationSuffixes": [
+      "부탁드립니다",
+      "부탁해요",
+      "보낼게요",
+      "수고하세요",
+      "감사합니다"
+    ],
+    "addressTerms": [
+      "번지",
+      "지번",
+      "우편번호"
+    ],
+    "kilos": [
+      "kg",
+      "키로",
+      "킬로",
+      "킬로그램"
+    ],
+    "grams": [
+      "g",
+      "그램"
+    ],
+    "moneyUnits": [
+      "원"
+    ],
+    "minProductScore": 2,
+    "requestAliases": {}
+  }
+}

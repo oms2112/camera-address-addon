@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "schema": 2,
+  "minAppVersion": "1.2.111",
+  "updatedAt": "2026-12-12",
+  "changes": [
+    "단건 택배 접수의 운영 공개키 검증 전환"
+  ],
+  "files": {
+    "parser_rules.json": {
+      "path": "parser_rules.json",
+      "sha256": "b1466c8bd1d5917102b9d8122710ee613606fa5ab61b68abf7e5c412db833ca0"
+    },
+    "address_rules.json": {
+      "path": "address_rules.json",
+      "sha256": "17b904aa3ebdf2e35a51e298787296e5aa60d942e802f8fe7eadb93e64db4e0c"
+    }
+  }
+}
