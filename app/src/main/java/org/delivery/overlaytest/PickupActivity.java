@@ -36,7 +36,7 @@ public final class PickupActivity extends Activity {
     private boolean weightUncertain;
     private boolean pinnedSender, pinnedSenderPreserved;
     private LinearLayout original;
-    private TextView analysisStatus, senderSummary, recipientSummary, senderState, recipientState, cargoDetails, startHint;
+    private TextView analysisStatus, senderSummary, recipientSummary, senderState, recipientState, cargoDetails, cargoRequest, startHint;
     private final Map<String, TextView> cargoTiles = new LinkedHashMap<>();
     private final Map<String, TextView> cargoValues = new LinkedHashMap<>();
     private final Map<String, android.view.View> cargoActions = new LinkedHashMap<>();
@@ -158,55 +158,53 @@ public final class PickupActivity extends Activity {
         smallAction(swapRow, "송수하인 바꾸기", R.drawable.ui_arrow_swap, this::swap, false);
         party(page, "받는 사람", "r");
         LinearLayout cargo = card(page, "");
-        LinearLayout cargoHeader = cardHeader(cargo, "화물정보", R.drawable.ui_box_add, ui.info, tileColor);
+        cargo.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(16));
+        int gap = ui.dp(10);
+        int normalFill = night ? ui.tonal : 0xFFF0F3F6;
+        int fareFill = night ? 0xFF182E49 : 0xFFEFF6FF;
+        int fareBorder = night ? 0xFF365777 : 0xFFBFDBFE;
+        LinearLayout cargoHeader = cardHeader(cargo, "화물정보", R.drawable.ui_box_add, ui.info, normalFill);
         LinearLayout cargoEditor = column();
         iconButton(cargoHeader, "화물정보 수정", R.drawable.ui_edit, ink, () -> openEditor("", null, null));
         for (int i = 0; i < 4; i += 2) {
             LinearLayout row = new LinearLayout(this);
             row.setBaselineAligned(false);
-            cargo.addView(row);
+            var rowParams = new LinearLayout.LayoutParams(-1, -2);
+            rowParams.topMargin = gap;
+            cargo.addView(row, rowParams);
             for (int k = i; k < i + 2; k++) {
-                String name = PickupText.CARGO_FIELDS[k];
-                LinearLayout tile = column();
-                cargoAction(tile, name, tileColor);
-                tile.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
                 var cell = new LinearLayout.LayoutParams(0, -1, 1);
-                cell.topMargin = ui.dp(6);
-                if (k == i) cell.setMarginEnd(ui.dp(8));
-                row.addView(tile, cell);
-                LinearLayout caption = new LinearLayout(this);
-                caption.setGravity(android.view.Gravity.TOP);
-                tile.addView(caption);
-                TextView key = label(caption, name);
-                key.setTextSize(12);
-                key.setTextColor(muted);
-                key.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-                var editMark = new android.widget.ImageView(this);
-                editMark.setImageDrawable(ui.icon(R.drawable.ui_edit, muted));
-                caption.addView(editMark, new LinearLayout.LayoutParams(ui.dp(14), ui.dp(14)));
-                TextView value = label(tile, "");
-                value.setTextSize(17);
-                value.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
-                cargoTiles.put(name, key);
-                cargoValues.put(name, value);
+                if (k == i) cell.setMarginEnd(gap);
+                row.addView(cargoTile(PickupText.CARGO_FIELDS[k], normalFill, 0, 17), cell);
             }
         }
-        LinearLayout fare = column();
-        cargo.addView(fare);
-        fare.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
-        fare.setMinimumHeight(ui.dp(48));
-        cargoAction(fare, PickupFare.FIELD, tileColor);
-        TextView fareLabel = label(fare, PickupFare.FIELD);
-        fareLabel.setTextSize(12);
-        fareLabel.setCompoundDrawablesRelative(null, null, ui.smallIcon(R.drawable.ui_edit, muted, 14), null);
-        cargoTiles.put(PickupFare.FIELD, fareLabel);
-        cargoValues.put(PickupFare.FIELD, label(fare, ""));
+        var fareParams = new LinearLayout.LayoutParams(-1, -2);
+        fareParams.topMargin = gap;
+        fareParams.bottomMargin = gap;
+        cargo.addView(cargoTile(PickupFare.FIELD, fareFill, fareBorder, 18), fareParams);
         field(cargoEditor, PickupFare.FIELD, PickupFare.FIELD);
         set(PickupFare.FIELD, PickupFare.DEFAULT);
-        cargoDetails = label(cargo, "");
-        cargoDetails.setCompoundDrawablesRelative(null, null, ui.smallIcon(R.drawable.ui_edit, muted, 14), null);
-        cargoDetails.setCompoundDrawablePadding(ui.dp(5));
-        cargoAction(cargoDetails, "배송요청사항", ui.surface);
+
+        LinearLayout dimensions = column();
+        dimensions.setPadding(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(8));
+        cargo.addView(dimensions);
+        TextView dimensionsTitle = label(dimensions, "화물 크기 및 분류");
+        dimensionsTitle.setTextSize(12);
+        dimensionsTitle.setTextColor(muted);
+        cargoDetails = label(dimensions, "");
+        cargoDetails.setPadding(0, ui.dp(2), 0, 0);
+
+        var divider = new android.view.View(this);
+        divider.setBackgroundColor(night ? 0xFF34465A : 0xFFE2E8F0);
+        cargo.addView(divider, new LinearLayout.LayoutParams(-1, ui.dp(1)));
+        LinearLayout request = column();
+        cargo.addView(request);
+        cargoAction(request, "배송요청사항", ui.surface, 0);
+        request.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(4));
+        request.setMinimumHeight(ui.dp(48));
+        addCargoCaption(request, "배송요청사항");
+        cargoRequest = label(request, "");
+        cargoRequest.setPadding(0, ui.dp(2), 0, 0);
         for (String name : PickupText.CARGO_FIELDS) {
             field(cargoEditor, name, name + (required(name) ? " *" : ""));
             set(name, cargoDefault(name));
@@ -908,7 +906,8 @@ public final class PickupActivity extends Activity {
             TextView display = cargoValues.get(name);
             display.setText(value.isEmpty() ? "미입력" : value);
             display.setTextColor(value.isEmpty() ? muted : name.equals("운임구분")
-                    ? ("착불".equals(value) ? 0xFFC8202C : 0xFF2563EB) : ink);
+                    ? ("착불".equals(value) ? 0xFFC8202C : 0xFF2563EB)
+                    : name.equals(PickupFare.FIELD) ? (ui.surface == android.graphics.Color.WHITE ? 0xFF2563EB : 0xFF93C5FD) : ink);
             cargoActions.get(name).setContentDescription(name + " 수정, " + display.getText()
                     + (origin.isEmpty() ? "" : " " + origin));
         }
@@ -920,10 +919,10 @@ public final class PickupActivity extends Activity {
                 + (needsSizeReview() ? "규격 확인 필요" : packageSize)
                 + (freshReview ? " · 신선식품 여부 확인" : "") + " · "
                 + (specialService.isChecked() ? "특화" : "일반")
-                + (freshFood.isChecked() ? " · 신선식품" : " · 신선식품 꺼짐")
-                + "\n배송요청 · " + (request.isEmpty() ? "확인 필요" : request)
+                + (freshFood.isChecked() ? " · 신선식품" : " · 신선식품 꺼짐"));
+        cargoRequest.setText((request.isEmpty() ? "확인 필요" : request)
                 + (requestState.isEmpty() ? "" : " · " + requestState));
-        cargoDetails.setContentDescription("배송요청사항 수정, " + (request.isEmpty() ? "미입력" : request)
+        cargoActions.get("배송요청사항").setContentDescription("배송요청사항 수정, " + (request.isEmpty() ? "미입력" : request)
                 + (requestState.isEmpty() ? "" : ", " + requestState));
         updatePartyState("s", senderState);
         updatePartyState("r", recipientState);
@@ -982,10 +981,39 @@ public final class PickupActivity extends Activity {
 
 
 
-    private void cargoAction(android.view.View target, String key, int background) {
+    private LinearLayout cargoTile(String key, int fill, int border, int valueSize) {
+        LinearLayout tile = column();
+        cargoAction(tile, key, fill, border);
+        tile.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+        tile.setMinimumHeight(ui.dp(48));
+        cargoTiles.put(key, addCargoCaption(tile, key));
+        TextView value = label(tile, "");
+        value.setTextSize(valueSize);
+        value.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        cargoValues.put(key, value);
+        return tile;
+    }
+
+    private TextView addCargoCaption(LinearLayout parent, String title) {
+        LinearLayout caption = new LinearLayout(this);
+        caption.setGravity(android.view.Gravity.TOP);
+        parent.addView(caption);
+        TextView label = label(caption, title);
+        label.setTextSize(12);
+        label.setTextColor(muted);
+        label.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        var icon = new android.widget.ImageView(this);
+        icon.setImageDrawable(ui.icon(R.drawable.ui_edit, muted));
+        caption.addView(icon, new LinearLayout.LayoutParams(ui.dp(14), ui.dp(14)));
+        return label;
+    }
+
+    private void cargoAction(android.view.View target, String key, int background, int border) {
+        var fill = ui.shape(background, 12, false);
+        if (border != 0) fill.setStroke(ui.dp(1), border);
         target.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x225A7086),
-                ui.shape(background, 12, false), ui.shape(android.graphics.Color.WHITE, 12, false)));
+                fill, ui.shape(android.graphics.Color.WHITE, 12, false)));
         target.setFocusable(true);
         target.setOnClickListener(view -> openCargoItem(key));
         cargoActions.put(key, target);
