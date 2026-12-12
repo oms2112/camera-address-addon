@@ -60,6 +60,7 @@ final class PickupText {
                     + "|(?:박스(?:\\s*수량)?|수량)\\s*[:：=]?\\s*" + BOX_NUMBER + "(?:\\s*개)?(?![0-9])");
     private static final Pattern PAYMENT_ALIAS = Pattern.compile("수취인\\s*부담|발송인\\s*부담|선결제");
     private static final Pattern LABELED_PAYMENT = Pattern.compile("^(?:운임\\s*구분|결제\\s*방식)(?=[ :：=]|$)");
+    private static final Pattern LABELED_FREIGHT = Pattern.compile("^운임\\h*[:：=]\\h*(.*?)\\h*$");
     private static final Pattern UNSPECIFIED_PRICE = Pattern.compile("^(?:가격|가액|금액)\\s*[:：=]?\\s*[0-9]");
     private static final Pattern ITEM_COUNT = Pattern.compile("(?<![0-9])[0-9]{1,4}\\s*개(?![가-힣])");
     private static final Pattern CARGO_HEADING = Pattern.compile("^(?:■\\s*)?화물\\s*정보\\s*(?:[:：=]\\s*|$)");
@@ -156,6 +157,14 @@ final class PickupText {
             }
             if (line.isEmpty()) continue;
             line = FORM_VALUE_LABEL.matcher(line).replaceFirst("화물가액");
+            var freight = LABELED_FREIGHT.matcher(line);
+            if (freight.matches()) {
+                String amount = freight.group(1).replaceFirst("\\h*원$", "").trim();
+                if (amount.matches("[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2}"))
+                    add(values, uncertain, "운임", amount.replace(",", "").replaceFirst("^0+(?=[0-9])", ""));
+                else if (!amount.isEmpty()) mark("운임", values, uncertain);
+                continue;
+            }
             var header = sections.matcher(line);
             if (correctionLine(line)) {
                 edits.add(line);

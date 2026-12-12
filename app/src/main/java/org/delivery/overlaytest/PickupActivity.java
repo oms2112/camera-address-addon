@@ -120,7 +120,7 @@ public final class PickupActivity extends Activity {
         original = column();
         paste.addView(original);
         source = new EditText(this);
-        source.setHint("고객이 보낸 내용을 여기에 붙여넣으세요");
+        source.setHint("고객이 보낸 내용을 붙여넣거나 사진을 가져오세요.");
         source.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         source.setMinLines(2);
         source.setMaxLines(4);
@@ -140,15 +140,18 @@ public final class PickupActivity extends Activity {
             return false;
         });
         original.addView(source);
-        if (Intent.ACTION_SEND.equals(getIntent().getAction()) && "text/plain".equals(getIntent().getType())) {
-            CharSequence shared = getIntent().getCharSequenceExtra(Intent.EXTRA_TEXT);
-            if (shared != null) source.setText(shared.subSequence(0, Math.min(shared.length(), 8000)).toString());
-            getIntent().removeExtra(Intent.EXTRA_TEXT);
-        }
         LinearLayout sourceActions = new LinearLayout(this);
         original.addView(sourceActions);
         pairButton(sourceActions, "붙여넣기", ink, tileColor, R.drawable.ui_clipboard_paste, this::pasteSource);
         pairButton(sourceActions, "정보 분석", android.graphics.Color.WHITE, 0xFFC8202C, R.drawable.ui_scan_text, this::analyze);
+        LinearLayout photoActions = new LinearLayout(this);
+        original.addView(photoActions);
+        pairButton(photoActions, "사진 촬영", ui.info, ui.tonal, R.drawable.ui_camera, () -> openPickupPhoto(true));
+        pairButton(photoActions, "사진 불러오기", ui.info, ui.tonal, R.drawable.ui_photo, () -> openPickupPhoto(false));
+        var photoNote = label(original, "사진 문자 인식은 기기 내부에서 처리합니다.");
+        photoNote.setTextSize(12);
+        photoNote.setTextColor(muted);
+        photoNote.setPadding(0, ui.dp(5), 0, 0);
 
         party(page, "보내는 사람", "s");
         LinearLayout swapRow = new LinearLayout(this);
@@ -249,6 +252,48 @@ public final class PickupActivity extends Activity {
         startFlow.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_play, android.graphics.Color.WHITE, 20), null, null, null);
         developerDiagnostics.attach(page);
         refreshSummary();
+        receiveImport(getIntent());
+    }
+
+    private void openPickupPhoto(boolean camera) {
+        startActivityForResult(PickupPhotoActivity.intent(this, camera), PickupShareActivity.REQUEST_PHOTO);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        receiveImport(intent);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PickupShareActivity.REQUEST_PHOTO && result == RESULT_OK && data != null)
+            offerImportedText(data.getStringExtra(PickupShareActivity.RESULT_TEXT));
+    }
+
+    private void receiveImport(Intent intent) {
+        if (intent == null) return;
+        String imported = PickupImportInbox.take(intent.getStringExtra(PickupShareActivity.RESULT_TOKEN));
+        intent.removeExtra(PickupShareActivity.RESULT_TOKEN);
+        if (imported != null) offerImportedText(imported);
+    }
+
+    private void offerImportedText(String text) {
+        if (text == null || text.isBlank()) return;
+        if (text.length() > 8_000) {
+            new AlertDialog.Builder(this).setTitle("다건 접수에서 원문 확인")
+                    .setMessage("단건 입력 한도를 넘었습니다. 원문을 자르지 않고 다건 접수로 가져올 수 있습니다.")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("다건 원문 검토", (d, w) -> startActivity(new Intent(this, BatchPickupActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            .putExtra(PickupShareActivity.RESULT_TOKEN, PickupImportInbox.offer(text)))).show();
+            return;
+        }
+        Runnable load = () -> { source.setText(text); showOriginal(true); };
+        if (source.length() == 0) load.run();
+        else new AlertDialog.Builder(this).setTitle("가져온 문자로 바꿀까요?")
+                .setMessage("원문 입력칸만 바뀝니다. 보내는 사람·받는 사람·화물 카드는 그대로 유지됩니다.")
+                .setNegativeButton("기존 원문 유지", null)
+                .setPositiveButton("가져온 문자 검토", (d, w) -> load.run()).show();
     }
 
     @Override protected void onResume() {

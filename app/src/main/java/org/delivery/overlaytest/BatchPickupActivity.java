@@ -2,6 +2,7 @@ package org.delivery.overlaytest;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -38,6 +39,8 @@ public final class BatchPickupActivity extends Activity {
     private CheckBox selectAll;
     private Button start, paste, single, direct;
     private boolean updatingSelection;
+    private AlertDialog inputDialog;
+    private EditText inputField;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -75,6 +78,9 @@ public final class BatchPickupActivity extends Activity {
         equal(single);
         equal(direct);
         equal(button(shortcuts, "공통 정보", R.drawable.ui_settings, BLUE, PAPER, () -> edit(null, false, true)));
+        LinearLayout photos = row(page);
+        equal(button(photos, "사진 촬영", R.drawable.ui_camera, BLUE, PAPER, () -> openPickupPhoto(true)));
+        equal(button(photos, "사진 불러오기", R.drawable.ui_photo, BLUE, PAPER, () -> openPickupPhoto(false)));
         LinearLayout metrics = row(card(page));
         count = metric(metrics, "전체 접수", INK);
         readyCount = metric(metrics, "입력 가능", GREEN);
@@ -107,21 +113,66 @@ public final class BatchPickupActivity extends Activity {
         start.setOnClickListener(view -> confirmBatchStart());
         setContentView(root);
         render();
+        receiveImport(getIntent());
     }
 
     @Override public Object onRetainNonConfigurationInstance() { return session; }
 
-    private void input(int mode) {
+    private void openPickupPhoto(boolean camera) {
+        startActivityForResult(PickupPhotoActivity.intent(this, camera), PickupShareActivity.REQUEST_PHOTO);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PickupShareActivity.REQUEST_PHOTO && result == RESULT_OK && data != null)
+            offerImportedText(data.getStringExtra(PickupShareActivity.RESULT_TEXT));
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        receiveImport(intent);
+    }
+
+    private void receiveImport(Intent intent) {
+        if (intent == null) return;
+        String imported = PickupImportInbox.take(intent.getStringExtra(PickupShareActivity.RESULT_TOKEN));
+        intent.removeExtra(PickupShareActivity.RESULT_TOKEN);
+        if (imported != null) offerImportedText(imported);
+    }
+
+    private void offerImportedText(String text) {
+        if (text == null || text.isBlank() || text.length() > PickupShareActivity.MAX_TEXT) return;
+        if (session.raw[ALL].isEmpty() && (inputField == null || inputField.length() == 0)) {
+            if (inputDialog != null) inputDialog.dismiss();
+            input(ALL, text);
+        }
+        else new AlertDialog.Builder(this).setTitle("가져온 문자 검토")
+                .setMessage("기존 접수 목록은 유지됩니다. 편집 중인 원문을 가져온 문자로 바꿀까요?")
+                .setNegativeButton("기존 원문 유지", null)
+                .setPositiveButton("가져온 문자 검토", (d, w) -> {
+                    if (inputDialog != null) inputDialog.dismiss();
+                    input(ALL, text);
+                }).show();
+    }
+
+    private void input(int mode) { input(mode, session.raw[mode]); }
+
+    private void input(int mode, String content) {
         var field = new EditText(this);
         field.setSaveEnabled(false);
-        field.setText(session.raw[mode]);
+        field.setText(content);
         field.setMinLines(4);
         field.setMaxLines(9);
         field.setGravity(android.view.Gravity.TOP);
         field.setHint(mode == ALL ? "접수 문자를 붙여넣으세요. 건 사이에 ---를 넣을 수 있습니다." : "접수 문자 한 건을 붙여넣으세요.");
         var dialog = new AlertDialog.Builder(this).setTitle(mode == ALL ? "전체 문자 붙여넣기" : "문자 개별 추가")
                 .setView(ui.dialogField(field)).setNegativeButton("닫기", null).setPositiveButton("분석", null).create();
-        dialog.setOnDismissListener(box -> session.raw[mode] = field.getText().toString());
+        inputDialog = dialog;
+        inputField = field;
+        dialog.setOnDismissListener(box -> {
+            session.raw[mode] = field.getText().toString();
+            if (inputDialog == dialog) { inputDialog = null; inputField = null; }
+        });
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             var rules = PickupRuleStore.rules();

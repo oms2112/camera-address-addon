@@ -26,7 +26,8 @@ final class BatchPickupParser {
         boolean recipientList = false;
         for (String block : blocks) {
             if (block.isBlank()) continue;
-            if (!single && !roles.matcher(block).find()) {
+            var marks = roleBoundaries(block);
+            if (!single && marks.isEmpty()) {
                 var recipients = PickupRecipientList.parse(block, rules);
                 if (!recipients.items().isEmpty()) {
                     recipientList = true;
@@ -35,7 +36,7 @@ final class BatchPickupParser {
                     continue;
                 }
             }
-            var segments = split(block, single, separated);
+            var segments = split(block, single, separated, marks);
             if (segments.isEmpty()) errors.add("접수 건 경계가 불명확합니다. 각 건 사이에 ---를 넣거나 개별 추가를 이용하세요.");
             for (Segment segment : segments) {
                 if (segment.text().length() > 8_000) {
@@ -56,10 +57,19 @@ final class BatchPickupParser {
     private record Boundary(int offset, boolean sender) {}
     private record Segment(String text, boolean sharedSender) {}
 
-    private List<Segment> split(String block, boolean single, boolean separated) {
+    private List<Boundary> roleBoundaries(String block) {
         var marks = new ArrayList<Boundary>();
         var matcher = roles.matcher(block);
-        while (matcher.find()) marks.add(new Boundary(matcher.start(), matcher.group(1) != null));
+        while (matcher.find()) {
+            int end = matcher.end();
+            while (end < block.length() && block.charAt(end) != '\n' && block.charAt(end) != '\r') end++;
+            if (!PickupRecipientList.isTableHeader(block.substring(matcher.start(), end)))
+                marks.add(new Boundary(matcher.start(), matcher.group(1) != null));
+        }
+        return marks;
+    }
+
+    private List<Segment> split(String block, boolean single, boolean separated, List<Boundary> marks) {
         long senders = marks.stream().filter(Boundary::sender).count();
         long receivers = marks.size() - senders;
         if (senders <= 1 && receivers <= 1) {

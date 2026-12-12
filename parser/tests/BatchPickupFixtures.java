@@ -16,6 +16,7 @@ public final class BatchPickupFixtures {
                 Files.readString(root.resolve("address_rules.json")));
         var parser = new BatchPickupParser(rules);
         verifyRecipientList(parser);
+        verifyPhotoText(rules, parser);
         for (int count : new int[]{2, 20, 21}) {
             var shared = parser.parse(group(count, true, false), false);
             check(shared.errors().isEmpty() && shared.items().size() == count && shared.confirmationRequired(), "shared " + count);
@@ -82,7 +83,7 @@ public final class BatchPickupFixtures {
 
     private static void verifyRecipientList(BatchPickupParser parser) {
         String[] names = {"가상가", "가상나(추가나)", "가상다", "가상라", "가상마",
-                "가상바", "가상사", "가상아", "가상자", "가상차"};
+                "가상바", "가상사", "가상아", "Avery Kim", "남궁가상차"};
         String[] detail = {"101동 201호", "(가상빌라) 102호", "204동502호", "4층 가상상점", "가상건물 501호",
                 "(가상아파트) 6층", "701동 702호", "가상빌딩 8층", "901동901호", "지하1층 가상상점"};
         var lines = new java.util.ArrayList<String>();
@@ -93,8 +94,9 @@ public final class BatchPickupFixtures {
             String address = "경기 시흥시 예시로 " + (100 + i) + " " + detail[i - 1];
             String name = names[i - 1];
             String text = switch (i) {
-                case 1, 2 -> name + " (1000" + i + ") " + address + " " + num;
-                case 3 -> name + "\t" + address + "\t" + num.replace('-', '\t');
+                case 1 -> name + " 님 (10001) " + address + " " + num;
+                case 2 -> name + " 고객님 (10002) " + address + " " + num;
+                case 3 -> name + "\t10003\t" + address + "\t" + num.replace('-', '\t');
                 case 4 -> name + "   " + num + "   " + address;
                 case 5 -> name + "\n(10005)\n" + address + "\n" + num;
                 case 8 -> "성명: " + name + "\n주소: " + address + "\n연락처: " + num;
@@ -106,7 +108,7 @@ public final class BatchPickupFixtures {
             lines.add(text);
             if (i == 2 || i == 5 || i == 7) lines.add("---");
         }
-        String source = String.join("\n", lines);
+        String source = "받는 사람\t우편번호\t주소\t전화번호\n" + String.join("\n", lines);
         for (String input : List.of(source, source.replace("\n---", ""), source.replace("\n", "\r\n"))) {
             var list = parser.parse(input, false);
             check(list.items().size() == 10 && list.recipientList() && list.confirmationRequired(), "recipient list exactly ten");
@@ -135,6 +137,38 @@ public final class BatchPickupFixtures {
         check(partial.items().get(1).local("r전화번호1").isEmpty(), "parcel number is not a phone");
         check(partial.items().get(1).local("r상세주소").equals("3층"), "partial detail preserved");
         check(parser.parse(receiver(0) + receiver(1), false).items().size() == 2, "explicit recipient-only list");
+        var building = parser.parse("가상빌라 (12345) 경기 시흥시 예시로 20 3층 010-0000-0099", false);
+        check(building.items().size() == 1 && building.items().get(0).local("r이름").isEmpty(), "building is not a name");
+    }
+
+    private static void verifyPhotoText(PickupRules rules, BatchPickupParser parser) {
+        String normalized = PickupImportText.normalized("""
+                * 12/13 오후 3:50
+                받는분: 가상수하 님
+
+                010.0000-0001
+                전북 전주시 예시동 123-45 가상부동산 (예시로 84)
+
+                보내는분님 : 가상송하
+                010-0000.0002
+                택배 메모
+                운임: 5,250원
+                """);
+        var result = PickupText.parse(normalized, rules);
+        check("가상수하".equals(result.fields().get("r이름")), "photo recipient honorific");
+        check("가상송하".equals(result.fields().get("s이름")), "photo sender alias");
+        check("01000000001".equals(result.fields().get("r전화번호1"))
+                && "01000000002".equals(result.fields().get("s전화번호1")), "photo mixed phone separators");
+        check("전북 전주시 예시동 123-45".equals(result.fields().get("r기본주소"))
+                && "가상부동산 (예시로 84)".equals(result.fields().get("r상세주소")), "photo preserves alternate address");
+        check(!result.fields().containsKey("s기본주소") && !result.fields().containsKey("상품명"), "photo missing fields not invented");
+        check("5250".equals(result.fields().get("운임")), "photo explicitly labeled exact fare");
+        var singleImageList = parser.parse("가상수하 (12345) 서울 강남구 예시로 13 301호 010-0000-0001\n"
+                + "상품명: 가상서류\n운임: 5,250원\n"
+                + "가상하나 (12346) 서울 강남구 예시로 14 302호 0502.000-0002", false);
+        check(singleImageList.items().size() == 2 && singleImageList.items().get(0).local("운임").equals("5250")
+                && singleImageList.items().get(0).local("상품명").equals("가상서류")
+                && singleImageList.items().get(1).local("운임").isEmpty(), "photo rows keep individual cargo");
     }
 
     private static void verifyFareAndAddress() {
