@@ -1,7 +1,9 @@
 package org.delivery.overlaytest;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -17,6 +19,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -47,13 +50,19 @@ public final class PickupPhotoActivity extends Activity {
     private final ArrayList<String> results = new ArrayList<>();
     private DashboardUi ui;
     private LinearLayout body, controls;
+    private ScrollView photoScreen;
     private TextView status;
+    private TextView externalStatus;
     private CropView preview;
     private EditText review;
     private Bitmap image;
     private Uri current;
     private File cameraFile;
     private boolean destroyed, busy, offeringReview;
+    private boolean external, resumed;
+    private String clipboardAtEntry;
+    private AlertDialog clipboardDialog;
+    private final java.util.Set<String> usedClipboard = new java.util.HashSet<>();
     private int total, position, failed, generation;
     private int quarterTurns;
     private final java.util.EnumMap<PickupOcrPreprocess.Mode, String> variants =
@@ -69,12 +78,12 @@ public final class PickupPhotoActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         ui = new DashboardUi(this);
-        var scroll = new ScrollView(this);
+        photoScreen = new ScrollView(this);
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(16));
-        scroll.addView(body);
-        setContentView(scroll);
+        photoScreen.addView(body);
+        setContentView(photoScreen);
         TextView heading = new TextView(this);
         heading.setText("사진에서 접수 정보 가져오기");
         heading.setTextSize(22);
@@ -240,7 +249,7 @@ public final class PickupPhotoActivity extends Activity {
                 busy = false;
                 image = ready;
                 showPreview(ready == null ? "분석 실패 · 지원되는 이미지 또는 16MB 이하인지 확인하세요."
-                        : "미리보기 · 드래그하여 인식할 영역을 선택할 수 있습니다.");
+                        : "인쇄물·캡처는 자체 인식, 손글씨는 외부 문자 인식을 선택하세요.");
             });
         });
     }
@@ -314,7 +323,8 @@ public final class PickupPhotoActivity extends Activity {
         preview.setVisibility(image == null ? View.GONE : View.VISIBLE);
         preview.invalidate();
         if (image != null) {
-            button("원본·보정 비교 인식", true, () -> recognize(PickupOcrPreprocess.Mode.CONTRAST));
+            button("손글씨 인식 · 외부 OCR", true, this::showExternal);
+            button("인쇄물 인식 · 원본·보정 비교", false, () -> recognize(PickupOcrPreprocess.Mode.CONTRAST));
             button("원본 인식", false, () -> recognize(PickupOcrPreprocess.Mode.ORIGINAL));
             button("흑백 보정 인식", false, () -> recognize(PickupOcrPreprocess.Mode.BINARY));
             button("사진 확대", false, () -> preview.zoom(1.35f));
@@ -447,18 +457,169 @@ public final class PickupPhotoActivity extends Activity {
                     false, () -> review(alternative));
         }
         button(queue.isEmpty() ? "이 문자 확인" : "확인하고 다음 사진", true, () -> {
-            String value = PickupImportText.normalized(review.getText().toString());
-            int length = results.stream().mapToInt(String::length).sum() + value.length() + results.size() * 5;
-            if (value.isBlank() || length > PickupShareActivity.MAX_TEXT) {
+            if (!addRecognizedText(review.getText().toString())) {
                 status.setText(step("문자가 비었거나 최대 길이를 넘었습니다. 필요한 부분만 남겨 주세요."));
-                return;
-            }
-            results.add(value);
-            next();
+            } else next();
         });
+        button("외부 문자 인식으로 전환", false, this::showExternal);
+        button("복사한 문자 가져오기", false, () -> { showExternal(); offerClipboard(); });
         button("다시 인식", false, () -> showPreview("미리보기 · 영역을 다시 선택하세요."));
         button("이 사진 건너뛰기", false, () -> { failed++; next(); });
         button("분석 취소", false, this::finish);
+    }
+
+    private boolean addRecognizedText(String raw) {
+        String value = PickupImportText.normalized(raw);
+        int length = results.stream().mapToInt(String::length).sum() + value.length() + results.size() * 5;
+        if (value.isBlank() || length > PickupShareActivity.MAX_TEXT) return false;
+        results.add(value);
+        return true;
+    }
+
+    private void showExternal() {
+        if (external || image == null || busy) return;
+        clipboardAtEntry = clipboardKey(readClipboard());
+        external = true;
+        var screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
+        var title = new TextView(this);
+        title.setText("손글씨 인식 · 외부 OCR");
+        title.setTextSize(20);
+        title.setTextColor(ui.ink);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        screen.addView(title);
+        var instructions = new TextView(this);
+        instructions.setText("홈 버튼 또는 탐색 핸들을 길게 눌러 서클 투 서치를 여세요. 글자를 선택해 복사한 뒤 돌아오세요.");
+        instructions.setTextColor(ui.ink);
+        instructions.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        screen.addView(instructions);
+        var photo = new CropView(this, true);
+        screen.addView(photo, new LinearLayout.LayoutParams(-1, 0, 1f));
+        var privacy = new TextView(this);
+        privacy.setText("확대는 두 손가락, 이동은 드래그로 조작합니다. 외부 OCR에는 해당 서비스의 개인정보 처리 방식이 적용됩니다.");
+        privacy.setTextSize(12);
+        privacy.setTextColor(ui.muted);
+        screen.addView(privacy);
+        externalStatus = new TextView(this);
+        externalStatus.setTextColor(ui.info);
+        externalStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        externalStatus.setText("문자를 복사한 뒤 가져오세요.");
+        screen.addView(externalStatus);
+        var actions = new LinearLayout(this);
+        screen.addView(actions);
+        externalButton(actions, "돌아가기", false, this::leaveExternal);
+        externalButton(actions, "복사한 문자 가져오기", true, this::offerClipboard);
+        setContentView(screen);
+    }
+
+    private void externalButton(LinearLayout row, String text, boolean primary, Runnable action) {
+        var button = new Button(this);
+        button.setMinHeight(ui.dp(48));
+        button.setText(text);
+        ui.action(button, primary ? Color.WHITE : ui.info, primary ? ui.info : ui.tonal, false);
+        var lp = new LinearLayout.LayoutParams(0, -2, primary ? 2f : 1f);
+        if (primary) lp.leftMargin = ui.dp(8);
+        row.addView(button, lp);
+        button.setOnClickListener(v -> action.run());
+    }
+
+    private void leaveExternal() {
+        if (!external) return;
+        external = false;
+        externalStatus = null;
+        clipboardAtEntry = null;
+        setContentView(photoScreen);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        refreshClipboardOffer();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) refreshClipboardOffer();
+    }
+
+    @Override public void onBackPressed() {
+        if (external) leaveExternal();
+        else super.onBackPressed();
+    }
+
+    // There are no clipboard listeners. Only the resumed, focused external screen reads it.
+    private String readClipboard() {
+        if (!resumed || !hasWindowFocus()) return null;
+        try {
+            var clipboard = getSystemService(ClipboardManager.class);
+            var clip = clipboard == null ? null : clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() != 1) return null;
+            CharSequence text = clip.getItemAt(0).getText();
+            return text == null || text.length() > PickupShareActivity.MAX_TEXT || text.toString().isBlank()
+                    ? null : text.toString();
+        } catch (RuntimeException unavailable) { return null; }
+    }
+
+    private static String clipboardKey(String text) {
+        if (text == null) return null;
+        try {
+            return android.util.Base64.encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)), android.util.Base64.NO_WRAP);
+        } catch (java.security.NoSuchAlgorithmException unavailable) { return null; }
+    }
+
+    private void refreshClipboardOffer() {
+        if (!external || externalStatus == null || !resumed || !hasWindowFocus() || clipboardDialog != null) return;
+        String key = clipboardKey(readClipboard());
+        externalStatus.setText(key != null && !key.equals(clipboardAtEntry) && !usedClipboard.contains(key)
+                ? "새로 복사한 문자가 있습니다. 가져와서 검토하세요."
+                : "문자를 복사한 뒤 가져오세요.");
+    }
+
+    private void offerClipboard() {
+        if (!external || externalStatus == null || clipboardDialog != null) return;
+        String copied = readClipboard();
+        String key = clipboardKey(copied);
+        if (key == null || usedClipboard.contains(key)) {
+            externalStatus.setText(key == null ? "가져올 문자가 없습니다. 외부 OCR에서 문자를 복사하세요."
+                    : "이 사진 작업에서 이미 가져온 문자입니다.");
+            return;
+        }
+        boolean replacing = offeringReview && review.length() > 0;
+        var field = new EditText(this);
+        field.setSaveEnabled(false);
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        field.setMinLines(3);
+        field.setMaxLines(8);
+        field.setText(copied);
+        ui.input(field);
+        var dialog = new AlertDialog.Builder(this).setTitle("복사한 접수 문자 검토")
+                .setMessage(replacing ? "기존 인식 문자를 유지하거나 이 문자로 바꿀 수 있습니다. 접수 정보는 분석 후 확인하세요."
+                        : "이름·연락처·주소를 대조해 주세요. 이 화면에서 실제 접수를 시작하지 않습니다.")
+                .setView(ui.dialogField(field))
+                .setNegativeButton(replacing ? "기존 문자 유지" : "취소", null)
+                .setPositiveButton(queue.isEmpty() ? "접수 정보 분석" : "이 문자 사용 · 다음 사진", null)
+                .create();
+        clipboardDialog = dialog;
+        dialog.setOnDismissListener(d -> { clipboardDialog = null; refreshClipboardOffer(); });
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (!addRecognizedText(field.getText().toString())) {
+                field.setError("문자가 비었거나 최대 길이를 넘었습니다.");
+                return;
+            }
+            usedClipboard.add(key);
+            leaveExternal();
+            dialog.dismiss();
+            if (queue.isEmpty()) finishText();
+            else next();
+        });
     }
 
     private void finishText() {
@@ -521,10 +682,21 @@ public final class PickupPhotoActivity extends Activity {
         final RectF selection = new RectF(0, 0, 1, 1);
         private float ax, ay, zoom = 1f, dx, dy;
         private boolean panMode;
-        CropView(Context context) {
+        private final boolean reading;
+        private final ScaleGestureDetector pinch;
+        CropView(Context context) { this(context, false); }
+        CropView(Context context, boolean reading) {
             super(context);
+            this.reading = reading;
+            panMode = reading;
+            pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScale(ScaleGestureDetector event) {
+                    zoom(event.getScaleFactor());
+                    return true;
+                }
+            });
             setBackgroundColor(0xFFE2E8F0);
-            setContentDescription("사진 미리보기 및 인식 영역 선택");
+            setContentDescription(reading ? "손글씨 사진 전체 미리보기" : "사진 미리보기 및 인식 영역 선택");
         }
         void reset() {
             selection.set(0, 0, 1, 1);
@@ -547,6 +719,7 @@ public final class PickupPhotoActivity extends Activity {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.WHITE);
             canvas.drawBitmap(image, null, display, paint);
+            if (reading) return;
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(ui.dp(2));
             paint.setColor(ui.info);
@@ -554,7 +727,15 @@ public final class PickupPhotoActivity extends Activity {
                     x + w * selection.right, y + h * selection.bottom, paint);
         }
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (busy || offeringReview || image == null || display.isEmpty()) return false;
+            if (busy || (!reading && offeringReview) || image == null || display.isEmpty()) return false;
+            if (reading) {
+                pinch.onTouchEvent(event);
+                if (pinch.isInProgress() || event.getPointerCount() > 1) {
+                    int remaining = event.getActionMasked() == MotionEvent.ACTION_POINTER_UP && event.getActionIndex() == 0 ? 1 : 0;
+                    ax = event.getX(remaining); ay = event.getY(remaining);
+                    return true;
+                }
+            }
             float x = Math.max(0, Math.min(1, (event.getX() - display.left) / display.width()));
             float y = Math.max(0, Math.min(1, (event.getY() - display.top) / display.height()));
             switch (event.getActionMasked()) {
