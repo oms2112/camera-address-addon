@@ -15,9 +15,13 @@ import javax.crypto.spec.GCMParameterSpec;
 final class PickupBatchJournal {
     private static final String KEY = "pickup_batch_run_v1";
     private final AtomicFile file;
+    private final int maximumBytes;
 
-    PickupBatchJournal(Context context) {
-        file = new AtomicFile(new File(context.getNoBackupFilesDir(), "pickup-current-run"));
+    PickupBatchJournal(Context context) { this(context, "pickup-current-run", 16_000); }
+
+    PickupBatchJournal(Context context, String fileName, int maximumBytes) {
+        file = new AtomicFile(new File(context.getNoBackupFilesDir(), fileName));
+        this.maximumBytes = maximumBytes;
     }
 
     boolean exists() {
@@ -31,6 +35,7 @@ final class PickupBatchJournal {
         var cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key());
         byte[] payload = cipher.doFinal(record.getBytes(StandardCharsets.UTF_8));
+        if (payload.length + cipher.getIV().length > maximumBytes) throw new java.io.IOException("pickup store length");
         var out = file.startWrite();
         try {
             out.write(cipher.getIV());
@@ -43,8 +48,9 @@ final class PickupBatchJournal {
     }
 
     String read() throws Exception {
+        if (file.getBaseFile().length() > maximumBytes) throw new java.io.IOException("pickup store length");
         byte[] data = file.readFully();
-        if (data.length < 28 || data.length > 16000) throw new java.io.IOException("batch journal length");
+        if (data.length < 28 || data.length > maximumBytes) throw new java.io.IOException("batch journal length");
         var cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, data, 0, 12));
         return new String(cipher.doFinal(data, 12, data.length - 12), StandardCharsets.UTF_8);

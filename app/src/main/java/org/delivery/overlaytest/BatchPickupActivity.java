@@ -58,9 +58,8 @@ public final class BatchPickupActivity extends Activity {
         heading.setGravity(android.view.Gravity.CENTER);
         heading.setTypeface(null, android.graphics.Typeface.BOLD);
         heading.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        Button history = button(title, "내역", R.drawable.ui_history, MUTED, BACKGROUND, null);
-        history.setEnabled(false);
-        history.setContentDescription("접수 내역 · 개발 예정");
+        Button history = button(title, "내역", R.drawable.ui_history, BLUE, BACKGROUND, this::showHistory);
+        history.setContentDescription("접수 내역");
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -216,6 +215,22 @@ public final class BatchPickupActivity extends Activity {
         scroll.post(() -> scroll.scrollTo(0, previousScroll));
     }
 
+    private void showHistory() {
+        if (PickupBatchFlow.active()) {
+            notice("진행 중인 접수의 확인을 마친 뒤 내역을 열어 주세요.");
+            return;
+        }
+        PickupBatchHistory.show(this, values -> {
+            var item = new PickupBatchItem();
+            values.forEach(item::edit);
+            if (!session.batch.add(List.of(item))) {
+                notice("최대 20건까지 추가할 수 있습니다.");
+                return;
+            }
+            render();
+        });
+    }
+
     private List<PickupBatchFlow.Entry> readyEntries() {
         return session.batch.items().stream().filter(item -> item.selected && session.batch.issues(item).isEmpty())
                 .map(item -> PickupBatchFlow.entry(session.batch, item)).filter(PickupBatchFlow::eligible).toList();
@@ -225,11 +240,18 @@ public final class BatchPickupActivity extends Activity {
         var ready = readyEntries();
         long selected = session.batch.items().stream().filter(item -> item.selected).count();
         if (ready.isEmpty()) return;
-        new AlertDialog.Builder(this).setTitle("건별 확인 접수")
-                .setMessage("선택 " + selected + "건 중 " + ready.size() + "건을 입력합니다. 확인 필요 또는 처리 제외 "
-                        + (selected - ready.size()) + "건은 건너뜁니다. 각 건의 개인정보 동의와 최종 접수는 직접 진행해 주세요.")
+        String summary = "선택 " + selected + "건 중 " + ready.size() + "건을 입력합니다. 확인 필요 또는 처리 제외 "
+                + (selected - ready.size()) + "건은 건너뜁니다.";
+        new AlertDialog.Builder(this).setTitle("접수 방식 선택").setMessage(summary)
                 .setNegativeButton("취소", null)
-                .setPositiveButton("자동 입력 시작", (dialog, which) -> PickupBatchFlow.start(this, ready, this::render))
+                .setNeutralButton("전체 자동 접수", (dialog, which) ->
+                        new AlertDialog.Builder(this).setTitle("전체 자동 접수 승인")
+                                .setMessage(summary + "\n각 고객이 스마일 마스터에서 개인정보 동의를 직접 선택하면 해당 건이 실제 접수됩니다.")
+                                .setNegativeButton("취소", null)
+                                .setPositiveButton("자동 접수 승인", (confirm, index) ->
+                                        PickupBatchFlow.start(this, ready, true, this::render)).show())
+                .setPositiveButton("건별 확인 접수", (dialog, which) ->
+                        PickupBatchFlow.start(this, ready, false, this::render))
                 .show();
     }
 

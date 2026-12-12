@@ -26,7 +26,9 @@ final class PickupBatchFlow {
     private static boolean stoppedForReview, popupAcknowledged, journalFailed;
     private static String reason = "";
     private static long deadline, armedAt;
-    private static boolean manualSubmitSeen;
+    private static boolean manualSubmitSeen, automatic, automaticSubmitIssued;
+    private static String[] verifiedAddresses;
+    private static String verifiedFare;
 
     static boolean active() { return run != null; }
     static boolean review() { return stoppedForReview; }
@@ -78,7 +80,7 @@ final class PickupBatchFlow {
                 && (PickupCargoTest.requestOption(draft.request()) != null || draft.request().length() <= PickupCargoTest.REQUEST_MAX_LENGTH);
     }
 
-    static void start(Activity activity, List<Entry> selected, Runnable changed) {
+    static void start(Activity activity, List<Entry> selected, boolean automaticMode, Runnable changed) {
         if (active() || PickupFlow.active() || selected.isEmpty() || selected.size() > 20
                 || selected.stream().anyMatch(entry -> !eligible(entry))) return;
         var storage = new PickupBatchJournal(activity);
@@ -104,6 +106,7 @@ final class PickupBatchFlow {
             return;
         }
         entries = List.copyOf(selected);
+        automatic = automaticMode;
         run = new PickupBatchRunState(entries.size());
         journal = storage;
         retained = submittedSender = null;
@@ -143,7 +146,7 @@ final class PickupBatchFlow {
         return retained == null ? null : new String[]{retained[3], retained[4]};
     }
 
-    static void inputComplete(Node form) {
+    static void inputComplete(Node form, String[] addresses, String fare) {
         if (!active() || run.stage() != PickupBatchRunState.Stage.INPUT) return;
         var snapshot = PickupBatchForm.read(form);
         if (snapshot == null || snapshot.senderSave().info.isChecked() != keepSender()
@@ -151,15 +154,24 @@ final class PickupBatchFlow {
             PickupFlow.pause("정보 저장 및 개인정보 활용 동의 상태를 확인해 주세요.");
             return;
         }
+        if (addresses == null || fare.isEmpty()) {
+            PickupFlow.pause("주소나 양식 운임을 확인하지 못했습니다.");
+            return;
+        }
         run.ready();
         submittedSender = snapshot.sender();
+        verifiedAddresses = addresses.clone();
+        verifiedFare = fare;
+        automaticSubmitIssued = false;
         popupAcknowledged = false;
         manualSubmitSeen = false;
         armedAt = SystemClock.uptimeMillis();
         run.arm();
         if (!save()) return;
         PickupFlow.endBatchInput();
-        reason = "입력 완료 100% · 개인정보 동의 및 접수는 직접 진행해 주세요.";
+        reason = automatic
+                ? "입력 완료 100% · 고객이 개인정보 동의를 직접 선택하면 자동으로 접수합니다."
+                : "입력 완료 100% · 개인정보 동의 및 접수는 직접 진행해 주세요.";
         deadline = SystemClock.uptimeMillis() + 180_000;
         PickupFlowOverlay.update();
         schedule();
@@ -202,16 +214,23 @@ final class PickupBatchFlow {
                 Node tree = PickupInputTest.read(root, nodes, 0);
                 if (waiting()) {
                     Node confirm = PickupBatchForm.successButton(tree);
-                    if (confirm != null && !manualSubmitSeen) {
+                    if (confirm != null && !manualSubmitSeen && !automaticSubmitIssued) {
                         suspend("접수 버튼 조작을 확인하지 못했습니다. 성공 팝업과 실제 접수 내역을 직접 확인하세요.");
                         return;
                     }
                     if (confirm != null && run.success()) {
                         completedIds.add(current().id());
                         if (!save()) return;
+                        try { PickupBatchHistory.append(service, current(), verifiedFare); }
+                        catch (Exception unavailable) {
+                            suspend("접수 성공은 기록됐지만 내역 저장에 실패했습니다. 중복 접수하지 말고 양식을 확인하세요.");
+                            return;
+                        }
                         reason = "접수 성공 · 다음 양식을 확인하는 중";
                         deadline = SystemClock.uptimeMillis() + 12_000;
                         PickupFlowOverlay.update();
+                    } else if (confirm == null && automatic && !automaticSubmitIssued && !manualSubmitSeen) {
+                        tryAutomaticSubmit(PickupFlow.personalForm(tree));
                     }
                 }
                 if (succeeded()) {
@@ -252,6 +271,28 @@ final class PickupBatchFlow {
             suspend(succeeded() ? "접수 성공은 기록됐습니다. 다음 양식을 확인한 뒤 재개하세요."
                     : "접수 성공 여부가 불명확합니다. 재접수하지 말고 접수 내역을 확인하세요.");
         } else schedule();
+    }
+
+    private static void tryAutomaticSubmit(Node form) {
+        var snapshot = PickupBatchForm.read(form);
+        if (snapshot == null || !snapshot.consent().info.isChecked()) return;
+        Node submit = PickupBatchForm.finalSubmit(form);
+        if (submit == null) return;
+        boolean unchanged = snapshot.controlsReady() && snapshot.senderSave().info.isChecked() == keepSender()
+                && PickupFlow.verify(form, current().draft(), verifiedAddresses, false)
+                && verifiedFare.equals(PickupBatchForm.displayedFare(form));
+        if (!unchanged) {
+            suspend("동의 후 입력값이 변경됐습니다. 내용을 직접 확인해 주세요.");
+            return;
+        }
+        if (!run.claimAutomaticClick(true, true)) return;
+        if (!save()) return;
+        automaticSubmitIssued = true;
+        reason = "자동 접수 요청 · 실제 성공 신호를 기다리는 중";
+        deadline = SystemClock.uptimeMillis() + 20_000;
+        PickupFlowOverlay.update();
+        if (!submit.info.performAction(ACTION_CLICK.getId()))
+            suspend("접수 버튼 동작 결과가 불명확합니다. 접수 내역을 확인하세요.");
     }
 
     private static void schedule() {
@@ -342,7 +383,8 @@ final class PickupBatchFlow {
         MAIN.removeCallbacks(POLL);
         run = null;
         entries = List.of();
-        retained = submittedSender = null;
+        retained = submittedSender = verifiedAddresses = null;
+        verifiedFare = null;
         PickupFlowOverlay.hide();
     }
 

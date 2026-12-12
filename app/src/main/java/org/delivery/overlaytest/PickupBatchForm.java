@@ -126,6 +126,17 @@ final class PickupBatchForm {
         return null;
     }
 
+    static Node finalSubmit(Node form) {
+        return unique(form, node -> node.info.isVisibleToUser() && node.info.isEnabled()
+                && "android.widget.Button".equals(String.valueOf(node.info.getClassName()))
+                && exact(node, "접수") && node.info.getActionList().contains(ACTION_CLICK));
+    }
+
+    static String displayedFare(Node form) {
+        Node fare = editor(PickupCargoTest.row(form, "운임"));
+        return fare == null || fare.info.isShowingHintText() ? "" : PickupFare.displayedDigits(fare.value());
+    }
+
     private static boolean exact(Node node, String label) {
         return !node.info.isEditable() && PickupAddress.compact(node.value()).equals(PickupAddress.compact(label));
     }

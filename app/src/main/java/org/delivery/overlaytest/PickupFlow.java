@@ -426,7 +426,7 @@ final class PickupFlow {
                     return;
                 }
                 if (PickupBatchFlow.active()) {
-                    PickupBatchFlow.inputComplete(form);
+                    PickupBatchFlow.inputComplete(form, addresses, fare);
                     return;
                 }
                 progress(7, "자동 입력 완료");
@@ -512,7 +512,9 @@ final class PickupFlow {
         return null;
     }
 
-    private static Node optionField(Node row, int index) {
+    private static Node optionField(Node row, int index) { return optionField(row, index, draft); }
+
+    private static Node optionField(Node row, int index, Draft draft) {
         if (index == 0) return unique(row, n -> className(n).equals("android.widget.CheckBox") && n.info.isCheckable());
         if (index == 1) return unique(row, n -> n.info.isEditable() && n.info.getActionList().contains(ACTION_SET_TEXT));
         String wanted = index == 2 ? (draft.special() ? "특화" : "일반") : (draft.cash() ? "착불" : "현불");
@@ -525,13 +527,17 @@ final class PickupFlow {
         return className(radio).equals("android.widget.RadioButton") && radio.info.isCheckable() ? radio : null;
     }
 
-    private static boolean optionMatches(Node node, int index) {
+    private static boolean optionMatches(Node node, int index) { return optionMatches(node, index, draft); }
+
+    private static boolean optionMatches(Node node, int index, Draft draft) {
         if (index == 0) return node.info.isChecked() == draft.fresh();
         if (index == 1) return number(node.value()).equals(draft.quantity());
         return node.info.isChecked();
     }
 
-    private static boolean verify(Node form) {
+    private static boolean verify(Node form) { return verify(form, draft, addresses, detailsOnly); }
+
+    static boolean verify(Node form, Draft draft, String[] addresses, boolean detailsOnly) {
         if (form == null || !PickupAddressTest.addressesMatch(form, addresses)
                 || !PickupCargoTest.verifies(form, draft.item(), draft.amount(), draft.request(), draft.size())) return false;
         if (!detailsOnly) {
@@ -542,8 +548,8 @@ final class PickupFlow {
         }
         String[] labels = {"신선식품", "박스및규격", "특화구분", "운임구분"};
         for (int i = 0; i < labels.length; i++) {
-            Node field = optionField(PickupCargoTest.row(form, labels[i]), i);
-            if (field == null || !optionMatches(field, i)) return false;
+            Node field = optionField(PickupCargoTest.row(form, labels[i]), i, draft);
+            if (field == null || !optionMatches(field, i, draft)) return false;
         }
         return true;
     }

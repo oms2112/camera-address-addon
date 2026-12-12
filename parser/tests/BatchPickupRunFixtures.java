@@ -18,6 +18,17 @@ public final class BatchPickupRunFixtures {
             require(full.advance(true) == (i < 19));
         }
         require(full.count(PickupBatchRunState.Stage.SUCCESS) == 20);
+        var auto = new PickupBatchRunState(1);
+        auto.input();
+        require(!auto.claimAutomaticClick(true, true));
+        auto.ready();
+        auto.arm();
+        require(!auto.claimAutomaticClick(false, true));
+        require(!auto.claimAutomaticClick(true, false));
+        require(auto.claimAutomaticClick(true, true));
+        require(!auto.claimAutomaticClick(true, true));
+        require(auto.success());
+        require(!auto.claimAutomaticClick(true, true));
         var uncertain = new PickupBatchRunState(2);
         uncertain.input();
         uncertain.ready();

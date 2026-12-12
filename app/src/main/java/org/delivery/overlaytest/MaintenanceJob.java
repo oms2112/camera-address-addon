@@ -29,6 +29,15 @@ public final class MaintenanceJob extends JobService {
             new Handler(Looper.getMainLooper()).post(() -> ServiceRecovery.check(this));
             return false;
         }
+        if (params.getJobId() == PickupBatchHistory.JOB) {
+            new Thread(() -> {
+                boolean retry = false;
+                try { PickupBatchHistory.load(this); }
+                catch (Exception unavailable) { retry = true; }
+                jobFinished(params, retry);
+            }, "pickup-history-expiry").start();
+            return true;
+        }
         if (params.getJobId() != BACKUP) return false;
         backupRun = params;
         new Thread(() -> {
@@ -50,6 +59,7 @@ public final class MaintenanceJob extends JobService {
     }
 
     @Override public boolean onStopJob(JobParameters params) {
+        if (params.getJobId() == PickupBatchHistory.JOB) return true;
         if (backupRun == params) backupRun = null;
         return false;
     }
