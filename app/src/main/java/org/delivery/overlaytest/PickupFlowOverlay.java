@@ -164,7 +164,7 @@ final class PickupFlowOverlay {
     static void update() {
         if (root == null) return;
         boolean batch = PickupBatchFlow.active();
-        boolean batchWait = batch && (PickupBatchFlow.waiting() || PickupBatchFlow.succeeded());
+        boolean batchWait = batch && (PickupBatchFlow.awaitingUserOrResult() || PickupBatchFlow.succeeded());
         boolean review = batch && PickupBatchFlow.review();
         boolean paused = PickupFlow.paused() || review;
         if (paused != wasPaused) collapsed = !paused;
@@ -175,7 +175,7 @@ final class PickupFlowOverlay {
                 : batchWait && !review ? 0xFFB45309 : paused ? (pauseError ? 0xFFB91C1C : 0xFFB45309) : 0xFF1D4ED8;
         int icon = finished ? R.drawable.ui_check : paused ? R.drawable.ui_warning : R.drawable.ui_activity_line;
         String label = finished ? "자동 입력 완료" : batchWait
-                ? (PickupBatchFlow.succeeded() ? "접수 성공" : review ? "접수 여부 확인 필요" : "입력 완료 · 접수 대기")
+                ? (PickupBatchFlow.succeeded() ? "접수 성공" : PickupBatchFlow.submitLabel())
                 : paused
                 ? (pauseError ? "오류 · " : "일시정지 · ") + PickupFlow.stageLabel() : PickupFlow.stageLabel();
         header.setText((batch ? PickupBatchFlow.banner() + "\n" : "") + label + "\n입력 " + count + "/7 · " + percent + "%"

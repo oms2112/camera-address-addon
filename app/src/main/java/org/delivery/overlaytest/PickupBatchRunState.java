@@ -3,7 +3,7 @@ package org.delivery.overlaytest;
 /** One durable attempt per row. A recorded success is never demoted. */
 final class PickupBatchRunState {
     record Sender(String name, String phone, String alternatePhone, String base, String detail) {}
-    enum Stage { PENDING, INPUT, READY, WAITING, SUCCESS, ERROR, UNCERTAIN, STOPPED }
+    enum Stage { PENDING, INPUT, READY, SEARCHING, WAITING, SUCCESS, ERROR, UNCERTAIN, STOPPED }
     private final Stage[] stages;
     private int index;
     private boolean awaitingReset, automaticConsentClaimed, automaticClickClaimed;
@@ -26,23 +26,30 @@ final class PickupBatchRunState {
 
     void input() { transition(Stage.PENDING, Stage.INPUT); }
     void ready() { transition(Stage.INPUT, Stage.READY); }
-    void arm() {
-        transition(Stage.READY, Stage.WAITING);
+    void arm() { arm(false); }
+    void arm(boolean automatic) {
+        transition(Stage.READY, automatic ? Stage.SEARCHING : Stage.WAITING);
         automaticConsentClaimed = false;
         automaticClickClaimed = false;
     }
 
     boolean claimAutomaticConsent(boolean verified) {
-        if (stage() != Stage.WAITING || !verified || automaticConsentClaimed || automaticClickClaimed) return false;
+        if (stage() != Stage.SEARCHING || !verified || automaticConsentClaimed || automaticClickClaimed) return false;
         automaticConsentClaimed = true;
         return true;
     }
 
     boolean claimAutomaticClick(boolean consent, boolean verified) {
-        if (stage() != Stage.WAITING || !consent || !verified || automaticClickClaimed) return false;
+        if (stage() != Stage.SEARCHING || !consent || !verified || automaticClickClaimed) return false;
         automaticClickClaimed = true;
+        transition(Stage.SEARCHING, Stage.WAITING);
         return true;
     }
+    boolean observeManualClick() {
+        if (stage() == Stage.SEARCHING) transition(Stage.SEARCHING, Stage.WAITING);
+        return stage() == Stage.WAITING;
+    }
+
     boolean success() {
         if (stage() != Stage.WAITING) return false;
         stages[index] = Stage.SUCCESS;

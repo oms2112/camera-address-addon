@@ -29,6 +29,29 @@ final class PickupBatchFlow {
     private static boolean manualSubmitSeen, automatic, automaticSubmitIssued;
     private static String[] verifiedAddresses;
     private static String verifiedFare;
+    private enum SubmitStep { INPUT_COMPLETE, FIND_CONTROLS, ACCESSIBILITY_SCROLL, SWIPE, BUTTON_FOUND,
+        FINAL_VERIFY, CONSENT_CHECK, CONSENT_CLICK, PREPARE, CLICK_COMMAND, WAIT_RESULT, SUCCESS, PRE_SUBMIT_ERROR, UNCERTAIN }
+    private static SubmitStep submitStep;
+    private static long consentDeadline;
+    private static boolean uncorrelatedResult;
+
+    // Only fixed codes and booleans: no address, contact, fare, node text or IDs.
+    private static void trace(SubmitStep step, String detail) {
+        if (step != submitStep || !detail.isEmpty())
+            android.util.Log.i("PickupSubmit", step.name() + (detail.isEmpty() ? "" : " " + detail));
+        submitStep = step;
+    }
+    private static boolean searching() { return active() && run.stage() == PickupBatchRunState.Stage.SEARCHING; }
+    static boolean awaitingUserOrResult() { return searching() || waiting(); }
+    static String submitLabel() {
+        if (review()) return searching() && !uncorrelatedResult ? "접수 전 오류 · 미접수" : "접수 여부 확인 필요";
+        if (searching()) return switch (submitStep == null ? SubmitStep.INPUT_COMPLETE : submitStep) {
+            case ACCESSIBILITY_SCROLL, SWIPE -> "접수 양식 자동 스크롤";
+            case FINAL_VERIFY, CONSENT_CHECK, CONSENT_CLICK -> "접수 전 최종 검증";
+            default -> "접수 버튼 탐색 중";
+        };
+        return automaticSubmitIssued || manualSubmitSeen ? "접수 결과 대기" : "입력 완료 · 접수 대기";
+    }
     private static final int MAX_SUBMIT_SCROLLS = 10;
     private static final long SUBMIT_SCROLL_TIMEOUT = 12_000;
     private static int submitScrolls, submitScrollEpoch;
@@ -49,6 +72,7 @@ final class PickupBatchFlow {
             case PENDING -> "미처리";
             case INPUT -> "입력 중";
             case READY -> "입력 완료";
+            case SEARCHING -> "접수 전 확인";
             case WAITING -> "접수 대기";
             case SUCCESS -> "접수 성공";
             case ERROR -> "건너뜀";
@@ -173,7 +197,12 @@ final class PickupBatchFlow {
         popupAcknowledged = false;
         manualSubmitSeen = false;
         armedAt = SystemClock.uptimeMillis();
-        run.arm();
+        consentDeadline = 0;
+        uncorrelatedResult = false;
+        submitStep = null;
+        trace(SubmitStep.INPUT_COMPLETE, "");
+        run.arm(automatic);
+        if (automatic) submitScrollStarted = SystemClock.uptimeMillis();
         if (!save()) return;
         PickupFlow.endBatchInput();
         reason = automatic
@@ -185,7 +214,7 @@ final class PickupBatchFlow {
     }
 
     static void onEvent(AccessibilityEvent event) {
-        if (!waiting() || event.getEventType() != AccessibilityEvent.TYPE_VIEW_CLICKED
+        if (!awaitingUserOrResult() || event.getEventType() != AccessibilityEvent.TYPE_VIEW_CLICKED
                 || event.getEventTime() < armedAt || event.getPackageName() == null
                 || !DeliveryService.MALPS.contentEquals(event.getPackageName())) return;
         var source = event.getSource();
@@ -194,7 +223,12 @@ final class PickupBatchFlow {
                     && source.isVisibleToUser() && source.isClickable()
                     && "android.widget.Button".equals(String.valueOf(source.getClassName()))
                     && "접수".equals(String.valueOf(source.getText()).trim())) {
-                manualSubmitSeen = true;
+                manualSubmitSeen = run.observeManualClick();
+                if (manualSubmitSeen && !automaticSubmitIssued) {
+                    trace(SubmitStep.WAIT_RESULT, "manual_click_event");
+                    deadline = SystemClock.uptimeMillis() + 20_000;
+                    save();
+                }
             }
         } finally {
             if (source != null) source.recycle();
@@ -219,13 +253,17 @@ final class PickupBatchFlow {
             }
             if (root != null && root.getPackageName() != null) {
                 Node tree = PickupInputTest.read(root, nodes, 0);
-                if (waiting()) {
+                if (awaitingUserOrResult()) {
                     Node confirm = PickupBatchForm.successButton(tree);
                     if (confirm != null && !manualSubmitSeen && !automaticSubmitIssued) {
+                        uncorrelatedResult = true;
+                        run.observeManualClick(); // Persist an unknown outcome, never arm another automatic click.
+                        if (!save()) return;
                         suspend("접수 버튼 조작을 확인하지 못했습니다. 성공 팝업과 실제 접수 내역을 직접 확인하세요.");
                         return;
                     }
                     if (confirm != null && run.success()) {
+                        trace(SubmitStep.SUCCESS, "verified_popup");
                         completedIds.add(current().id());
                         if (!save()) return;
                         try { PickupBatchHistory.append(service, current(), verifiedFare); }
@@ -236,7 +274,7 @@ final class PickupBatchFlow {
                         reason = "접수 성공 · 다음 양식을 확인하는 중";
                         deadline = SystemClock.uptimeMillis() + 12_000;
                         PickupFlowOverlay.update();
-                    } else if (confirm == null && automatic && !automaticSubmitIssued && !manualSubmitSeen) {
+                    } else if (confirm == null && searching() && !uncorrelatedResult) {
                         tryAutomaticSubmit(PickupFlow.personalForm(tree));
                     }
                 }
@@ -274,7 +312,9 @@ final class PickupBatchFlow {
             for (var node : nodes) node.recycle();
             if (root != null) root.recycle();
         }
-        if (SystemClock.uptimeMillis() >= deadline) {
+        if (searching() && SystemClock.uptimeMillis() - submitScrollStarted >= SUBMIT_SCROLL_TIMEOUT) {
+            suspend("접수 양식 탐색 시간이 초과됐습니다.");
+        } else if (!searching() && SystemClock.uptimeMillis() >= deadline) {
             suspend(succeeded() ? "접수 성공은 기록됐습니다. 다음 양식을 확인한 뒤 재개하세요."
                     : "접수 성공 여부가 불명확합니다. 재접수하지 말고 접수 내역을 확인하세요.");
         } else schedule();
@@ -308,17 +348,26 @@ final class PickupBatchFlow {
         submitScrolls++;
         reason = "입력 완료 100% · 개인택배접수 양식에서 접수 버튼을 찾는 중 (" + submitScrolls + ")";
         PickupFlowOverlay.update();
-        lastSubmitSwipe = unchanged || !PickupScroll.forward(viewport);
+        boolean accepted = !unchanged && PickupScroll.forward(viewport);
+        trace(SubmitStep.ACCESSIBILITY_SCROLL, accepted ? "accepted" : unchanged ? "no_movement" : "unavailable");
+        lastSubmitSwipe = !accepted;
+        if (lastSubmitSwipe) trace(SubmitStep.SWIPE, "scheduled");
         submitScrollReady = now + (lastSubmitSwipe ? 850 : 700);
         int epoch = submitScrollEpoch;
         if (lastSubmitSwipe && !PickupScroll.swipeUp(PickupScroll.bounds(viewport), viewport.info.getWindowId(), MAIN,
-                () -> epoch == submitScrollEpoch && waiting() && automatic && !stoppedForReview
+                () -> epoch == submitScrollEpoch && searching() && automatic && !stoppedForReview
                         && !automaticSubmitIssued && !manualSubmitSeen)) {
             suspend(missing + " 양식을 안전하게 스크롤할 수 없습니다.");
         }
     }
 
     private static void tryAutomaticSubmit(Node form) {
+        if (submitStep == SubmitStep.INPUT_COMPLETE || submitStep == SubmitStep.PRE_SUBMIT_ERROR)
+            trace(SubmitStep.FIND_CONTROLS, "");
+        if (SystemClock.uptimeMillis() - submitScrollStarted >= SUBMIT_SCROLL_TIMEOUT) {
+            suspend("접수 버튼 또는 개인정보 동의 상태를 제한 시간 안에 확인하지 못했습니다.");
+            return;
+        }
         if (SystemClock.uptimeMillis() < submitScrollReady) return;
         var snapshot = PickupBatchForm.read(form);
         if (snapshot == null) {
@@ -331,6 +380,8 @@ final class PickupBatchFlow {
             findSubmitControls(form, submit == null ? "화면에서 접수 버튼을 찾지 못했습니다." : "화면에서 개인정보 동의란을 찾지 못했습니다.");
             return;
         }
+        trace(SubmitStep.BUTTON_FOUND, "");
+        trace(SubmitStep.FINAL_VERIFY, "");
         boolean unchanged = snapshot.controlsReady() && snapshot.senderSave().info.isChecked() == keepSender()
                 && PickupFlow.verify(form, current().draft(), verifiedAddresses, false)
                 && verifiedFare.equals(PickupBatchForm.displayedFare(form));
@@ -338,24 +389,38 @@ final class PickupBatchFlow {
             suspend("자동 접수 전 입력값이 변경됐습니다. 내용을 직접 확인해 주세요.");
             return;
         }
+        if (consentDeadline == 0 || consent.info.isChecked())
+            trace(SubmitStep.CONSENT_CHECK, consent.info.isChecked() ? "checked" : "unchecked");
         if (!consent.info.isChecked()) {
+            if (consentDeadline != 0) {
+                if (SystemClock.uptimeMillis() >= consentDeadline)
+                    suspend("개인정보 동의 표시가 확인되지 않았습니다. 접수는 요청하지 않았습니다.");
+                return;
+            }
             if (!consent.info.isEnabled() || !consent.info.getActionList().contains(ACTION_CLICK)) {
                 suspend("개인정보 동의란을 조작할 수 없습니다. 화면을 확인하세요.");
                 return;
             }
             if (!run.claimAutomaticConsent(unchanged)) return;
-            if (!consent.info.performAction(ACTION_CLICK.getId()))
+            consentDeadline = SystemClock.uptimeMillis() + 3_000;
+            boolean accepted = consent.info.performAction(ACTION_CLICK.getId());
+            trace(SubmitStep.CONSENT_CLICK, accepted ? "accepted" : "rejected");
+            if (!accepted)
                 suspend("개인정보 동의 표시를 확인하지 못했습니다. 실제 접수 전에 화면을 확인하세요.");
             // Read a fresh form before submission. A click result does not prove the field was checked.
             return;
         }
+        trace(SubmitStep.PREPARE, "persist_before_click");
         if (!run.claimAutomaticClick(consent.info.isChecked(), unchanged)) return;
         if (!save()) return;
         automaticSubmitIssued = true;
         reason = "자동 접수 요청 · 실제 성공 신호를 기다리는 중";
         deadline = SystemClock.uptimeMillis() + 20_000;
         PickupFlowOverlay.update();
-        if (!submit.info.performAction(ACTION_CLICK.getId()))
+        trace(SubmitStep.CLICK_COMMAND, "invoke");
+        boolean accepted = submit.info.performAction(ACTION_CLICK.getId());
+        trace(SubmitStep.WAIT_RESULT, accepted ? "click_return_true" : "click_return_false");
+        if (!accepted)
             suspend("접수 버튼 동작 결과가 불명확합니다. 접수 내역을 확인하세요.");
     }
 
@@ -372,12 +437,13 @@ final class PickupBatchFlow {
             stoppedForReview = false;
             deadline = SystemClock.uptimeMillis() + 12_000;
             schedule();
-        } else if (waiting() && !stoppedForReview) {
+        } else if (awaitingUserOrResult() && !stoppedForReview) {
             suspend("접수 확인을 일시정지했습니다. 접수 여부를 확인하세요.");
-        } else if (stoppedForReview && waiting() && !journalFailed) {
+        } else if (stoppedForReview && awaitingUserOrResult() && !journalFailed) {
             // A pre-submit search can resume. An issued or observed submission remains observe-only.
             stoppedForReview = false;
             resetSubmitScroll();
+            if (searching()) submitScrollStarted = SystemClock.uptimeMillis();
             deadline = SystemClock.uptimeMillis() + 180_000;
             schedule();
         }
@@ -385,9 +451,11 @@ final class PickupBatchFlow {
     }
 
     static void suspend(String message) {
+        if (searching()) trace(SubmitStep.PRE_SUBMIT_ERROR, submitStep == null ? "unknown" : submitStep.name());
+        else if (waiting()) trace(SubmitStep.UNCERTAIN, submitStep == null ? "unknown" : submitStep.name());
         stoppedForReview = true;
         submitScrollEpoch++;
-        reason = message;
+        reason = searching() ? "접수 버튼을 누르지 않았습니다. " + message : message;
         MAIN.removeCallbacks(POLL);
         PickupFlowOverlay.update();
     }
