@@ -105,6 +105,7 @@ public final class BatchPickupActivity extends Activity {
         start = button(bottom, "", R.drawable.ui_play, MUTED, BORDER, null);
         start.getLayoutParams().width = -1;
         start.setEnabled(false);
+        start.setOnClickListener(view -> confirmBatchStart());
         setContentView(root);
         render();
     }
@@ -197,10 +198,13 @@ public final class BatchPickupActivity extends Activity {
         selectAll.setChecked(!items.isEmpty() && selected == items.size());
         selectAll.setText(selectAll.isChecked() ? "전체 선택 해제" : "전체 선택");
         updatingSelection = false;
-        long selectedReady = session.batch.selectedReady();
+        long selectedReady = readyEntries().size();
         footer.setText("선택 " + selected + "건 · 입력 가능 " + selectedReady + "건 · 확인 필요 " + (selected - selectedReady) + "건");
         start.setText("입력 가능한 " + selectedReady + "건 접수 시작");
-        start.setContentDescription(start.getText() + " · 개발 예정");
+        start.setContentDescription(start.getText());
+        start.setEnabled(selectedReady > 0 && !PickupBatchFlow.active() && !PickupFlow.active());
+        ui.action(start, start.isEnabled() ? android.graphics.Color.WHITE : MUTED,
+                start.isEnabled() ? BLUE : BORDER, false);
         boolean canAdd = items.size() < PickupBatch.LIMIT;
         for (Button addition : new Button[]{paste, single, direct}) {
             addition.setEnabled(canAdd);
@@ -210,6 +214,28 @@ public final class BatchPickupActivity extends Activity {
         if (items.isEmpty()) emptyList();
         for (int i = 0; i < items.size(); i++) showItem(items.get(i), i, items.size(), issues.get(i));
         scroll.post(() -> scroll.scrollTo(0, previousScroll));
+    }
+
+    private List<PickupBatchFlow.Entry> readyEntries() {
+        return session.batch.items().stream().filter(item -> item.selected && session.batch.issues(item).isEmpty())
+                .map(item -> PickupBatchFlow.entry(session.batch, item)).filter(PickupBatchFlow::eligible).toList();
+    }
+
+    private void confirmBatchStart() {
+        var ready = readyEntries();
+        long selected = session.batch.items().stream().filter(item -> item.selected).count();
+        if (ready.isEmpty()) return;
+        new AlertDialog.Builder(this).setTitle("건별 확인 접수")
+                .setMessage("선택 " + selected + "건 중 " + ready.size() + "건을 입력합니다. 확인 필요 또는 처리 제외 "
+                        + (selected - ready.size()) + "건은 건너뜁니다. 각 건의 개인정보 동의와 최종 접수는 직접 진행해 주세요.")
+                .setNegativeButton("취소", null)
+                .setPositiveButton("자동 입력 시작", (dialog, which) -> PickupBatchFlow.start(this, ready, this::render))
+                .show();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (list != null) render();
     }
 
     private void showItem(PickupBatchItem item, int index, int total, List<String> issues) {
@@ -229,7 +255,9 @@ public final class BatchPickupActivity extends Activity {
         name.setPadding(ui.dp(6), 0, ui.dp(4), 0);
         name.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
         Runnable toggle = () -> { item.expanded = !item.expanded; render(); };
-        var state = text(header, issues.isEmpty() ? "입력 가능" : "누락 " + issues.size() + "개", 12, issues.isEmpty() ? GREEN : WARNING);
+        String runStatus = PickupBatchFlow.status(item.id);
+        var state = text(header, runStatus.isEmpty() ? (issues.isEmpty() ? "입력 가능" : "누락 " + issues.size() + "개")
+                : runStatus, 12, runStatus.equals("접수 성공") || runStatus.isEmpty() && issues.isEmpty() ? GREEN : WARNING);
         state.setMaxWidth(ui.dp(66));
         state.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         name.setOnClickListener(v -> toggle.run());

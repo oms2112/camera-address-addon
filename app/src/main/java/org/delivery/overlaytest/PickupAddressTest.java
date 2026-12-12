@@ -72,6 +72,11 @@ final class PickupAddressTest {
     }
 
     static boolean start(String base, String suffix, String receivingBase, String receivingDetail, boolean both) {
+        return start(base, suffix, receivingBase, receivingDetail, both, null);
+    }
+
+    static boolean start(String base, String suffix, String receivingBase, String receivingDetail,
+                         boolean both, String[] retained) {
         PickupAddress.Key key = PickupAddress.parse(base);
         if (key == null || key.province().isEmpty()) return false;
         PickupAddress.Key next = both ? PickupAddress.parse(receivingBase) : null;
@@ -81,7 +86,13 @@ final class PickupAddressTest {
         PickupInputDiagnostic.stop();
         recipient = next;
         recipientDetail = receivingDetail;
-        prepareAddress(key, suffix);
+        if (retained == null) prepareAddress(key, suffix);
+        else {
+            senderBase = retained[0];
+            senderDetail = retained[1];
+            receiving = true;
+            prepareAddress(recipient, recipientDetail);
+        }
         stage = Stage.OPEN;
         resume();
         return true;
@@ -480,6 +491,13 @@ final class PickupAddressTest {
                     || !value(detail).equals(values[i * 2 + 1])))) return false;
         }
         return true;
+    }
+
+    static String[] readPartyFields(Node form, boolean receiving) {
+        Node group = party(form, receiving);
+        Node base = unique(row(group, "주소"), PickupAddressTest::addressField);
+        Node detail = detailField(group);
+        return base == null || detail == null ? null : new String[]{value(base), value(detail)};
     }
 
     static String[] readFixedPartyAddress(Node form, boolean receiving) {

@@ -68,13 +68,21 @@ final class PickupFlow {
     }
 
     static boolean start(Activity activity, Draft input, boolean optionsOnly) {
+        return !PickupBatchFlow.active() && startInternal(activity, input, optionsOnly);
+    }
+
+    static boolean startBatch(Activity activity, Draft input) {
+        return PickupBatchFlow.active() && startInternal(activity, input, false);
+    }
+
+    private static boolean startInternal(Activity activity, Draft input, boolean optionsOnly) {
         if (active() || DeliveryService.current == null || !DeliveryService.current.isRunning()) return false;
-        var launch = activity.getPackageManager().getLaunchIntentForPackage(DeliveryService.MALPS);
-        if (!optionsOnly && launch == null) return false;
+        var launch = activity == null ? null : activity.getPackageManager().getLaunchIntentForPackage(DeliveryService.MALPS);
+        if (activity != null && !optionsOnly && launch == null) return false;
         PickupInputDiagnostic.stop();
         PickupAddressTest.stop();
         PickupCargoTest.stop();
-        DeliveryService.current.dismissAllBanners();
+        if (!PickupBatchFlow.active() || activity != null) DeliveryService.current.dismissAllBanners();
         draft = input;
         detailsOnly = optionsOnly;
         addresses = null;
@@ -99,7 +107,7 @@ final class PickupFlow {
             return false;
         }
         try {
-            if (!optionsOnly) activity.startActivity(launch);
+            if (!optionsOnly && activity != null) activity.startActivity(launch);
         } catch (RuntimeException unavailable) {
             stop();
             return false;
@@ -179,7 +187,12 @@ final class PickupFlow {
         }
     }
 
-    static void stop() { end("자동 입력 중단 · 실제 접수는 진행되지 않았습니다."); }
+    static void stop() {
+        if (PickupBatchFlow.active()) PickupBatchFlow.stop();
+        else end("자동 입력 중단 · 실제 접수는 진행되지 않았습니다.");
+    }
+
+    static void endBatchInput() { end("건별 자동 입력 종료"); }
 
     private static void end(String message) { end(message, false); }
 
@@ -197,6 +210,7 @@ final class PickupFlow {
         addresses = null;
         priorFare = "";
         status = message;
+        if (PickupBatchFlow.active()) return;
         if (completedInput) PickupFlowOverlay.complete();
         else PickupFlowOverlay.hide();
         var service = DeliveryService.current;
@@ -278,7 +292,11 @@ final class PickupFlow {
             switch (phase) {
                 case NAVIGATION: navigate(tree, form); break;
                 case OPTIONS: options(form); break;
-                case FARE: readFare(form); break;
+                case FARE:
+                    if (PickupBatchFlow.active() && PickupBatchForm.successButton(tree) != null) {
+                        pause("현재 접수 대기 전에 성공 팝업이 표시됐습니다. 이전 접수인지 확인해 주세요.");
+                    } else readFare(form);
+                    break;
                 default: break;
             }
         } catch (RuntimeException failure) {
@@ -289,7 +307,7 @@ final class PickupFlow {
         }
     }
 
-    private static Node personalForm(Node tree) {
+    static Node personalForm(Node tree) {
         var tabs = new ArrayList<Node>();
         PickupInputTest.collect(tree, "개인택배접수", tabs);
         Node web = tabs.size() == 1 ? PickupInputTest.enclosingWebView(tabs.get(0)) : null;
@@ -299,10 +317,21 @@ final class PickupFlow {
 
     private static void navigate(Node tree, Node form) {
         if (form != null) {
+            if (PickupBatchFlow.active()) {
+                int preparation = PickupBatchFlow.prepare(form);
+                if (preparation < 0) {
+                    pause("이전 정보가 남았거나 양식과 정보 저장 상태를 확인하지 못했습니다.");
+                    return;
+                }
+                if (preparation == 0) {
+                    waitFor("송하인 저장 상태를 다시 확인하지 못했습니다.");
+                    return;
+                }
+            }
             phase = Phase.ADDRESS;
             progress(1, "개인택배접수 확인 · 송하인 정보 입력");
             if (!PickupAddressTest.start(draft.senderBase(), draft.senderDetail(),
-                    draft.recipientBase(), draft.recipientDetail(), true)) pause("주소 형식을 확인하세요.");
+                    draft.recipientBase(), draft.recipientDetail(), true, PickupBatchFlow.retainedAddress())) pause("주소 형식을 확인하세요.");
             return;
         }
         if (navigationStep < ROUTE.length) {
@@ -401,6 +430,10 @@ final class PickupFlow {
                     pause("운임 표시 후 입력값이 변경됐습니다. 접수 화면을 확인하세요.");
                     return;
                 }
+                if (PickupBatchFlow.active()) {
+                    PickupBatchFlow.inputComplete(form);
+                    return;
+                }
                 progress(7, "자동 입력 완료");
                 var service = DeliveryService.current;
                 var vibrator = service == null ? null : service.getSystemService(android.os.Vibrator.class);
@@ -453,7 +486,7 @@ final class PickupFlow {
         return true;
     }
 
-    private static String contact(Node node, int index) {
+    static String contact(Node node, int index) {
         if (node.info.isShowingHintText()) return "";
         String raw = node.value();
         if (raw.isEmpty() || raw.matches("(이름을|전화번호를) 입력해주세요\\.?")) return "";

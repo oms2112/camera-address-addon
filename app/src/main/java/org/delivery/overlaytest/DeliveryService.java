@@ -257,6 +257,10 @@ public final class DeliveryService extends AccessibilityService {
             PickupFlow.onEvent(event);
             return;
         }
+        if (PickupBatchFlow.active()) {
+            PickupBatchFlow.onEvent(event);
+            return;
+        }
         boolean cameraEvent = enabled && event.getPackageName() != null
                 && SAMSUNG_CAMERA.contentEquals(event.getPackageName());
         if (cameraEvent && showPreparedCameraBanner(event)) return;
@@ -1220,7 +1224,8 @@ public final class DeliveryService extends AccessibilityService {
     }
 
     @Override public void onDestroy() {
-        if (PickupFlow.active()) PickupFlow.stop();
+        if (PickupBatchFlow.active()) PickupBatchFlow.stop();
+        else if (PickupFlow.active()) PickupFlow.stop();
         disconnect();
         addressSpeech.close();
         super.onDestroy();

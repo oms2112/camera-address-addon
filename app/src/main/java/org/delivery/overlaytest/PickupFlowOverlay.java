@@ -28,7 +28,7 @@ final class PickupFlowOverlay {
     private static LinearLayout root, controls;
     private static TextView header, message;
     private static ProgressBar gauge;
-    private static Button pause;
+    private static Button pause, skip;
     private static boolean collapsed, wasPaused, pauseError, finished;
 
     static boolean show() {
@@ -99,14 +99,22 @@ final class PickupFlowOverlay {
         controls = new LinearLayout(service);
         pause = new Button(service);
         pause.setOnClickListener(view -> {
-            if (PickupFlow.paused()) PickupFlow.resume();
+            if (PickupBatchFlow.active()) PickupBatchFlow.togglePause();
+            else if (PickupFlow.paused()) PickupFlow.resume();
             else PickupFlow.pause("기사님이 일시정지했습니다. 같은 화면에서 재개하세요.", false);
         });
         Button stop = new Button(service);
         stop.setText("중단");
-        stop.setOnClickListener(view -> PickupFlow.stop());
+        stop.setOnClickListener(view -> {
+            if (PickupBatchFlow.active()) PickupBatchFlow.stop();
+            else PickupFlow.stop();
+        });
         controls.addView(pause, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(stop, new LinearLayout.LayoutParams(0, -2, 1));
+        skip = new Button(service);
+        skip.setText("건너뛰기");
+        skip.setOnClickListener(view -> PickupBatchFlow.skip());
+        root.addView(skip);
         root.addView(controls);
         params = new WindowManager.LayoutParams(dp(service, 244), -2,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, FLAGS, PixelFormat.TRANSLUCENT);
@@ -155,16 +163,22 @@ final class PickupFlowOverlay {
 
     static void update() {
         if (root == null) return;
-        boolean paused = PickupFlow.paused();
+        boolean batch = PickupBatchFlow.active();
+        boolean batchWait = batch && (PickupBatchFlow.waiting() || PickupBatchFlow.succeeded());
+        boolean review = batch && PickupBatchFlow.review();
+        boolean paused = PickupFlow.paused() || review;
         if (paused != wasPaused) collapsed = !paused;
         wasPaused = paused;
-        int count = finished ? 7 : PickupFlow.completed();
+        int count = finished || batchWait ? 7 : PickupFlow.completed();
         int percent = Math.round(count * 100f / 7);
-        int color = finished ? 0xFF15803D : paused ? (pauseError ? 0xFFB91C1C : 0xFFB45309) : 0xFF1D4ED8;
+        int color = finished || batch && PickupBatchFlow.succeeded() && !review ? 0xFF15803D
+                : batchWait && !review ? 0xFFB45309 : paused ? (pauseError ? 0xFFB91C1C : 0xFFB45309) : 0xFF1D4ED8;
         int icon = finished ? R.drawable.ui_check : paused ? R.drawable.ui_warning : R.drawable.ui_activity_line;
-        String label = finished ? "자동 입력 완료" : paused
+        String label = finished ? "자동 입력 완료" : batchWait
+                ? (PickupBatchFlow.succeeded() ? "접수 성공" : review ? "접수 여부 확인 필요" : "입력 완료 · 접수 대기")
+                : paused
                 ? (pauseError ? "오류 · " : "일시정지 · ") + PickupFlow.stageLabel() : PickupFlow.stageLabel();
-        header.setText(label + "\n" + count + "/7 · " + percent + "%"
+        header.setText((batch ? PickupBatchFlow.banner() + "\n" : "") + label + "\n입력 " + count + "/7 · " + percent + "%"
                 + (finished ? " · 접수 대기" : ""));
         header.setTextColor(color);
         var drawable = root.getContext().getDrawable(icon).mutate();
@@ -174,10 +188,11 @@ final class PickupFlowOverlay {
         header.setCompoundDrawables(drawable, null, null, null);
         gauge.setProgressTintList(ColorStateList.valueOf(color));
         gauge.setProgress(percent, !finished);
-        message.setText(PickupFlow.status());
+        message.setText(batch && (batchWait || review) ? PickupBatchFlow.reason() : PickupFlow.status());
         message.setVisibility(collapsed || finished ? View.GONE : View.VISIBLE);
         controls.setVisibility(collapsed || finished ? View.GONE : View.VISIBLE);
         pause.setText(paused ? "재개" : "일시정지");
+        skip.setVisibility(!collapsed && PickupBatchFlow.maySkip() ? View.VISIBLE : View.GONE);
     }
 
     static void complete() {
@@ -241,7 +256,7 @@ final class PickupFlowOverlay {
         }
         root = controls = null;
         header = message = null;
-        pause = null;
+        pause = skip = null;
         gauge = null;
         params = null;
         manager = null;
