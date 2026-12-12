@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "schema": 1,
+  "minAppVersion": "1.2.94",
+  "updatedAt": "2026-12-12",
+  "changes": [
+    "내장 문자 분석 규칙과 GitHub 업데이트 경로를 분리했습니다."
+  ],
+  "files": {
+    "parser_rules.json": {
+      "path": "parser_rules.json",
+      "sha256": "5a3e469494618e502557bdcae9147bdc5d03f8b37e77b10236b3c48163e10191"
+    },
+    "address_rules.json": {
+      "path": "address_rules.json",
+      "sha256": "f518cd48116ee2b9493c4ba34ed987a3c14bfb4411300dbd07a8f9356871e2b2"
+    }
+  }
+}
