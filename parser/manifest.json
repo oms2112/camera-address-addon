@@ -1,19 +1,19 @@
 {
-  "version": 1,
+  "version": 2,
   "schema": 1,
   "minAppVersion": "1.2.94",
   "updatedAt": "2026-12-12",
   "changes": [
-    "내장 문자 분석 규칙과 GitHub 업데이트 경로를 분리했습니다."
+    "스테이징에서 발송 접수처를 송하인 표기로 인식하는 규칙을 확인합니다."
   ],
   "files": {
     "parser_rules.json": {
       "path": "parser_rules.json",
-      "sha256": "5a3e469494618e502557bdcae9147bdc5d03f8b37e77b10236b3c48163e10191"
+      "sha256": "20b5136a4dcd67755f87941e0ad293789aa750e926c5ac3b261402c9b3f003ce"
     },
     "address_rules.json": {
       "path": "address_rules.json",
-      "sha256": "f518cd48116ee2b9493c4ba34ed987a3c14bfb4411300dbd07a8f9356871e2b2"
+      "sha256": "d0328ae05cd25a5448df71f4c0257462df4010d91a2e0eb9c2f300783e2257aa"
     }
   }
 }
