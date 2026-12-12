@@ -91,13 +91,24 @@ final class PickupBatchForm {
         Node label = unique(form, node -> exact(node, text));
         if (label == null) return null;
         for (Node scope = label; scope != null && scope != form; scope = scope.parent) {
+            if (isCheckbox(scope)) return scope;
+            if (scope.parent == null || scope.parent == form) break;
+            var siblings = scope.parent.children;
+            int index = siblings.indexOf(scope);
+            // The vendor exposes each checkbox immediately before its caption, including rows
+            // with two independent caption/checkbox pairs.
+            if (index > 0 && isCheckbox(siblings.get(index - 1))) return siblings.get(index - 1);
             var checkboxes = new ArrayList<Node>();
-            collect(scope, n -> n.info.isCheckable() && "android.widget.CheckBox".contentEquals(
-                    String.valueOf(n.info.getClassName())), checkboxes);
+            collect(scope, PickupBatchForm::isCheckbox, checkboxes);
             if (checkboxes.size() > 1) return null;
             if (checkboxes.size() == 1) return checkboxes.get(0);
         }
         return null;
+    }
+
+    private static boolean isCheckbox(Node node) {
+        return node.info.isCheckable()
+                && "android.widget.CheckBox".equals(String.valueOf(node.info.getClassName()));
     }
 
     static Node successButton(Node tree) {
