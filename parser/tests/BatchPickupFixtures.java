@@ -83,6 +83,12 @@ public final class BatchPickupFixtures {
         var batch = new PickupBatch();
         var item = new PickupBatchItem();
         check(batch.get(item, PickupFare.FIELD).equals("4000"), "default fare");
+        check(!PickupFare.validDeclaredValue("9,999원"), "declared value below minimum blocked");
+        check(PickupFare.validDeclaredValue("10,000원"), "declared value minimum accepted");
+        check(PickupFare.cleared(""), "empty base allows new digits");
+        check(PickupFare.cleared("0원"), "vendor zero placeholder permits new fare");
+        check(!PickupFare.cleared("4,000"), "uncleared base blocks new digits");
+        check(!PickupFare.cleared("-"), "non-numeric text is not an empty fare");
         for (String amount : List.of("4300", "4500", "5250", "6700", "1", "12345678901234567890")) {
             check(PickupFare.displayedDigits(PickupFare.display(amount)).equals(amount), "exact fare round trip");
         }

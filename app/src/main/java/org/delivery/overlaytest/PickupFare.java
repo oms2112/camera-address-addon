@@ -19,5 +19,14 @@ final class PickupFare {
         return value.isEmpty() ? "" : value.replaceAll("\\B(?=(\\d{3})+(?!\\d))", ",") + "원";
     }
 
+    static boolean cleared(String text) {
+        return text.isBlank() || "0".equals(displayedDigits(text));
+    }
+
+    static boolean validDeclaredValue(String text) {
+        String digits = displayedDigits(text);
+        return digits.length() >= 5 && digits.length() <= 9;
+    }
+
     private PickupFare() {}
 }

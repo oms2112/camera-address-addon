@@ -77,7 +77,7 @@ final class PickupBatch {
         for (String key : CARGO) if (item.uncertain(key)) issues.add(key);
         String name = get(item, "상품명");
         if (name.isBlank() || name.length() > 20) issues.add("상품명");
-        if (!get(item, "화물가액").replace(",", "").matches("[0-9]{1,9}")) issues.add("화물가액");
+        if (!PickupFare.validDeclaredValue(get(item, "화물가액"))) issues.add("화물가액");
         if (!get(item, "박스 수량").matches("[1-9][0-9]{0,3}")) issues.add("박스 수량");
         if (!get(item, "운임구분").matches("선불|현불|착불")) issues.add("운임구분");
         if (PickupFare.digits(get(item, PickupFare.FIELD)).isEmpty()) issues.add(PickupFare.FIELD);

@@ -423,7 +423,7 @@ public final class PickupActivity extends Activity {
         String quantity = cargoValue("박스 수량");
         String payment = cargoValue("운임구분");
         if (name.isEmpty() || name.length() > 20) { flowError("상품명", "상품명을 1~20자로 입력하세요."); return; }
-        if (!amount.matches("[0-9]{1,9}")) { flowError("화물가액", "원 단위 숫자를 확인하세요."); return; }
+        if (!PickupFare.validDeclaredValue(amount)) { flowError("화물가액", "화물가액을 10,000원 이상 입력하세요."); return; }
         if (PickupCargoTest.requestOption(request) == null && request.length() > PickupCargoTest.REQUEST_MAX_LENGTH) {
             openEditor("", "배송요청사항", "스마일 마스터 기타 요청사항은 20자까지 입력할 수 있습니다. 원문을 확인하고 직접 수정해 주세요.");
             return;
@@ -767,7 +767,7 @@ public final class PickupActivity extends Activity {
         if (key.contains("전화번호") && PickupText.normalizedPhone(value).isEmpty()) return "전화번호 형식을 확인하세요.";
         if (key.equals("운임구분") && !value.matches("선불|현불|착불")) return "선불 또는 착불을 입력하세요.";
         if (key.equals("박스 수량") && !value.matches("[1-9][0-9]{0,3}")) return "1~9999 사이의 수량을 입력하세요.";
-        if (key.equals("화물가액") && !value.replace(",", "").matches("[0-9]{1,9}")) return "원 단위 숫자를 입력하세요.";
+        if (key.equals("화물가액") && !PickupFare.validDeclaredValue(value)) return "화물가액을 10,000원 이상 입력하세요.";
         return null;
     }
 

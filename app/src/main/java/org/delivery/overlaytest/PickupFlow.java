@@ -28,7 +28,7 @@ final class PickupFlow {
     private static long deadline, nextAction;
     private static String[] addresses;
     private static String priorFare;
-    private static boolean fareFocusIssued, fareWriteIssued, fareBlurIssued, farePopupConfirmed;
+    private static boolean fareFocusIssued, fareEraseIssued, fareWriteIssued, fareBlurIssued, farePopupConfirmed;
     private static String status = "통합 자동 입력을 시작하지 않았습니다.";
     private static final String[] TIMING_STAGES = {"화면 이동", "송하인 확인", "송하인 입력", "수하인 입력",
             "화물정보", "수량·운임구분", "운임계산"};
@@ -76,7 +76,8 @@ final class PickupFlow {
     }
 
     private static boolean startInternal(Activity activity, Draft input, boolean optionsOnly) {
-        if (active() || DeliveryService.current == null || !DeliveryService.current.isRunning()) return false;
+        if (active() || !PickupFare.validDeclaredValue(input.amount())
+                || DeliveryService.current == null || !DeliveryService.current.isRunning()) return false;
         var launch = activity == null ? null : activity.getPackageManager().getLaunchIntentForPackage(DeliveryService.MALPS);
         if (activity != null && !optionsOnly && launch == null) return false;
         PickupInputDiagnostic.stop();
@@ -88,7 +89,7 @@ final class PickupFlow {
         addresses = null;
         priorFare = "";
         fareCleared = false;
-        fareFocusIssued = fareWriteIssued = fareBlurIssued = farePopupConfirmed = false;
+        fareFocusIssued = fareEraseIssued = fareWriteIssued = fareBlurIssued = farePopupConfirmed = false;
         optionIssued = false;
         paused = false;
         launchPending = true;
@@ -415,7 +416,7 @@ final class PickupFlow {
             if (fare.isEmpty()) fareCleared = true;
             if (!fare.isEmpty() && (farePopupConfirmed || fareCleared || !fare.equals(priorFare))) {
                 String requested = PickupFare.digits(draft.fare());
-                if (!fare.equals(requested)) {
+                if (!farePopupConfirmed && !fare.equals(requested)) {
                     pause("설정 운임 " + PickupFare.display(requested)
                             + "과 화면 운임이 다릅니다. 운임을 직접 수정한 뒤 재개하세요.", false);
                     return;
@@ -435,7 +436,9 @@ final class PickupFlow {
                     vibrator.vibrate(android.os.VibrationEffect.createOneShot(100, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
                 }
                 String formatted = PickupFare.display(fare);
-                end("자동 입력 완료 · " + formatted + " · "
+                String fareStatus = farePopupConfirmed && !fare.equals(requested)
+                        ? "최종기본운임 " + PickupFare.display(requested) + " · 양식 운임 " + formatted : formatted;
+                end("자동 입력 완료 · " + fareStatus + " · "
                         + (draft.cash() ? "착불" : "선불") + " · " + draft.quantity()
                         + "박스\n금액을 확인하거나 수정한 뒤 직접 접수하세요.", true);
                 return;
@@ -445,55 +448,53 @@ final class PickupFlow {
     }
 
     private static boolean readFarePopup(Node tree) {
-        Node title = unique(tree, n -> n.info.isVisibleToUser() && label(n, "운임계산")
+        Node title = unique(tree, n -> label(n, "운임계산")
                 && !className(n).equals("android.widget.Button"));
         if (title == null) return false;
         for (Node scope = title.parent; scope != null; scope = scope.parent) {
-            Node confirm = unique(scope, n -> label(n, "확인") && clickable(n)
+            Node confirm = unique(scope, n -> label(n, "확인")
                     && className(n).equals("android.widget.Button"));
             Node base = fareField(scope, "최종기본운임");
-            Node extra = fareField(scope, "기타운임");
-            Node total = fareField(scope, "합계운임");
-            if (confirm == null || base == null || extra == null || total == null
-                    || base == extra || base == total || extra == total) continue;
-            if (count(scope, n -> label(n, "접수") && clickable(n)) != 0) break;
+            if (confirm == null || base == null) continue;
+            if (count(scope, n -> label(n, "접수") && className(n).equals("android.widget.Button")) != 0) break;
             String requested = PickupFare.digits(draft.fare());
             String baseValue = PickupFare.displayedDigits(base.value());
-            String extraValue = PickupFare.displayedDigits(extra.value());
-            String totalValue = PickupFare.displayedDigits(total.value());
-            if (requested.isEmpty() || baseValue.isEmpty() || extraValue.isEmpty() || totalValue.isEmpty()) {
+            if (requested.isEmpty() || (!fareEraseIssued && baseValue.isEmpty())) {
                 waitFor("운임계산 팝업에 새 운임이 표시되기를 기다리는 중입니다.");
                 return true;
             }
-            if (requested.equals(totalValue) && (!fareWriteIssued || requested.equals(baseValue))) {
+            if (requested.equals(baseValue)) {
                 if (farePopupConfirmed) waitFor("운임 확인 후 접수 양식으로 돌아오지 못했습니다.");
                 else if (click(confirm)) {
                     farePopupConfirmed = true;
                     coast();
-                } else pause("운임 합계를 확인했습니다. 운임계산 팝업에서 확인을 직접 누른 뒤 재개하세요.", false);
-                return true;
-            }
-            if (!"0".equals(extraValue)) {
-                pause("기타운임이 포함되어 설정액과 합계가 다릅니다. 최종기본운임과 합계운임을 직접 확인하세요.", false);
+                } else if (base.info.isFocused() && !fareBlurIssued) {
+                    fareBlurIssued = true;
+                    if (act(base, ACTION_CLEAR_FOCUS)) coast();
+                    else pause("최종기본운임을 확인했습니다. 키패드를 닫고 운임 팝업에서 확인을 누르세요.", false);
+                } else pause("최종기본운임을 확인했습니다. 운임 팝업에서 확인을 직접 누른 뒤 재개하세요.", false);
             } else if (!base.info.isFocused() && !fareFocusIssued) {
                 fareFocusIssued = true;
                 if (click(base)) coast();
                 else pause("최종기본운임 칸을 직접 눌러 설정액을 입력하세요.", false);
-            } else if (fareWriteIssued && requested.equals(baseValue) && base.info.isFocused() && !fareBlurIssued) {
-                fareBlurIssued = true;
-                if (act(base, ACTION_CLEAR_FOCUS)) coast();
-                else pause("최종기본운임은 입력됐습니다. 키패드에서 완료를 눌러 합계운임을 갱신해 주세요.", false);
             } else if (!base.info.isFocused() || fareWriteIssued) {
-                waitFor("최종기본운임을 수정한 뒤 합계운임과 팝업의 확인을 직접 확인하세요.");
-            } else if (set(base, requested)) {
-                fareWriteIssued = true;
-                coast();
+                waitFor("입력한 최종기본운임이 설정 금액과 일치하지 않습니다.");
+            } else if (!fareEraseIssued) {
+                if (PickupFareKeyboard.erase(DeliveryService.current, base)) {
+                    fareEraseIssued = true;
+                    coast();
+                } else waitFor("최종기본운임 칸의 기존 금액을 지우지 못했습니다.");
+            } else if (PickupFare.cleared(base.value())) {
+                if (PickupFareKeyboard.type(DeliveryService.current, base, requested)) {
+                    fareWriteIssued = true;
+                    coast();
+                } else waitFor("최종기본운임 칸에 설정한 금액을 입력하지 못했습니다.");
             } else {
-                pause("최종기본운임에 설정액을 입력하지 못했습니다. 직접 수정한 뒤 재개하세요.", false);
+                waitFor("기존 최종기본운임이 지워졌는지 확인하지 못했습니다.");
             }
             return true;
         }
-        waitFor("운임계산 팝업의 최종기본운임·합계운임·확인 버튼을 구분하지 못했습니다.");
+        waitFor("운임계산 팝업의 최종기본운임과 확인 버튼을 구분하지 못했습니다.");
         return true;
     }
 
@@ -505,7 +506,7 @@ final class PickupFlow {
             var siblings = row.parent.children;
             int after = siblings.indexOf(row) + 1;
             if (after >= siblings.size()) continue;
-            Node field = unique(siblings.get(after), n -> className(n).equals("android.widget.EditText") && n.info.isVisibleToUser());
+            Node field = unique(siblings.get(after), n -> className(n).equals("android.widget.EditText"));
             if (field != null) return field;
         }
         return null;
