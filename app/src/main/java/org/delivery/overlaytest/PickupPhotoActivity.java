@@ -18,6 +18,12 @@ import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
@@ -49,7 +55,9 @@ public final class PickupPhotoActivity extends Activity {
     private final ArrayDeque<Uri> queue = new ArrayDeque<>();
     private final ArrayList<String> results = new ArrayList<>();
     private DashboardUi ui;
-    private LinearLayout body, controls;
+    private LinearLayout photoPage, body, controls;
+    private Button moveTool, cropTool;
+    private TextView photoCounter;
     private ScrollView photoScreen;
     private TextView status;
     private TextView externalStatus;
@@ -78,25 +86,50 @@ public final class PickupPhotoActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         ui = new DashboardUi(this);
-        photoScreen = new ScrollView(this);
-        body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(16));
-        photoScreen.addView(body);
-        setContentView(photoScreen);
-        TextView heading = new TextView(this);
-        heading.setText("사진에서 접수 정보 가져오기");
-        heading.setTextSize(22);
-        heading.setTextColor(ui.ink);
+        photoPage = column();
+        photoPage.setBackgroundColor(ui.surface);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(ui.dp(16), ui.dp(4), ui.dp(8), ui.dp(4));
+        photoPage.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        TextView heading = text("사진에서 접수 정보 가져오기", 20, ui.ink);
         heading.setTypeface(null, android.graphics.Typeface.BOLD);
-        body.addView(heading);
-        status = new TextView(this);
-        status.setTextColor(ui.ink);
-        status.setPadding(0, ui.dp(8), 0, ui.dp(8));
-        body.addView(status);
+        if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        heading.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_scan_text, ui.info, 22), null, null, null);
+        heading.setCompoundDrawablePadding(ui.dp(8));
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        Button close = new Button(this);
+        ui.action(close, ui.ink, ui.surface, false);
+        close.setPadding(ui.dp(14), 0, 0, 0);
+        close.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_close, ui.ink, 20), null, null, null);
+        close.setContentDescription("사진 분석 닫기");
+        close.setOnClickListener(v -> finish());
+        header.addView(close, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+
+        photoScreen = new ScrollView(this);
+        photoScreen.setFillViewport(true);
+        photoScreen.setClipToPadding(false);
+        photoPage.addView(photoScreen, new LinearLayout.LayoutParams(-1, 0, 1f));
+        body = column();
+        body.setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(8));
+        photoScreen.addView(body);
+        LinearLayout meta = new LinearLayout(this);
+        meta.setGravity(Gravity.TOP);
+        meta.setPadding(0, ui.dp(2), 0, ui.dp(8));
+        body.addView(meta);
+        photoCounter = text("", 13, ui.muted);
+        photoCounter.setTypeface(null, android.graphics.Typeface.BOLD);
+        photoCounter.setVisibility(View.GONE);
+        var countParams = new LinearLayout.LayoutParams(-2, -2);
+        countParams.setMarginEnd(ui.dp(10));
+        meta.addView(photoCounter, countParams);
+        status = text("", 13, ui.muted);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        meta.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
         preview = new CropView(this);
-        body.addView(preview, new LinearLayout.LayoutParams(-1, ui.dp(320)));
+        body.addView(preview, new LinearLayout.LayoutParams(-1, previewHeight()));
         preview.setVisibility(View.GONE);
+        setContentView(photoPage);
         review = new EditText(this);
         review.setSaveEnabled(false);
         review.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
@@ -105,8 +138,7 @@ public final class PickupPhotoActivity extends Activity {
         ui.input(review);
         body.addView(review, new LinearLayout.LayoutParams(-1, -2));
         review.setVisibility(View.GONE);
-        controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
+        controls = column();
         body.addView(controls);
         cleanStale(this);
         if (saved != null) {
@@ -123,6 +155,18 @@ public final class PickupPhotoActivity extends Activity {
             else if (getIntent().getBooleanExtra("pickup.camera", false)) camera();
             else pick();
         } catch (RuntimeException invalid) { idle("사진을 열 수 없습니다. 다른 파일을 선택하세요."); }
+    }
+
+    private int previewHeight() {
+        var config = getResources().getConfiguration();
+        return ui.dp(Math.max(140, Math.min(320, config.screenHeightDp - (config.fontScale > 1.2f ? 508 : 466))));
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        var params = preview.getLayoutParams();
+        params.height = previewHeight();
+        preview.setLayoutParams(params);
     }
 
     @SuppressWarnings("deprecation")
@@ -154,17 +198,49 @@ public final class PickupPhotoActivity extends Activity {
         button.setOnClickListener(v -> click.run());
     }
 
-    private String step(String message) {
-        return total == 0 ? message : "사진 " + position + "/" + total + " · " + message;
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private TextView text(String value, int size, int color) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    private void status(String message) {
+        photoCounter.setText("사진 " + position + "/" + total);
+        boolean counting = current != null && total > 0;
+        photoCounter.setVisibility(counting ? View.VISIBLE : View.GONE);
+        status.setGravity(counting ? Gravity.END : Gravity.START);
+        status.setText(message);
+    }
+
+    private void resetControls() {
+        moveTool = cropTool = null;
+        controls.removeAllViews();
+    }
+
+    private void cancelAction() {
+        Button cancel = new Button(this);
+        ui.action(cancel, ui.muted, ui.surface, false);
+        cancel.setTextSize(13);
+        cancel.setText("분석 취소");
+        cancel.setOnClickListener(v -> finish());
+        controls.addView(cancel, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void idle(String message) {
-        status.setText(message);
-        controls.removeAllViews();
-        button("사진 촬영", false, this::camera);
-        button("사진 불러오기", false, this::pick);
+        status(message);
+        resetControls();
         if (!results.isEmpty()) button("인식한 문자 사용", true, this::finishText);
-        button("취소", false, this::finish);
+        actions(controls, new PhotoAction("사진 촬영", R.drawable.ui_camera, this::camera),
+                new PhotoAction("사진 불러오기", R.drawable.ui_photo, this::pick));
+        cancelAction();
     }
 
     private void pick() {
@@ -249,7 +325,7 @@ public final class PickupPhotoActivity extends Activity {
                 busy = false;
                 image = ready;
                 showPreview(ready == null ? "분석 실패 · 지원되는 이미지 또는 16MB 이하인지 확인하세요."
-                        : "인쇄물·캡처는 자체 인식, 손글씨는 외부 문자 인식을 선택하세요.");
+                        : "두 손가락 확대 · 영역 선택 가능");
             });
         });
     }
@@ -314,44 +390,217 @@ public final class PickupPhotoActivity extends Activity {
         return bitmap;
     }
 
+    private record PhotoAction(String label, int icon, Runnable run) {}
+
+    private void spaced(LinearLayout parent, View child, int top) {
+        var params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = ui.dp(top);
+        parent.addView(child, params);
+    }
+
+    private Button iconAction(LinearLayout row, PhotoAction action, int fill, int margin) {
+        Button view = new Button(this);
+        view.setText(action.label());
+        iconStyle(view, action.icon(), ui.ink, fill);
+        view.setOnClickListener(v -> action.run().run());
+        var params = new LinearLayout.LayoutParams(0, -2, 1f);
+        if (row.getChildCount() > 0) params.setMarginStart(ui.dp(margin));
+        row.addView(view, params);
+        return view;
+    }
+
+    private void iconStyle(Button button, int icon, int color, int fill) {
+        ui.action(button, color, fill, false);
+        button.setTextSize(12);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(ui.dp(2), ui.dp(5), ui.dp(2), ui.dp(5));
+        button.setCompoundDrawablePadding(ui.dp(3));
+        button.setCompoundDrawablesRelative(null, ui.smallIcon(icon, color, 20), null, null);
+    }
+
+    private void toolbar() {
+        LinearLayout panel = column();
+        panel.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+        panel.setBackground(ui.shape(ui.tonal, 12, false));
+        spaced(controls, panel, 8);
+        int[] columns = {toolColumns(ui.dp(getResources().getConfiguration().screenWidthDp - 38))};
+        populateToolbar(panel, columns[0]);
+        panel.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int available = right - left - panel.getPaddingLeft() - panel.getPaddingRight();
+            if (available <= 0 || toolColumns(available) == columns[0]) return;
+            columns[0] = toolColumns(available);
+            panel.post(() -> {
+                if (panel.getParent() == controls) populateToolbar(panel, columns[0]);
+            });
+        });
+    }
+
+    private int toolColumns(int width) {
+        return width >= ui.dp(288) && getResources().getConfiguration().fontScale <= 1.25f
+                ? 6 : width >= ui.dp(144) ? 3 : 2;
+    }
+
+    private void populateToolbar(LinearLayout panel, int columns) {
+        panel.removeAllViews();
+        PhotoAction[] tools = {
+                new PhotoAction("확대", R.drawable.ui_zoom_in, () -> preview.zoom(1.35f)),
+                new PhotoAction("축소", R.drawable.ui_zoom_out, () -> preview.zoom(1 / 1.35f)),
+                new PhotoAction("이동", R.drawable.ui_move, () -> selectPan(true)),
+                new PhotoAction("자르기", R.drawable.ui_crop, () -> selectPan(false)),
+                new PhotoAction("회전", R.drawable.ui_rotate_right, this::rotatePreview),
+                new PhotoAction("초기화", R.drawable.ui_reset, preview::reset)
+        };
+        LinearLayout row = null;
+        for (int i = 0; i < tools.length; i++) {
+            if (i % columns == 0) {
+                row = new LinearLayout(this);
+                panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
+            Button tool = iconAction(row, tools[i], ui.tonal, 0);
+            if (i == 2) moveTool = tool;
+            if (i == 3) cropTool = tool;
+            if (i == 4) tool.setContentDescription("오른쪽으로 회전");
+            if (i == 5) tool.setContentDescription("편집 영역 초기화");
+        }
+        paintTools();
+    }
+
+    private void selectPan(boolean pan) {
+        preview.panMode = pan;
+        paintTools();
+        status(pan ? "확대 후 드래그하여 이동" : "인식할 영역을 드래그하세요.");
+    }
+
+    private void paintTools() {
+        if (moveTool == null || cropTool == null) return;
+        paintTool(moveTool, R.drawable.ui_move, "사진 이동 모드", preview.panMode);
+        paintTool(cropTool, R.drawable.ui_crop, "영역 선택 및 자르기 모드", !preview.panMode);
+    }
+
+    private void paintTool(Button button, int icon, String label, boolean selected) {
+        iconStyle(button, icon, selected ? Color.WHITE : ui.ink, selected ? DashboardSheet.BLUE : ui.tonal);
+        button.setSelected(selected);
+        button.setContentDescription(label + (selected ? ", 선택됨" : ""));
+    }
+
+    private void rotatePreview() {
+        Matrix rotation = new Matrix();
+        rotation.setRotate(90);
+        Bitmap original = image;
+        image = Bitmap.createBitmap(original, 0, 0, original.getWidth(), original.getHeight(), rotation, true);
+        if (image != original) original.recycle();
+        quarterTurns = (quarterTurns + 1) % 4;
+        preview.reset();
+        status("오른쪽으로 회전했습니다.");
+    }
+
+    private void recognizeButton(String title, String subtitle, int icon, boolean primary, Runnable click) {
+        Button action = new Button(this);
+        int foreground = primary ? Color.WHITE : ui.info;
+        int fill = primary ? DashboardSheet.BLUE : ui.surface == Color.WHITE ? 0xFFEFF6FF : ui.tonal;
+        ui.action(action, foreground, fill, !primary);
+        action.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        action.setPaddingRelative(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
+        action.setCompoundDrawablePadding(ui.dp(10));
+        action.setCompoundDrawablesRelative(ui.smallIcon(icon, foreground, 24), null,
+                ui.smallIcon(R.drawable.ui_chevron_right, foreground, 18), null);
+        String value = title + "\n" + subtitle;
+        SpannableString label = new SpannableString(value);
+        label.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), 0, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new AbsoluteSizeSpan(16, true), 0, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new AbsoluteSizeSpan(13, true), title.length() + 1, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new ForegroundColorSpan(primary ? 0xFFEFF6FF : ui.muted),
+                title.length() + 1, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        action.setText(label);
+        action.setContentDescription(title + " · " + subtitle);
+        action.setOnClickListener(v -> click.run());
+        spaced(controls, action, 8);
+    }
+
+    private void advancedOptions() {
+        Button toggle = new Button(this);
+        ui.action(toggle, ui.ink, ui.surface, true);
+        toggle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        toggle.setCompoundDrawablePadding(ui.dp(8));
+        toggle.setText("고급 인식 옵션");
+        spaced(controls, toggle, 8);
+        LinearLayout details = column();
+        controls.addView(details);
+        details.setVisibility(View.GONE);
+        advancedChoice(details, "원본 인식", PickupOcrPreprocess.Mode.ORIGINAL);
+        advancedChoice(details, "원본·보정 비교", PickupOcrPreprocess.Mode.CONTRAST);
+        advancedChoice(details, "흑백 보정 인식", PickupOcrPreprocess.Mode.BINARY);
+        Runnable refresh = () -> {
+            boolean expanded = details.getVisibility() == View.VISIBLE;
+            toggle.setContentDescription("고급 인식 옵션, " + (expanded ? "펼쳐짐" : "접힘"));
+            if (android.os.Build.VERSION.SDK_INT >= 30) toggle.setStateDescription(expanded ? "펼쳐짐" : "접힘");
+            toggle.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_settings, ui.muted, 18), null,
+                    ui.smallIcon(expanded ? R.drawable.ui_chevron_up : R.drawable.ui_chevron, ui.muted, 18), null);
+        };
+        toggle.setOnClickListener(v -> {
+            details.setVisibility(details.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            refresh.run();
+        });
+        refresh.run();
+    }
+
+    private void advancedChoice(LinearLayout details, String label, PickupOcrPreprocess.Mode mode) {
+        Button item = new Button(this);
+        ui.action(item, ui.info, ui.tonal, false);
+        item.setText(label);
+        item.setOnClickListener(v -> recognize(mode));
+        spaced(details, item, 8);
+    }
+
+    private void actions(LinearLayout parent, PhotoAction... actions) {
+        LinearLayout row = new LinearLayout(this);
+        spaced(parent, row, 8);
+        for (PhotoAction item : actions) iconAction(row, item, ui.tonal, 8);
+    }
+
+    private boolean canSkip() {
+        return current != null && (total > 1 || !results.isEmpty() || image == null);
+    }
+
+    private void skipPhoto() {
+        failed++;
+        next();
+    }
+
+    private void photoActions() {
+        var divider = new View(this);
+        divider.setBackgroundColor(ui.outline);
+        var dividerParams = new LinearLayout.LayoutParams(-1, ui.dp(1));
+        dividerParams.topMargin = ui.dp(12);
+        controls.addView(divider, dividerParams);
+        var camera = new PhotoAction("다시 촬영", R.drawable.ui_camera, () -> replaceCurrent(true));
+        var change = new PhotoAction("사진 변경", R.drawable.ui_photo, () -> replaceCurrent(false));
+        if (canSkip()) actions(controls, camera, change, new PhotoAction("건너뛰기", R.drawable.ui_skip, this::skipPhoto));
+        else actions(controls, camera, change);
+    }
+
     private void showPreview(String message) {
-        status.setText(step(message));
-        controls.removeAllViews();
+        status(message);
+        resetControls();
         offeringReview = false;
         review.setText("");
         review.setVisibility(View.GONE);
         preview.setVisibility(image == null ? View.GONE : View.VISIBLE);
         preview.invalidate();
         if (image != null) {
-            button("손글씨 인식 · 외부 OCR", true, this::showExternal);
-            button("인쇄물 인식 · 원본·보정 비교", false, () -> recognize(PickupOcrPreprocess.Mode.CONTRAST));
-            button("원본 인식", false, () -> recognize(PickupOcrPreprocess.Mode.ORIGINAL));
-            button("흑백 보정 인식", false, () -> recognize(PickupOcrPreprocess.Mode.BINARY));
-            button("사진 확대", false, () -> preview.zoom(1.35f));
-            button("사진 축소", false, () -> preview.zoom(1 / 1.35f));
-            button("사진 이동 모드", false, () -> {
-                preview.panMode = true;
-                status.setText(step("이동 모드 · 사진을 드래그하세요."));
-            });
-            button("영역 선택 모드", false, () -> {
-                preview.panMode = false;
-                status.setText(step("영역 선택 모드 · 인식할 글씨를 드래그하세요."));
-            });
-            button("오른쪽으로 회전", false, () -> {
-                Matrix rotation = new Matrix();
-                rotation.setRotate(90);
-                Bitmap original = image;
-                image = Bitmap.createBitmap(original, 0, 0, original.getWidth(), original.getHeight(), rotation, true);
-                if (image != original) original.recycle();
-                quarterTurns = (quarterTurns + 1) % 4;
-                preview.reset();
-            });
-            button("잘라낼 영역 초기화", false, preview::reset);
+            toolbar();
+            TextView heading = text("문자 인식 방식", 16, ui.ink);
+            heading.setTypeface(null, android.graphics.Typeface.BOLD);
+            if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+            spaced(controls, heading, 12);
+            recognizeButton("손글씨 인식", "서클 투 서치 · 외부 OCR", R.drawable.ui_scan_text, true, this::showExternal);
+            recognizeButton("인쇄물 인식", "택배 라벨 · 인쇄물 · 문자 캡처", R.drawable.ui_note,
+                    false, () -> recognize(PickupOcrPreprocess.Mode.CONTRAST));
+            advancedOptions();
         } else button("다시 열기", false, this::load);
-        button("이 사진 건너뛰기", false, () -> { failed++; next(); });
-        button("다시 촬영", false, () -> replaceCurrent(true));
-        button("사진 다시 선택", false, () -> replaceCurrent(false));
-        button("분석 취소", false, this::finish);
+        photoActions();
+        cancelAction();
+        photoScreen.post(() -> photoScreen.scrollTo(0, 0));
     }
 
     private void replaceCurrent(boolean capture) {
@@ -369,7 +618,7 @@ public final class PickupPhotoActivity extends Activity {
         displayed = null;
         RectF crop = new RectF(preview.selection);
         if (crop.width() * image.getWidth() < 12 || crop.height() * image.getHeight() < 12) {
-            status.setText(step("인식할 영역을 더 넓게 선택하세요."));
+            status("인식할 영역을 더 넓게 선택하세요.");
             return;
         }
         readVariant(++generation, current, quarterTurns, crop, PickupOcrPreprocess.Mode.ORIGINAL, selected);
@@ -409,7 +658,7 @@ public final class PickupPhotoActivity extends Activity {
                         readVariant(id, uri, turn, crop, selected, selected);
                     } else {
                         busy = false;
-                        if (variants.isEmpty()) showPreview("분석 실패 · 영역을 좁혀 다시 시도하거나 외부 OCR의 문자 공유·복사를 이용하세요.");
+                        if (variants.isEmpty()) showPreview("문자를 찾지 못했습니다. 영역을 다시 선택하거나 외부 OCR을 이용하세요.");
                         else review(variants.containsKey(PickupOcrPreprocess.Mode.ORIGINAL) ? PickupOcrPreprocess.Mode.ORIGINAL : mode);
                     }
                 };
@@ -445,11 +694,10 @@ public final class PickupPhotoActivity extends Activity {
         if (displayed != null) variants.put(displayed, review.getText().toString());
         displayed = mode;
         String type = mode == PickupOcrPreprocess.Mode.ORIGINAL ? "원본" : mode == PickupOcrPreprocess.Mode.BINARY ? "흑백" : "보정";
-        status.setText(step(type + " 인식 결과 · " + durations.getOrDefault(mode, 0L)
-                + "ms\n이름·전화번호·주소를 사진과 대조하세요."));
+        status(type + " 결과 · " + durations.getOrDefault(mode, 0L) + "ms · 사진과 대조하세요.");
         review.setText(variants.get(mode));
         review.setVisibility(View.VISIBLE);
-        controls.removeAllViews();
+        resetControls();
         for (var alternative : PickupOcrPreprocess.Mode.values()) {
             if (alternative != mode && variants.containsKey(alternative)) button(
                     alternative == PickupOcrPreprocess.Mode.ORIGINAL ? "원본 결과 보기"
@@ -458,14 +706,16 @@ public final class PickupPhotoActivity extends Activity {
         }
         button(queue.isEmpty() ? "이 문자 확인" : "확인하고 다음 사진", true, () -> {
             if (!addRecognizedText(review.getText().toString())) {
-                status.setText(step("문자가 비었거나 최대 길이를 넘었습니다. 필요한 부분만 남겨 주세요."));
+                status("문자가 비었거나 최대 길이를 넘었습니다. 필요한 부분만 남겨 주세요.");
             } else next();
         });
-        button("외부 문자 인식으로 전환", false, this::showExternal);
-        button("복사한 문자 가져오기", false, () -> { showExternal(); offerClipboard(); });
-        button("다시 인식", false, () -> showPreview("미리보기 · 영역을 다시 선택하세요."));
-        button("이 사진 건너뛰기", false, () -> { failed++; next(); });
-        button("분석 취소", false, this::finish);
+        actions(controls, new PhotoAction("외부 문자 인식", R.drawable.ui_scan_text, this::showExternal),
+                new PhotoAction("복사한 문자 가져오기", R.drawable.ui_clipboard_paste, () -> { showExternal(); offerClipboard(); }));
+        if (canSkip()) actions(controls,
+                new PhotoAction("다시 인식", R.drawable.ui_autorenew, () -> showPreview("인식할 영역을 다시 선택하세요.")),
+                new PhotoAction("건너뛰기", R.drawable.ui_skip, this::skipPhoto));
+        else button("다시 인식", false, () -> showPreview("인식할 영역을 다시 선택하세요."));
+        cancelAction();
     }
 
     private boolean addRecognizedText(String raw) {
@@ -529,7 +779,7 @@ public final class PickupPhotoActivity extends Activity {
         external = false;
         externalStatus = null;
         clipboardAtEntry = null;
-        setContentView(photoScreen);
+        setContentView(photoPage);
     }
 
     @Override protected void onResume() {
@@ -623,16 +873,16 @@ public final class PickupPhotoActivity extends Activity {
     }
 
     private void finishText() {
-        status.setText("접수 정보 분석 준비 중");
+        status("접수 정보 분석 준비 중");
         setResult(RESULT_OK, new Intent().putExtra(PickupShareActivity.RESULT_TEXT, String.join("\n---\n", results)));
         finish();
     }
 
     private void setBusy(String message) {
         busy = true;
-        status.setText(step(message));
-        controls.removeAllViews();
-        button("분석 취소", false, this::finish);
+        status(message);
+        resetControls();
+        cancelAction();
     }
 
     private void clearPreview() {
@@ -680,42 +930,69 @@ public final class PickupPhotoActivity extends Activity {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final RectF display = new RectF();
         final RectF selection = new RectF(0, 0, 1, 1);
+        private final RectF beforeGesture = new RectF();
         private float ax, ay, zoom = 1f, dx, dy;
-        private boolean panMode;
+        private boolean panMode = true, pinched, canCrop, moved;
         private final boolean reading;
         private final ScaleGestureDetector pinch;
+
         CropView(Context context) { this(context, false); }
         CropView(Context context, boolean reading) {
             super(context);
             this.reading = reading;
-            panMode = reading;
             pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override public boolean onScale(ScaleGestureDetector event) {
-                    zoom(event.getScaleFactor());
+                    zoomAt(event.getScaleFactor(), event.getFocusX(), event.getFocusY());
                     return true;
                 }
             });
-            setBackgroundColor(0xFFE2E8F0);
+            pinch.setQuickScaleEnabled(false);
+            setBackground(ui.shape(ui.tonal, 12, false));
+            setClipToOutline(true);
             setContentDescription(reading ? "손글씨 사진 전체 미리보기" : "사진 미리보기 및 인식 영역 선택");
         }
+
         void reset() {
             selection.set(0, 0, 1, 1);
-            zoom = 1; dx = dy = 0; panMode = false;
+            zoom = 1; dx = dy = 0; panMode = true;
+            updateDisplay();
             invalidate();
+            if (!reading) paintTools();
         }
+
         void zoom(float factor) {
-            zoom = Math.max(1, Math.min(4, zoom * factor));
+            zoomAt(factor, getWidth() / 2f, getHeight() / 2f);
+        }
+
+        private void zoomAt(float factor, float x, float y) {
+            if (!Float.isFinite(factor) || factor <= 0) return;
+            float next = Math.max(1, Math.min(4, zoom * factor));
+            float ratio = next / zoom;
+            dx = x - getWidth() / 2f - (x - getWidth() / 2f - dx) * ratio;
+            dy = y - getHeight() / 2f - (y - getHeight() / 2f - dy) * ratio;
+            zoom = next;
+            updateDisplay();
             invalidate();
         }
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            if (image == null || image.isRecycled()) return;
+
+        private void updateDisplay() {
+            if (image == null || image.isRecycled() || getWidth() == 0 || getHeight() == 0) {
+                display.setEmpty();
+                return;
+            }
             float scale = zoom * Math.min((float)getWidth() / image.getWidth(), (float)getHeight() / image.getHeight());
             float w = image.getWidth() * scale, h = image.getHeight() * scale;
             float maxX = Math.max(0, (w - getWidth()) / 2), maxY = Math.max(0, (h - getHeight()) / 2);
-            dx = Math.max(-maxX, Math.min(maxX, dx)); dy = Math.max(-maxY, Math.min(maxY, dy));
+            dx = Math.max(-maxX, Math.min(maxX, dx));
+            dy = Math.max(-maxY, Math.min(maxY, dy));
             float x = (getWidth() - w) / 2 + dx, y = (getHeight() - h) / 2 + dy;
             display.set(x, y, x + w, y + h);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            updateDisplay();
+            if (display.isEmpty()) return;
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.WHITE);
             canvas.drawBitmap(image, null, display, paint);
@@ -723,45 +1000,71 @@ public final class PickupPhotoActivity extends Activity {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(ui.dp(2));
             paint.setColor(ui.info);
-            canvas.drawRect(x + w * selection.left, y + h * selection.top,
-                    x + w * selection.right, y + h * selection.bottom, paint);
+            canvas.drawRect(display.left + display.width() * selection.left, display.top + display.height() * selection.top,
+                    display.left + display.width() * selection.right, display.top + display.height() * selection.bottom, paint);
         }
+
         @Override public boolean onTouchEvent(MotionEvent event) {
             if (busy || (!reading && offeringReview) || image == null || display.isEmpty()) return false;
-            if (reading) {
-                pinch.onTouchEvent(event);
-                if (pinch.isInProgress() || event.getPointerCount() > 1) {
-                    int remaining = event.getActionMasked() == MotionEvent.ACTION_POINTER_UP && event.getActionIndex() == 0 ? 1 : 0;
-                    ax = event.getX(remaining); ay = event.getY(remaining);
-                    return true;
-                }
+            int action = event.getActionMasked();
+            float rawX = event.getX(), rawY = event.getY();
+            if (action == MotionEvent.ACTION_DOWN) {
+                beforeGesture.set(selection);
+                pinched = moved = false;
+                canCrop = !panMode && display.contains(rawX, rawY);
+                if (canCrop || zoom > 1 || reading) disallowScroll(true);
+                ax = rawX;
+                ay = rawY;
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                if (!pinched && canCrop) selection.set(beforeGesture);
+                pinched = true;
+                disallowScroll(true);
+                invalidate();
             }
-            float x = Math.max(0, Math.min(1, (event.getX() - display.left) / display.width()));
-            float y = Math.max(0, Math.min(1, (event.getY() - display.top) / display.height()));
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    if (!display.contains(event.getX(), event.getY())) return false;
-                    getParent().requestDisallowInterceptTouchEvent(true);
-                    ax = panMode ? event.getX() : x; ay = panMode ? event.getY() : y; return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (panMode) {
-                        dx += event.getX() - ax; dy += event.getY() - ay;
-                        ax = event.getX(); ay = event.getY();
-                    } else selection.set(Math.min(ax, x), Math.min(ay, y), Math.max(ax, x), Math.max(ay, y));
-                    invalidate();
-                    return true;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    getParent().requestDisallowInterceptTouchEvent(false);
-                    if (!panMode && (Math.abs(ax - x) < .015f || Math.abs(ay - y) < .015f)) {
-                        selection.set(0, 0, 1, 1);
+            pinch.onTouchEvent(event);
+            if (action == MotionEvent.ACTION_POINTER_UP) {
+                int remaining = event.getActionIndex() == 0 ? 1 : 0;
+                ax = event.getX(remaining);
+                ay = event.getY(remaining);
+            } else if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() == 1) {
+                if (panMode || pinched) {
+                    if (zoom > 1) {
+                        dx += rawX - ax; dy += rawY - ay;
+                        updateDisplay();
                         invalidate();
                     }
-                    performClick();
-                    return true;
-                default: return true;
+                    ax = rawX; ay = rawY;
+                } else if (canCrop) {
+                    float x = fraction(rawX, display.left, display.width());
+                    float y = fraction(rawY, display.top, display.height());
+                    float startX = fraction(ax, display.left, display.width());
+                    float startY = fraction(ay, display.top, display.height());
+                    if (moved || Math.abs(rawX - ax) > ui.dp(6) && Math.abs(rawY - ay) > ui.dp(6)) {
+                        moved = true;
+                        selection.set(Math.min(startX, x), Math.min(startY, y), Math.max(startX, x), Math.max(startY, y));
+                        invalidate();
+                    }
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                disallowScroll(false);
+                if (canCrop && !pinched && moved && (action == MotionEvent.ACTION_CANCEL
+                        || selection.width() < .015f || selection.height() < .015f)) {
+                    selection.set(beforeGesture);
+                    invalidate();
+                }
+                if (action == MotionEvent.ACTION_UP && !pinched && !moved) performClick();
             }
+            return true;
         }
+
+        private void disallowScroll(boolean disallow) {
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(disallow);
+        }
+
+        private float fraction(float value, float start, float length) {
+            return Math.max(0, Math.min(1, (value - start) / length));
+        }
+
         @Override public boolean performClick() { return super.performClick(); }
     }
 }
