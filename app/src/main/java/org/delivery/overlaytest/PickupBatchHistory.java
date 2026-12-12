@@ -35,7 +35,7 @@ final class PickupBatchHistory {
     record Receipt(String id, long when, String actualFare, Map<String, String> values) {
         String label() {
             return time(when) + " · " + values.get("s이름") + " → " + values.get("r이름")
-                    + " · " + PickupFare.display(actualFare);
+                    + "\n" + values.getOrDefault("상품명", "") + " · " + PickupFare.display(actualFare) + " · 접수 성공";
         }
 
         boolean matches(String query) {
@@ -125,6 +125,11 @@ final class PickupBatchHistory {
         if (receipts.removeIf(item -> item.id().equals(id))) write(context, receipts);
     }
 
+    private static synchronized void deleteAll(Context context) {
+        store(context).clear();
+        if (store(context).exists()) throw new IllegalStateException("history deletion");
+    }
+
     private static void write(Context context, List<Receipt> receipts) throws Exception {
         var file = store(context);
         if (receipts.isEmpty()) {
@@ -159,6 +164,7 @@ final class PickupBatchHistory {
         search.setSingleLine(true);
         search.setSaveEnabled(false);
         search.setHint("이름 또는 전화번호");
+        ui.input(search);
         box.addView(search);
         var list = new ListView(activity);
         box.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(280)));
@@ -179,7 +185,7 @@ final class PickupBatchHistory {
             @Override public void afterTextChanged(android.text.Editable s) {}
         });
         var dialog = new AlertDialog.Builder(activity).setTitle("7일 접수 내역").setView(box)
-                .setNegativeButton("닫기", null).create();
+                .setNegativeButton("닫기", null).setNeutralButton("전체 삭제", null).create();
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (position >= filtered.size()) return;
             Receipt receipt = filtered.get(position);
@@ -200,6 +206,13 @@ final class PickupBatchHistory {
         });
         refresh.run();
         dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> new AlertDialog.Builder(activity)
+                .setTitle("기기 내 접수 내역 전체 삭제")
+                .setMessage("검색 결과와 관계없이 기기의 접수 내역을 모두 삭제합니다. 스마일 마스터의 실제 접수는 유지됩니다.")
+                .setNegativeButton("취소", null).setPositiveButton("전체 삭제", (yes, which) -> {
+                    try { deleteAll(activity); search.setText(""); refresh.run(); }
+                    catch (Exception unavailable) { toast(activity, "접수 내역을 삭제하지 못했습니다."); }
+                }).show());
     }
 
     private static void copy(Activity activity, Receipt receipt) {

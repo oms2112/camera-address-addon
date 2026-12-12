@@ -80,6 +80,7 @@ final class PickupFlow {
                 || DeliveryService.current == null || !DeliveryService.current.isRunning()) return false;
         var launch = activity == null ? null : activity.getPackageManager().getLaunchIntentForPackage(DeliveryService.MALPS);
         if (activity != null && !optionsOnly && launch == null) return false;
+        PickupSingleReceipt.clear();
         PickupInputDiagnostic.stop();
         PickupAddressTest.stop();
         PickupCargoTest.stop();
@@ -429,6 +430,7 @@ final class PickupFlow {
                     PickupBatchFlow.inputComplete(form, addresses, fare);
                     return;
                 }
+                if (!detailsOnly) PickupSingleReceipt.arm(form, draft, addresses);
                 progress(7, "자동 입력 완료");
                 var service = DeliveryService.current;
                 var vibrator = service == null ? null : service.getSystemService(android.os.Vibrator.class);

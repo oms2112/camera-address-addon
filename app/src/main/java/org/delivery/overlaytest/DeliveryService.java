@@ -261,6 +261,7 @@ public final class DeliveryService extends AccessibilityService {
             PickupBatchFlow.onEvent(event);
             return;
         }
+        PickupSingleReceipt.onEvent(event);
         boolean cameraEvent = enabled && event.getPackageName() != null
                 && SAMSUNG_CAMERA.contentEquals(event.getPackageName());
         if (cameraEvent && showPreparedCameraBanner(event)) return;

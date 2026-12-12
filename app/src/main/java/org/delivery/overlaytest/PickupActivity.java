@@ -98,6 +98,7 @@ public final class PickupActivity extends Activity {
         ui.action(batch, ui.info, ui.tonal, false);
         batch.setOnClickListener(view -> startActivity(new android.content.Intent(this, BatchPickupActivity.class)));
         toolbar.addView(batch, new LinearLayout.LayoutParams(-2, -2));
+        iconButton(toolbar, "접수 내역", R.drawable.ui_history, ui.info, this::showReceiptHistory);
         iconButton(toolbar, "고객 접수 양식 복사", R.drawable.ui_copy_form, ui.info, this::copyCustomerForm)
                 .setTooltipText("고객 접수 양식 복사");
         iconButton(toolbar, "접수 설정", R.drawable.ui_settings, ink, this::showPickupSettings);
@@ -807,6 +808,29 @@ public final class PickupActivity extends Activity {
         } finally {
             binding = false;
         }
+    }
+
+    private void showReceiptHistory() {
+        if (PickupFlow.active() || PickupBatchFlow.active()) return;
+        PickupBatchHistory.show(this, values -> {
+            source.setText("");
+            analyzed = inferredRecipient = partyReview = false;
+            recipientExtracted = senderExtracted = cargoExtracted = 0;
+            uncertainFields = java.util.Collections.emptySet();
+            cargoWeight = "";
+            weightUncertain = pinnedSender = pinnedSenderPreserved = false;
+            manual.clear();
+            for (String key : inputs.keySet()) {
+                set(key, values.getOrDefault(key, ""));
+                if (values.containsKey(key)) manual.add(key);
+            }
+            String size = values.getOrDefault("박스 규격", PickupCargoTest.SIZE);
+            packageSize = java.util.Arrays.asList(PickupCargoTest.SIZES).contains(size) ? size : PickupCargoTest.SIZE;
+            packageConfirmed = true;
+            freshFood.setChecked("예".equals(values.get("신선식품")));
+            specialService.setChecked("특화".equals(values.get("배송 유형")));
+            refreshSummary();
+        });
     }
 
     private void fillPreset(String storedPrefix, String[] fields, String formPrefix) {
