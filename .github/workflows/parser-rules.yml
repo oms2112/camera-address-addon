@@ -2,11 +2,17 @@ name: Validate and publish pickup parser rules
 
 on:
   push:
-    branches-ignore: [parser-live]
+    branches-ignore: [parser-live, parser-staging]
     paths: ['parser/**', 'app/src/main/java/org/delivery/overlaytest/Pickup*.java', '.github/workflows/parser-rules.yml']
   pull_request:
     paths: ['parser/**', 'app/src/main/java/org/delivery/overlaytest/Pickup*.java', '.github/workflows/parser-rules.yml']
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Rules channel (none validates only)
+        type: choice
+        options: [none, parser-staging, parser-live]
+        default: none
 
 permissions:
   contents: read
@@ -24,37 +30,49 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 parser/tests/validate_json.py
           engine=app/src/main/java/org/delivery/overlaytest
           if [[ ! -f "$engine/PickupRules.java" ]]; then engine=parser/validator; fi
           curl --fail --silent --show-error --retry 3 -o "$RUNNER_TEMP/json.jar" https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
           javac -encoding UTF-8 -cp "$RUNNER_TEMP/json.jar" -d "$RUNNER_TEMP/classes" "$engine"/{PickupText,PickupRules,PickupRulePatterns,PickupRuleManifest}.java parser/tests/ParserFixtures.java
           app_version=1.2.94
-          if [[ -f "$engine/../../../../../build.gradle" && -f app/build.gradle ]]; then
+          if [[ -f app/build.gradle ]]; then
             app_version=$(sed -nE "s/^[[:space:]]*versionName '([0-9.]+)'.*/\1/p" app/build.gradle)
+            test -n "$app_version"
           fi
           java -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.delivery.overlaytest.ParserFixtures parser "$app_version"
+          min_app_version=$(jq -er .minAppVersion parser/manifest.json)
+          java -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.delivery.overlaytest.ParserFixtures parser "$min_app_version"
 
   publish:
     needs: validate
-    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref_name == github.event.repository.default_branch &&
+      (inputs.channel == 'parser-staging' ||
+      (inputs.channel == 'parser-live' && vars.PARSER_LIVE_APPROVED_SHA == github.sha))
     runs-on: ubuntu-latest
+    environment: ${{ inputs.channel }}
     permissions:
       contents: write
     concurrency:
-      group: pickup-parser-live
+      group: pickup-${{ inputs.channel }}
     steps:
       - uses: actions/checkout@v4
-      - name: Publish verified JSON to parser-live
+      - name: Publish only the verified bundle
+        env:
+          CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
+          case "$CHANNEL" in parser-staging|parser-live) ;; *) exit 1 ;; esac
           bundle="$RUNNER_TEMP/parser"
           mkdir -p "$bundle"
           cp parser/{manifest,parser_rules,address_rules}.json "$bundle/"
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          if git ls-remote --exit-code --heads origin parser-live >/dev/null; then
-            git fetch origin parser-live
-            git checkout -B parser-live FETCH_HEAD
+          if git ls-remote --exit-code --heads origin "$CHANNEL" >/dev/null; then
+            git fetch origin "$CHANNEL"
+            git checkout -B "$CHANNEL" FETCH_HEAD
             old=$(jq -er .version parser/manifest.json)
             next=$(jq -er .version "$bundle/manifest.json")
             if (( next < old )); then exit 1; fi
@@ -63,11 +81,11 @@ jobs:
               exit 0
             fi
           else
-            git checkout --orphan parser-live
+            git checkout --orphan "$CHANNEL"
             git rm -rf .
           fi
           mkdir -p parser
           cp "$bundle"/*.json parser/
           git add parser/manifest.json parser/parser_rules.json parser/address_rules.json
           git commit -m "Publish verified parser rules $(jq -r .version parser/manifest.json)"
-          git push origin HEAD:refs/heads/parser-live
+          git push origin "HEAD:refs/heads/$CHANNEL"

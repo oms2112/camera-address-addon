@@ -80,5 +80,802 @@
       "s이름": "가상물류",
       "운임구분": "착불"
     }
+  },
+  {
+    "id": "parcel-label-01",
+    "text": "송하인\n주소: 경기 가평군 가평읍 52-3",
+    "fields": {
+      "s기본주소": "경기 가평군 가평읍 52-3"
+    }
+  },
+  {
+    "id": "parcel-label-02",
+    "text": "발송인\n기본주소 경기 양평군 양서면 산 8-2",
+    "fields": {
+      "s기본주소": "경기 양평군 양서면 산 8-2"
+    }
+  },
+  {
+    "id": "parcel-label-03",
+    "text": "보내는 분\n주소 경기 시흥시 월곶동 9",
+    "fields": {
+      "s기본주소": "경기 시흥시 월곶동 9"
+    }
+  },
+  {
+    "id": "parcel-label-04",
+    "text": "보내는 사람\n주소 서울 중구 충무로1가 12-1",
+    "fields": {
+      "s기본주소": "서울 중구 충무로1가 12-1"
+    }
+  },
+  {
+    "id": "parcel-label-05",
+    "text": "송하인\n주소 경기 양평군 양서면 용담리 40",
+    "fields": {
+      "s기본주소": "경기 양평군 양서면 용담리 40"
+    }
+  },
+  {
+    "id": "parcel-label-06",
+    "text": "송하인\n주소 경기 시흥시 월곶동 1010-2 105호",
+    "fields": {
+      "s기본주소": "경기 시흥시 월곶동 1010-2"
+    }
+  },
+  {
+    "id": "road-label-01",
+    "text": "수취인\n주소 서울특별시 중구 세종대로 110",
+    "fields": {
+      "r기본주소": "서울 중구 세종대로 110"
+    }
+  },
+  {
+    "id": "road-label-02",
+    "text": "받는분\n주소: 경기 시흥시 월곶중앙로14번길 87",
+    "fields": {
+      "r기본주소": "경기 시흥시 월곶중앙로14번길 87"
+    }
+  },
+  {
+    "id": "road-label-03",
+    "text": "수하인\n기본 주소 서울 종로구 사직로 8-1",
+    "fields": {
+      "r기본주소": "서울 종로구 사직로 8-1"
+    }
+  },
+  {
+    "id": "road-label-04",
+    "text": "받는 사람\n주소 경기 시흥시 시청로 20 2층",
+    "fields": {
+      "r기본주소": "경기 시흥시 시청로 20"
+    }
+  },
+  {
+    "id": "road-label-05",
+    "text": "수취인\n주소 경기 시흥시 중앙로 5, 302호",
+    "fields": {
+      "r기본주소": "경기 시흥시 중앙로 5"
+    }
+  },
+  {
+    "id": "road-label-06",
+    "text": "수하인\n주소 서울 중구 을지로 12 (테스트빌딩)",
+    "fields": {
+      "r기본주소": "서울 중구 을지로 12"
+    }
+  },
+  {
+    "id": "details-01",
+    "text": "수취인\n상세주소 지하 1층",
+    "fields": {
+      "r상세주소": "지하 1층"
+    }
+  },
+  {
+    "id": "details-02",
+    "text": "수하인\n상세 주소 B동 102호",
+    "fields": {
+      "r상세주소": "B동 102호"
+    }
+  },
+  {
+    "id": "details-03",
+    "text": "받는 분\n주소 서울 중구 세종대로 110 3층",
+    "fields": {
+      "r상세주소": "3층"
+    }
+  },
+  {
+    "id": "details-04",
+    "text": "수취인\n주소 경기 시흥시 시청로 20\n101동 12호",
+    "fields": {
+      "r상세주소": "101동 12호"
+    }
+  },
+  {
+    "id": "details-05",
+    "text": "받는 사람\n상세주소 신관 4층 경비실",
+    "fields": {
+      "r상세주소": "신관 4층 경비실"
+    }
+  },
+  {
+    "id": "details-06",
+    "text": "수하인\n상세주소 1층 상가 7호",
+    "fields": {
+      "r상세주소": "1층 상가 7호"
+    }
+  },
+  {
+    "id": "phones-01",
+    "text": "송하인\n전화번호 010-0000-0001",
+    "fields": {
+      "s전화번호1": "01000000001"
+    }
+  },
+  {
+    "id": "phones-02",
+    "text": "발송인\n연락처 010.0000.0002",
+    "fields": {
+      "s전화번호1": "01000000002"
+    }
+  },
+  {
+    "id": "phones-03",
+    "text": "보내는분\n휴대폰 010 0000 0003",
+    "fields": {
+      "s전화번호1": "01000000003"
+    }
+  },
+  {
+    "id": "phones-04",
+    "text": "송하인\n전화번호 02-000-0004",
+    "fields": {
+      "s전화번호1": "020000004"
+    }
+  },
+  {
+    "id": "phones-05",
+    "text": "송하인\n전화번호1: 031-000-0005",
+    "fields": {
+      "s전화번호1": "0310000005"
+    }
+  },
+  {
+    "id": "phones-06",
+    "text": "송하인\n연락처1 070-0000-0006",
+    "fields": {
+      "s전화번호1": "07000000006"
+    }
+  },
+  {
+    "id": "phones-07",
+    "text": "송하인\n전화번호 0504-0000-0008",
+    "fields": {
+      "s전화번호1": "050400000008"
+    }
+  },
+  {
+    "id": "phones-08",
+    "text": "송하인\n전화번호 010\t0000\t0009",
+    "fields": {},
+    "absent": [
+      "s전화번호1"
+    ]
+  },
+  {
+    "id": "quantities-01",
+    "text": "수량: 1",
+    "fields": {
+      "박스 수량": "1"
+    }
+  },
+  {
+    "id": "quantities-02",
+    "text": "박스 수량 9999",
+    "fields": {
+      "박스 수량": "9999"
+    }
+  },
+  {
+    "id": "quantities-03",
+    "text": "박스수량 40",
+    "fields": {
+      "박스 수량": "40"
+    }
+  },
+  {
+    "id": "quantities-04",
+    "text": "열 상자",
+    "fields": {
+      "박스 수량": "10"
+    }
+  },
+  {
+    "id": "quantities-05",
+    "text": "다섯 개",
+    "fields": {
+      "박스 수량": "5"
+    }
+  },
+  {
+    "id": "quantities-06",
+    "text": "여덟박스",
+    "fields": {
+      "박스 수량": "8"
+    }
+  },
+  {
+    "id": "quantities-07",
+    "text": "박스 수량 두 박스",
+    "fields": {
+      "박스 수량": "2"
+    }
+  },
+  {
+    "id": "quantities-08",
+    "text": "수량 4상자",
+    "fields": {
+      "박스 수량": "4"
+    }
+  },
+  {
+    "id": "quantities-09",
+    "text": "세박스 아니고 네박스",
+    "fields": {
+      "박스 수량": "4"
+    }
+  },
+  {
+    "id": "quantities-10",
+    "text": "2박스 말고 1박스",
+    "fields": {
+      "박스 수량": "1"
+    }
+  },
+  {
+    "id": "quantities-11",
+    "text": "수량 정정 9박스",
+    "fields": {
+      "박스 수량": "9"
+    }
+  },
+  {
+    "id": "quantities-12",
+    "text": "여섯 상자",
+    "fields": {
+      "박스 수량": "6"
+    }
+  },
+  {
+    "id": "quantities-13",
+    "text": "일곱 개",
+    "fields": {
+      "박스 수량": "7"
+    }
+  },
+  {
+    "id": "quantities-14",
+    "text": "아홉박스",
+    "fields": {
+      "박스 수량": "9"
+    }
+  },
+  {
+    "id": "money-01",
+    "text": "화물가액: 0",
+    "fields": {
+      "화물가액": "0"
+    }
+  },
+  {
+    "id": "money-02",
+    "text": "물품가액 120000",
+    "fields": {
+      "화물가액": "120000"
+    }
+  },
+  {
+    "id": "money-03",
+    "text": "화물가액 15,000원",
+    "fields": {
+      "화물가액": "15000"
+    }
+  },
+  {
+    "id": "money-04",
+    "text": "화물가액 3만 원",
+    "fields": {
+      "화물가액": "30000"
+    }
+  },
+  {
+    "id": "money-05",
+    "text": "화물가액 십오만원",
+    "fields": {
+      "화물가액": "150000"
+    }
+  },
+  {
+    "id": "money-06",
+    "text": "화물가액 이십삼만 원",
+    "fields": {
+      "화물가액": "230000"
+    }
+  },
+  {
+    "id": "money-07",
+    "text": "화물가액 1,000,000원",
+    "fields": {
+      "화물가액": "1000000"
+    }
+  },
+  {
+    "id": "money-08",
+    "text": "물품가액 구천원",
+    "fields": {
+      "화물가액": "9000"
+    }
+  },
+  {
+    "id": "money-09",
+    "text": "화물가액 백이십만원",
+    "fields": {
+      "화물가액": "1200000"
+    }
+  },
+  {
+    "id": "money-10",
+    "text": "상품권 2000원",
+    "fields": {
+      "화물가액": "2000"
+    }
+  },
+  {
+    "id": "money-11",
+    "text": "화물가액 정정 9000원",
+    "fields": {
+      "화물가액": "9000"
+    }
+  },
+  {
+    "id": "money-12",
+    "text": "화물가액 999999999",
+    "fields": {
+      "화물가액": "999999999"
+    }
+  },
+  {
+    "id": "payment-01",
+    "text": "운임구분 착불",
+    "fields": {
+      "운임구분": "착불"
+    }
+  },
+  {
+    "id": "payment-02",
+    "text": "결제 방식 선불",
+    "fields": {
+      "운임구분": "선불"
+    }
+  },
+  {
+    "id": "payment-03",
+    "text": "운임 구분 현불",
+    "fields": {
+      "운임구분": "선불"
+    }
+  },
+  {
+    "id": "payment-04",
+    "text": "선불이요",
+    "fields": {
+      "운임구분": "선불"
+    }
+  },
+  {
+    "id": "payment-05",
+    "text": "착불로 부탁해요",
+    "fields": {
+      "운임구분": "착불"
+    }
+  },
+  {
+    "id": "payment-06",
+    "text": "착불이 아니라 현불",
+    "fields": {
+      "운임구분": "선불"
+    }
+  },
+  {
+    "id": "payment-07",
+    "text": "선불 말고 착불",
+    "fields": {
+      "운임구분": "착불"
+    }
+  },
+  {
+    "id": "payment-08",
+    "text": "받는 사람이 낼게요.",
+    "fields": {
+      "운임구분": "착불"
+    }
+  },
+  {
+    "id": "payment-09",
+    "text": "보내는 사람이 낼게요!",
+    "fields": {
+      "운임구분": "선불"
+    }
+  },
+  {
+    "id": "payment-10",
+    "text": "운임구분 변경 착불",
+    "fields": {
+      "운임구분": "착불"
+    }
+  },
+  {
+    "id": "payment-11",
+    "text": "택배비는 받는 분이 낼게요",
+    "fields": {
+      "운임구분": "착불"
+    }
+  },
+  {
+    "id": "cargo-label-01",
+    "text": "상품명: 신발",
+    "fields": {
+      "상품명": "신발"
+    }
+  },
+  {
+    "id": "cargo-label-02",
+    "text": "품목 노트북 케이스",
+    "fields": {
+      "상품명": "노트북 케이스"
+    }
+  },
+  {
+    "id": "cargo-label-03",
+    "text": "상품명 도서 세트",
+    "fields": {
+      "상품명": "도서 세트"
+    }
+  },
+  {
+    "id": "cargo-label-04",
+    "text": "머그컵 1만원",
+    "fields": {
+      "상품명": "머그컵"
+    }
+  },
+  {
+    "id": "cargo-label-05",
+    "text": "품목 스티커\n화물가액 3000원\n선불",
+    "fields": {
+      "상품명": "스티커",
+      "화물가액": "3000"
+    }
+  },
+  {
+    "id": "request-01",
+    "text": "배송요청사항: 문 앞에 두세요",
+    "fields": {
+      "배송요청사항": "문 앞에 두세요"
+    }
+  },
+  {
+    "id": "request-02",
+    "text": "배송 메모 경비실에 맡겨 주세요",
+    "fields": {
+      "배송요청사항": "경비실에 맡겨 주세요"
+    }
+  },
+  {
+    "id": "request-03",
+    "text": "배송 요청사항 부재 시 전화 주세요",
+    "fields": {
+      "배송요청사항": "부재 시 전화 주세요"
+    }
+  },
+  {
+    "id": "reversed-roles",
+    "text": "받는 사람 가상수 01000000002\n보내는 사람 가상송 01000000001",
+    "fields": {
+      "r이름": "가상수",
+      "s이름": "가상송"
+    }
+  },
+  {
+    "id": "single-line-slash",
+    "text": "발송인 가상송 01000000001 / 수취인 가상수 01000000002",
+    "fields": {
+      "r전화번호1": "01000000002",
+      "s전화번호1": "01000000001"
+    }
+  },
+  {
+    "id": "full-width-punctuation",
+    "text": "송하인：가상송 01000000001\n수취인：가상수 01000000002",
+    "fields": {
+      "s이름": "가상송",
+      "r이름": "가상수"
+    }
+  },
+  {
+    "id": "header-only",
+    "text": "송하인\n수취인",
+    "fields": {},
+    "exact": true
+  },
+  {
+    "id": "labels-no-role",
+    "text": "이름 가상송\n전화번호 01000000001",
+    "fields": {},
+    "exact": true
+  },
+  {
+    "id": "empty-message",
+    "text": "",
+    "fields": {},
+    "exact": true
+  },
+  {
+    "id": "only-greetings",
+    "text": "안녕하세요\n감사합니다",
+    "fields": {},
+    "exact": true
+  },
+  {
+    "id": "only-phone",
+    "text": "01000000001",
+    "fields": {},
+    "exact": true
+  },
+  {
+    "id": "only-location-label",
+    "text": "서울특별시",
+    "fields": {},
+    "exact": true
+  },
+  {
+    "id": "ignored-punctuation",
+    "text": "---\n==========\n?",
+    "fields": {},
+    "exact": true
+  },
+  {
+    "id": "ref-number",
+    "text": "예약 번호 1234567890123456",
+    "fields": {},
+    "exact": true
+  },
+  {
+    "id": "freight-is-not-cargo-value",
+    "text": "택배비 5000원",
+    "fields": {},
+    "absent": [
+      "화물가액"
+    ]
+  },
+  {
+    "id": "phone-too-short",
+    "text": "송하인\n전화번호 010-00",
+    "fields": {},
+    "absent": [
+      "s전화번호1"
+    ]
+  },
+  {
+    "id": "phone-too-long",
+    "text": "수취인\n연락처 010000000000000",
+    "fields": {},
+    "absent": [
+      "r전화번호1"
+    ]
+  },
+  {
+    "id": "wrong-country-code",
+    "text": "수취인\n전화번호 +1 555 555 5555",
+    "fields": {},
+    "absent": [
+      "r전화번호1"
+    ]
+  },
+  {
+    "id": "address-no-building-number",
+    "text": "발송인\n주소 경기 시흥시 시청로",
+    "fields": {},
+    "absent": [
+      "s기본주소"
+    ]
+  },
+  {
+    "id": "no-freight-contradiction-choice",
+    "text": "선불 착불",
+    "fields": {},
+    "absent": [
+      "운임구분"
+    ]
+  },
+  {
+    "id": "conflicting-labeled-payment",
+    "text": "운임구분 선불\n운임구분 착불",
+    "fields": {},
+    "uncertain": [
+      "운임구분"
+    ],
+    "absent": [
+      "운임구분"
+    ]
+  },
+  {
+    "id": "conflicting-item",
+    "text": "상품명 도서\n상품명 신발",
+    "fields": {},
+    "uncertain": [
+      "상품명"
+    ],
+    "absent": [
+      "상품명"
+    ]
+  },
+  {
+    "id": "conflicting-amount",
+    "text": "화물가액 10000\n화물가액 20000",
+    "fields": {},
+    "uncertain": [
+      "화물가액"
+    ],
+    "absent": [
+      "화물가액"
+    ]
+  },
+  {
+    "id": "same-value-twice",
+    "text": "박스 수량 2\n수량 2",
+    "fields": {
+      "박스 수량": "2"
+    }
+  },
+  {
+    "id": "same-payment-twice",
+    "text": "운임구분 선불\n운임구분 현불",
+    "fields": {
+      "운임구분": "선불"
+    }
+  },
+  {
+    "id": "company-with-incomplete-fields",
+    "text": "받는 분\n상호명 가상문구점",
+    "fields": {
+      "r이름": "가상문구점"
+    },
+    "absent": [
+      "s이름",
+      "r전화번호1"
+    ]
+  },
+  {
+    "id": "second-phone-explicit",
+    "text": "송하인\n전화번호2 01000000009",
+    "fields": {
+      "s전화번호2": "01000000009"
+    },
+    "absent": [
+      "s전화번호1"
+    ]
+  },
+  {
+    "id": "two-phones-inline",
+    "text": "수하인 가상수 01000000001 01000000002",
+    "fields": {
+      "r전화번호1": "01000000001",
+      "r전화번호2": "01000000002"
+    }
+  },
+  {
+    "id": "same-number-both-parties",
+    "text": "송하인 가상송 01000000001\n수취인 가상수 01000000001",
+    "fields": {
+      "s전화번호1": "01000000001",
+      "r전화번호1": "01000000001"
+    }
+  },
+  {
+    "id": "tabs-and-windows-newlines",
+    "text": "송하인\t가상송 01000000001\r\n수취인\t가상수 01000000002",
+    "fields": {
+      "s이름": "가상송",
+      "r이름": "가상수"
+    }
+  },
+  {
+    "id": "package-size",
+    "text": "규격 5kg 110cm 이하",
+    "fields": {
+      "박스 규격": "5kg 110cm 이하"
+    }
+  },
+  {
+    "id": "mixed-cargo-and-contacts",
+    "text": "보내는분 가상송 01000000001\n운임구분 착불\n받는분 가상수 01000000002\n품목 도서",
+    "fields": {
+      "운임구분": "착불",
+      "상품명": "도서",
+      "s이름": "가상송",
+      "r이름": "가상수"
+    }
+  },
+  {
+    "id": "sender-correction-without-old",
+    "text": "송하인 가상송 01000000001\n송하인 전화번호 정정 01000000002",
+    "fields": {
+      "s전화번호1": "01000000002"
+    }
+  },
+  {
+    "id": "ambiguous-room-correction",
+    "text": "301호 아니고 302호",
+    "fields": {},
+    "uncertain": [
+      "s상세주소",
+      "r상세주소"
+    ]
+  },
+  {
+    "id": "detail-only-ignored-no-role",
+    "text": "101동 302호",
+    "fields": {},
+    "exact": true
+  },
+  {
+    "id": "several-requests-conflict",
+    "text": "배송요청사항 문 앞\n배송메모 경비실",
+    "fields": {},
+    "uncertain": [
+      "배송요청사항"
+    ],
+    "absent": [
+      "배송요청사항"
+    ]
+  },
+  {
+    "id": "receiver-phone-correction",
+    "text": "송하인 가상송 01000000001\n수취인 가상수 01000000002\n수취인 전화번호 01000000002 말고 01000000003",
+    "fields": {
+      "r전화번호1": "01000000003",
+      "s전화번호1": "01000000001"
+    }
+  },
+  {
+    "id": "parcel-sub-number-correction-does-not-look-like-room",
+    "text": "송하인\n주소 경기 시흥시 월곶동 1010-1",
+    "fields": {
+      "s기본주소": "경기 시흥시 월곶동 1010-1"
+    },
+    "absent": [
+      "s상세주소"
+    ]
+  },
+  {
+    "id": "separate-explicit-and-inferred-payment",
+    "text": "운임구분 선불\n착불로 부탁합니다",
+    "fields": {
+      "운임구분": "선불"
+    }
+  },
+  {
+    "id": "inline-payment-with-labeled-value-needs-review",
+    "text": "화물가액 3000원 선불",
+    "fields": {},
+    "uncertain": [
+      "화물가액"
+    ],
+    "absent": [
+      "화물가액"
+    ]
   }
 ]
