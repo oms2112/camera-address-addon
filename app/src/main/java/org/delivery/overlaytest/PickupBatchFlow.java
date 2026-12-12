@@ -170,7 +170,7 @@ final class PickupBatchFlow {
         if (!save()) return;
         PickupFlow.endBatchInput();
         reason = automatic
-                ? "입력 완료 100% · 고객이 개인정보 동의를 직접 선택하면 자동으로 접수합니다."
+                ? "입력 완료 100% · 승인된 발송 요청과 입력값을 확인하고 자동 접수합니다."
                 : "입력 완료 100% · 개인정보 동의 및 접수는 직접 진행해 주세요.";
         deadline = SystemClock.uptimeMillis() + 180_000;
         PickupFlowOverlay.update();
@@ -275,17 +275,27 @@ final class PickupBatchFlow {
 
     private static void tryAutomaticSubmit(Node form) {
         var snapshot = PickupBatchForm.read(form);
-        if (snapshot == null || !snapshot.consent().info.isChecked()) return;
+        if (snapshot == null) return;
         Node submit = PickupBatchForm.finalSubmit(form);
         if (submit == null) return;
         boolean unchanged = snapshot.controlsReady() && snapshot.senderSave().info.isChecked() == keepSender()
                 && PickupFlow.verify(form, current().draft(), verifiedAddresses, false)
                 && verifiedFare.equals(PickupBatchForm.displayedFare(form));
         if (!unchanged) {
-            suspend("동의 후 입력값이 변경됐습니다. 내용을 직접 확인해 주세요.");
+            suspend("자동 접수 전 입력값이 변경됐습니다. 내용을 직접 확인해 주세요.");
             return;
         }
-        if (!run.claimAutomaticClick(true, true)) return;
+        Node consent = snapshot.consent();
+        if (!consent.info.isChecked()) {
+            if (!consent.info.isVisibleToUser() || !consent.info.isEnabled()
+                    || !consent.info.getActionList().contains(ACTION_CLICK)) return;
+            if (!run.claimAutomaticConsent(unchanged)) return;
+            if (!consent.info.performAction(ACTION_CLICK.getId()))
+                suspend("개인정보 동의 표시를 확인하지 못했습니다. 실제 접수 전에 화면을 확인하세요.");
+            // Read a fresh form before submission. A click result does not prove the field was checked.
+            return;
+        }
+        if (!run.claimAutomaticClick(consent.info.isChecked(), unchanged)) return;
         if (!save()) return;
         automaticSubmitIssued = true;
         reason = "자동 접수 요청 · 실제 성공 신호를 기다리는 중";

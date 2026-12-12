@@ -23,6 +23,9 @@ public final class BatchPickupRunFixtures {
         require(!auto.claimAutomaticClick(true, true));
         auto.ready();
         auto.arm();
+        require(!auto.claimAutomaticConsent(false));
+        require(auto.claimAutomaticConsent(true));
+        require(!auto.claimAutomaticConsent(true));
         require(!auto.claimAutomaticClick(false, true));
         require(!auto.claimAutomaticClick(true, false));
         require(auto.claimAutomaticClick(true, true));

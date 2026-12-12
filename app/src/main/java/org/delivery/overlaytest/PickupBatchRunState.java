@@ -6,7 +6,7 @@ final class PickupBatchRunState {
     enum Stage { PENDING, INPUT, READY, WAITING, SUCCESS, ERROR, UNCERTAIN, STOPPED }
     private final Stage[] stages;
     private int index;
-    private boolean awaitingReset, automaticClickClaimed;
+    private boolean awaitingReset, automaticConsentClaimed, automaticClickClaimed;
 
     PickupBatchRunState(int count) {
         if (count < 1 || count > 20) throw new IllegalArgumentException("batch size");
@@ -28,7 +28,14 @@ final class PickupBatchRunState {
     void ready() { transition(Stage.INPUT, Stage.READY); }
     void arm() {
         transition(Stage.READY, Stage.WAITING);
+        automaticConsentClaimed = false;
         automaticClickClaimed = false;
+    }
+
+    boolean claimAutomaticConsent(boolean verified) {
+        if (stage() != Stage.WAITING || !verified || automaticConsentClaimed || automaticClickClaimed) return false;
+        automaticConsentClaimed = true;
+        return true;
     }
 
     boolean claimAutomaticClick(boolean consent, boolean verified) {

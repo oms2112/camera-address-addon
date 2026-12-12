@@ -246,9 +246,9 @@ public final class BatchPickupActivity extends Activity {
                 .setNegativeButton("취소", null)
                 .setNeutralButton("전체 자동 접수", (dialog, which) ->
                         new AlertDialog.Builder(this).setTitle("전체 자동 접수 승인")
-                                .setMessage(summary + "\n각 고객이 스마일 마스터에서 개인정보 동의를 직접 선택하면 해당 건이 실제 접수됩니다.")
+                                .setMessage(summary + "\n선택한 각 고객의 택배 발송 요청을 확인해 주세요. 승인하면 애드온이 해당 건의 동의를 표시하고 실제 접수합니다.")
                                 .setNegativeButton("취소", null)
-                                .setPositiveButton("자동 접수 승인", (confirm, index) ->
+                                .setPositiveButton("발송 요청 확인 · 자동 접수", (confirm, index) ->
                                         PickupBatchFlow.start(this, ready, true, this::render)).show())
                 .setPositiveButton("건별 확인 접수", (dialog, which) ->
                         PickupBatchFlow.start(this, ready, false, this::render))
