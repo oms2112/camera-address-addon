@@ -16,11 +16,11 @@ android {
         applicationId 'org.delivery.overlaytest'
         minSdk 26
         targetSdk 34
-        versionCode 172
+        versionCode 173
         if (providers.gradleProperty('arm64Only').isPresent()) {
             ndk { abiFilters 'arm64-v8a' }
         }
-        versionName '1.2.99'
+        versionName '1.2.100'
         buildConfigField 'boolean', 'PICKUP_NODE_PROBE', providers.gradleProperty('pickupNodeProbe').isPresent().toString()
         buildConfigField 'String', 'UPDATE_REPOSITORY', '"' + updateRepository + '"'
         buildConfigField 'String', 'PARSER_RULES_REF', '"' + parserRulesRef + '"'
