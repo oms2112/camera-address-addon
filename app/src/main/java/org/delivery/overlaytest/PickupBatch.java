@@ -82,6 +82,9 @@ final class PickupBatch {
         if (!get(item, "운임구분").matches("선불|현불|착불")) issues.add("운임구분");
         if (PickupFare.digits(get(item, PickupFare.FIELD)).isEmpty()) issues.add(PickupFare.FIELD);
         if (!get(item, "박스 규격").contains("kg")) issues.add("박스 규격");
+        if (item.explicit("배송요청사항") && get(item, "배송요청사항").isEmpty()) issues.add("배송요청사항");
+        if (!get(item, "신선식품").matches("예|아니오")) issues.add("신선식품");
+        if (!get(item, "배송 유형").matches("일반|특화")) issues.add("배송 유형");
         if (!get(item, "화물중량").matches("(?:[0-9]{1,6}(?:\\.[0-9]{1,6})?)?")) issues.add("화물중량");
         if (!duplicate(item).isEmpty()) issues.add("중복 후보");
         return List.copyOf(new java.util.LinkedHashSet<>(issues));

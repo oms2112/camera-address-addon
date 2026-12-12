@@ -347,6 +347,11 @@ public final class BatchPickupActivity extends Activity {
         LinearLayout detail = row(card);
         TextView cargo = text(detail, shown(item, "상품명") + " · " + shown(item, "박스 수량") + "박스 · " + shown(item, "운임구분") + " · " + fareLabel(item), 13, INK);
         cargo.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        cargo.setMinHeight(ui.dp(48));
+        cargo.setGravity(Gravity.CENTER_VERTICAL);
+        cargo.setContentDescription(order + "번 화물정보 수정 · " + cargo.getText());
+        cargo.setFocusable(true);
+        cargo.setOnClickListener(view -> edit(item, false, false, true));
         iconButton(detail, "수정", R.drawable.ui_edit, BLUE, () -> edit(item, false, false));
         iconButton(detail, "삭제", R.drawable.ui_trash, RED, () -> new AlertDialog.Builder(this).setTitle("접수 건 삭제")
                 .setNegativeButton("취소", null).setPositiveButton("삭제", (box, action) -> {
@@ -385,14 +390,23 @@ public final class BatchPickupActivity extends Activity {
     }
 
     private void edit(PickupBatchItem item, boolean adding, boolean common) {
+        edit(item, adding, common, false);
+    }
+
+    private void edit(PickupBatchItem item, boolean adding, boolean common, boolean cargoOnly) {
         if (adding && session.batch.items().size() >= PickupBatch.LIMIT) { notice("최대 20건까지 추가할 수 있습니다."); return; }
-        var edit = new DashboardSheet(ui, common ? "공통 정보" : adding ? "직접 접수 추가" : "접수 정보 수정",
+        String number = common || adding ? "" : String.format(java.util.Locale.ROOT, "%02d번 ", session.batch.items().indexOf(item) + 1);
+        var edit = new DashboardSheet(ui, common ? "공통 화물정보" : adding ? "직접 접수 추가"
+                : number + (cargoOnly ? "화물정보 수정" : "접수 정보 수정"),
                 R.drawable.ui_box_add, ui.info, common ? "공통 정보 적용" : "수정 완료");
         if (common) {
             TextView note = text(edit.body, "공통 정보를 변경해도 개별 수정값은 유지됩니다.", 13, ui.muted);
             note.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
             note.setBackground(ui.shape(ui.tonal, 10, false));
+            ((LinearLayout.LayoutParams) note.getLayoutParams()).bottomMargin = ui.dp(10);
         }
+        var cargo = batchCargoEditor(edit, item, common);
+        if (common || cargoOnly) cargo.addAll();
         var entries = new LinkedHashMap<String, EditText>();
         var initial = new LinkedHashMap<String, String>();
         var inherit = new LinkedHashMap<String, Boolean>();
@@ -400,8 +414,8 @@ public final class BatchPickupActivity extends Activity {
         String section = "";
         for (var entry : fields(common).entrySet()) {
             String key = entry.getKey(), label = entry.getValue();
-            String next = key.startsWith("s") ? (common ? "공통 송하인 정보" : "보내는 사람")
-                    : key.startsWith("r") ? "받는 사람" : common ? "공통 화물정보" : "화물정보";
+            if (cargoOnly || !(key.startsWith("s") || key.startsWith("r"))) continue;
+            String next = key.startsWith("s") ? (common ? "공통 송하인 정보" : "보내는 사람") : "받는 사람";
             if (!section.equals(next)) {
                 section = next;
                 sectionHeading(edit.body, section,
@@ -413,13 +427,8 @@ public final class BatchPickupActivity extends Activity {
             TextView fieldTitle = text(caption, label, 14, ui.ink);
             fieldTitle.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
             int type = key.contains("전화번호") ? android.text.InputType.TYPE_CLASS_PHONE
-                    : key.equals("박스 수량") ? android.text.InputType.TYPE_CLASS_NUMBER
                     : android.text.InputType.TYPE_CLASS_TEXT;
             EditText field = edit.input(group, label, type, 1);
-            if (key.equals(PickupFare.FIELD)) {
-                field.setRawInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-                edit.suffix(field, "원");
-            }
             field.setMinHeight(ui.dp(48));
             field.setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(5));
             field.setSaveEnabled(false);
@@ -427,7 +436,7 @@ public final class BatchPickupActivity extends Activity {
             initial.put(key, value);
             field.setText(value);
             entries.put(key, field);
-            if (!common && (key.startsWith("s") || PickupBatch.DEFAULTS.containsKey(key) || key.equals("상품명"))) {
+            if (!common && key.startsWith("s")) {
                 boolean useFallback = !item.explicit(key) && !item.uncertain(key);
                 inherit.put(key, useFallback);
                 originalMode.put(key, useFallback);
@@ -464,29 +473,49 @@ public final class BatchPickupActivity extends Activity {
                 source.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
             }
         }
+        if (!common && !cargoOnly) {
+            sectionHeading(edit.body, "화물정보", R.drawable.ui_box_add);
+            cargo.addAll();
+        }
         edit.open(() -> {
-            EditText fare = entries.get(PickupFare.FIELD);
-            String entered = fare.getText().toString().trim();
-            if ((common ? !entered.isEmpty() : !Boolean.TRUE.equals(inherit.get(PickupFare.FIELD)))
-                    && PickupFare.digits(entered).isEmpty()) {
-                fare.setError("0 이상의 원 단위 정수를 입력하세요.");
-                fare.requestFocus();
-                return;
-            }
+            if (!cargo.validateBatch()) return;
             for (var entry : entries.entrySet()) {
                 String key = entry.getKey(), value = entry.getValue().getText().toString().trim();
-                if (key.equals(PickupFare.FIELD)) value = PickupFare.digits(value);
-                if (common) session.batch.setCommon(key, value);
-                else if (Boolean.TRUE.equals(inherit.get(key))) {
+                if (common) {
+                    if (!value.equals(initial.get(key))) session.batch.setCommon(key, value);
+                } else if (Boolean.TRUE.equals(inherit.get(key))) {
                     if (!originalMode.get(key)) item.inherit(key);
                 } else if (!value.equals(initial.get(key)) || Boolean.TRUE.equals(originalMode.get(key)))
                     item.edit(key, value);
             }
+            cargo.changes((key, field) -> {
+                boolean reset = field.mode() == PickupCargoDraft.Mode.INHERIT;
+                if (common) session.batch.setCommon(key, reset ? "" : field.value());
+                else if (reset) item.inherit(key);
+                else item.edit(key, field.value());
+            });
             if (adding && !session.batch.add(List.of(item))) { notice("최대 20건까지 추가할 수 있습니다."); return; }
             edit.dismiss();
             render();
-        }, () -> entries.entrySet().stream().anyMatch(entry -> !entry.getValue().getText().toString().equals(initial.get(entry.getKey())))
+        }, () -> cargo.dirty()
+                || entries.entrySet().stream().anyMatch(entry -> !entry.getValue().getText().toString().equals(initial.get(entry.getKey())))
                 || !inherit.equals(originalMode));
+    }
+
+    private PickupCargoEditor batchCargoEditor(DashboardSheet sheet, PickupBatchItem item, boolean common) {
+        String weight = common ? session.batch.common("화물중량") : session.batch.get(item, "화물중량");
+        return new PickupCargoEditor(sheet, common ? PickupCargoEditor.Scope.COMMON : PickupCargoEditor.Scope.ITEM,
+                ui.surface == android.graphics.Color.WHITE ? BACKGROUND : ui.tonal, key -> {
+            if (common) {
+                String saved = session.batch.common(key);
+                String initial = saved.isEmpty() ? PickupBatch.DEFAULTS.getOrDefault(key, "") : saved;
+                String fallback = PickupBatch.DEFAULTS.getOrDefault(key, "");
+                String source = fallback.isEmpty() ? "미입력" : "기본값";
+                return new PickupCargoDraft(initial, saved.isEmpty() ? source : "공통값", fallback, source);
+            }
+            return new PickupCargoDraft(session.batch.get(item, key), session.batch.origin(item, key),
+                    fallbackValue(item, key), fallbackSource(item, key));
+        }, weight, false);
     }
 
     private void sectionHeading(LinearLayout parent, String label, int icon) {
@@ -527,7 +556,12 @@ public final class BatchPickupActivity extends Activity {
     private String title(PickupBatchItem item) { return shown(item, "s이름") + " → " + shown(item, "r이름"); }
     private String shown(PickupBatchItem item, String key) {
         String value = session.batch.get(item, key);
-        return value.isEmpty() ? "미입력" : value;
+        if (value.isEmpty()) return "미입력";
+        if (key.equals("화물가액")) {
+            String formatted = PickupFare.display(value);
+            if (!formatted.isEmpty()) return formatted;
+        }
+        return key.equals(PickupFare.FIELD) ? fareLabel(item) : value;
     }
     private void notice(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
     private LinearLayout column() {

@@ -1017,39 +1017,6 @@ public final class PickupActivity extends Activity {
         return (!cargoWeight.isEmpty() || weightUncertain) && !packageConfirmed;
     }
 
-    private EditText requestEditor(DashboardSheet sheet, Map<String, EditText> draft) {
-        String key = "배송요청사항";
-        var group = sheet.group(sheet.body);
-        Button chooser = sheet.button(key, ink, tileColor, () -> {});
-        group.addView(chooser);
-        LinearLayout customFields = sheet.group(group);
-        EditText input = draftField(sheet, customFields, draft, key, "요청사항 직접 입력",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 2);
-        String current = cargoValue(key);
-        input.setText(current);
-        String option = PickupCargoTest.requestOption(current);
-        boolean custom = option == null;
-        String[] customText = {custom ? current : ""};
-        customFields.setVisibility(custom ? android.view.View.VISIBLE : android.view.View.GONE);
-        chooser.setText(key + " · " + (custom ? "기타 (직접 입력)" : option));
-        chooser.setOnClickListener(v -> {
-            String[] choices = java.util.Arrays.copyOf(PickupCargoTest.REQUEST_OPTIONS,
-                    PickupCargoTest.REQUEST_OPTIONS.length + 1);
-            choices[choices.length - 1] = "기타 (직접 입력)";
-            new AlertDialog.Builder(this).setTitle(key).setItems(choices, (dialog, index) -> {
-                if (customFields.getVisibility() == android.view.View.VISIBLE) customText[0] = input.getText().toString();
-                boolean other = index == choices.length - 1;
-                input.setText(other ? customText[0] : choices[index]);
-                customFields.setVisibility(other ? android.view.View.VISIBLE : android.view.View.GONE);
-                chooser.setText(key + " · " + choices[index]);
-                if (other) input.requestFocus();
-            }).show();
-        });
-        return input;
-    }
-
-
-
     private LinearLayout cargoTile(String key, int fill, int border, int valueSize) {
         LinearLayout tile = column();
         cargoAction(tile, key, fill, border);
@@ -1093,48 +1060,74 @@ public final class PickupActivity extends Activity {
         DashboardSheet sheet = new DashboardSheet(ui, key + " 수정", R.drawable.ui_edit, ui.info);
         formDialog = sheet;
         sheet.setOnDismissListener(dialog -> formDialog = null);
-        if (key.equals("운임구분")) {
-            addPayment(sheet, new String[]{cargoValue(key)}, value -> {
-                commitCargoItem(key, value);
-                sheet.dismiss();
-            });
-            sheet.openCompact(() -> {}, null, true);
-            return;
-        }
-        Map<String, EditText> draft = new LinkedHashMap<>();
-        EditText input;
-        if (key.equals("박스 수량")) {
-            addQuantity(sheet, draft);
-            input = draft.get(key);
-        } else if (key.equals("배송요청사항")) {
-            input = requestEditor(sheet, draft);
-        } else {
-            boolean money = key.equals("화물가액") || key.equals(PickupFare.FIELD);
-            int type = money ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT;
-            input = draftField(sheet, sheet.body, draft, key, key,
-                    key.equals(PickupFare.FIELD) ? InputType.TYPE_CLASS_TEXT : type, 1);
-            if (key.equals(PickupFare.FIELD)) {
-                input.setRawInputType(InputType.TYPE_CLASS_NUMBER);
-                sheet.suffix(input, "원");
-            } else if (money) {
-                input.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789,"));
-                input.setRawInputType(InputType.TYPE_CLASS_NUMBER);
-                sheet.suffix(input, "원");
-                formatCargoAmount(input);
-            }
-        }
+        var editor = singleCargoEditor(sheet);
+        boolean payment = key.equals(PickupCargoEditor.PAYMENT);
+        EditText input = editor.add(key, payment ? value -> {
+            commitCargoItem(key, value);
+            sheet.dismiss();
+        } : null);
         sheet.openCompact(() -> {
-            String value = draftValue(key, input);
+            String value = editor.value(key);
             String problem = fieldIssue(key, value);
             if (problem != null) {
-                sheet.outline(input, true);
-                input.setError(problem);
-                input.requestFocus();
+                editor.error(key, problem);
                 return;
             }
             commitCargoItem(key, value);
             sheet.dismiss();
-        }, key.equals("박스 수량") || key.equals("배송요청사항") ? null : input, false);
+        }, key.equals(PickupCargoEditor.QUANTITY) || key.equals(PickupCargoEditor.REQUEST) ? null : input, payment);
+    }
+
+    private PickupCargoEditor singleCargoEditor(DashboardSheet sheet) {
+        return new PickupCargoEditor(sheet, PickupCargoEditor.Scope.SINGLE, tileColor, key -> {
+            String value = switch (key) {
+                case PickupCargoEditor.SIZE -> packageSize;
+                case PickupCargoEditor.FRESH -> freshFood.isChecked() ? "예" : "아니오";
+                case PickupCargoEditor.SERVICE -> specialService.isChecked() ? "특화" : "일반";
+                default -> cargoValue(key);
+            };
+            String state = switch (key) {
+                case PickupCargoEditor.SIZE, PickupCargoEditor.FRESH, PickupCargoEditor.SERVICE -> "";
+                default -> provenance(key).split(" · ", 2)[0];
+            };
+            if (key.equals(PickupFare.FIELD) || key.equals(PickupCargoEditor.AMOUNT)) {
+                String normalized = PickupFare.digits(value);
+                if (!normalized.isEmpty()) value = normalized;
+            }
+            return new PickupCargoDraft(value, state, "", "");
+        }, cargoWeight, needsSizeReview());
+    }
+
+    private void openCargoEditor(String errorKey, String error) {
+        var sheet = new DashboardSheet(ui, "화물정보 수정", R.drawable.ui_box_add, ui.info);
+        var editor = singleCargoEditor(sheet);
+        editor.addAll();
+        formDialog = sheet;
+        sheet.setOnDismissListener(dialog -> formDialog = null);
+        sheet.open(() -> {
+            if (PickupFare.digits(editor.value(PickupFare.FIELD)).isEmpty()) {
+                editor.error(PickupFare.FIELD, "0 이상의 원 단위 정수를 입력하세요.");
+                return;
+            }
+            editor.changes((key, field) -> {
+                String value = field.value();
+                switch (key) {
+                    case PickupCargoEditor.SIZE -> packageSize = value;
+                    case PickupCargoEditor.FRESH -> freshFood.setChecked(value.equals("예"));
+                    case PickupCargoEditor.SERVICE -> specialService.setChecked(value.equals("특화"));
+                    default -> {
+                        set(key, value);
+                        manual.add(key);
+                    }
+                }
+            });
+            if (editor.sizeSelected()) packageConfirmed = true;
+            if (errorKey != null && editor.input(errorKey) != null && !editor.value(errorKey).isEmpty()
+                    && uncertainFields.contains(errorKey)) manual.add(errorKey);
+            sheet.dismiss();
+            refreshSummary();
+        }, editor::dirty);
+        if (errorKey != null) editor.error(errorKey, error);
     }
 
     private void commitCargoItem(String key, String value) {
@@ -1177,91 +1170,38 @@ public final class PickupActivity extends Activity {
 
     private void openEditor(String prefix, String errorKey, String error) {
         if (formDialog != null) return;
-        boolean cargo = prefix.isEmpty(), sender = prefix.equals("s");
-        String title = cargo ? "화물정보 수정" : sender ? "보내는 사람 수정" : "받는 사람 수정";
-        DashboardSheet sheet = new DashboardSheet(ui, title, cargo ? R.drawable.ui_box_add : R.drawable.ui_person,
-                sender ? ui.accent : ui.info);
-        Map<String, EditText> draft = new LinkedHashMap<>();
-        String[] payment = {get("운임구분")};
-        String[] selectedSize = {packageSize};
-        boolean[] confirmedSize = {packageConfirmed};
-        Switch fresh = null, special = null;
-        if (cargo) {
-            draftField(sheet, sheet.body, draft, "상품명", "상품명", InputType.TYPE_CLASS_TEXT, 1);
-            EditText amount = draftField(sheet, sheet.body, draft, "화물가액", "화물가액", InputType.TYPE_CLASS_NUMBER, 1);
-            amount.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789,"));
-            amount.setRawInputType(InputType.TYPE_CLASS_NUMBER);
-            sheet.suffix(amount, "원");
-            formatCargoAmount(amount);
-            if (provenance("화물가액").equals("기본값")) {
-                TextView note = sheet.text("기본 설정값입니다. 고객이 신고한 가액을 확인하세요.", 12);
-                note.setTextColor(ui.warning);
-                sheet.group(sheet.body).addView(note);
-            }
-            EditText fare = draftField(sheet, sheet.body, draft, PickupFare.FIELD, PickupFare.FIELD,
-                    InputType.TYPE_CLASS_TEXT, 1);
-            fare.setRawInputType(InputType.TYPE_CLASS_NUMBER);
-            sheet.suffix(fare, "원");
-            addQuantity(sheet, draft);
-            addPayment(sheet, payment);
-            Button size = sheet.button("박스 규격 · " + (needsSizeReview() ? "확인 필요" : packageSize),
-                    ink, tileColor, () -> {});
-            size.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("실제 중량과 크기에 맞는 규격")
-                    .setSingleChoiceItems(PickupCargoTest.SIZES, confirmedSize[0]
-                            ? java.util.Arrays.asList(PickupCargoTest.SIZES).indexOf(selectedSize[0]) : -1,
-                            (dialog, index) -> {
-                                String choice = PickupCargoTest.SIZES[index];
-                                int limit = Integer.parseInt(choice.substring(0, choice.indexOf("kg")));
-                                if (!cargoWeight.isEmpty() && new java.math.BigDecimal(cargoWeight)
-                                        .compareTo(java.math.BigDecimal.valueOf(limit)) > 0) {
-                                    dialog.dismiss();
-                                    new AlertDialog.Builder(this).setMessage("추출된 중량 " + cargoWeight
-                                            + "kg이 이 규격의 허용 중량을 초과합니다.")
-                                            .setPositiveButton("확인", null).show();
-                                    return;
-                                }
-                                selectedSize[0] = choice;
-                                confirmedSize[0] = true;
-                                size.setText("박스 규격 · " + choice);
-                                dialog.dismiss();
-                            }).setNegativeButton("취소", null).show());
-            sheet.group(sheet.body).addView(size);
-            requestEditor(sheet, draft);
-            fresh = sheet.toggle(sheet.body, "신선식품", R.drawable.ui_fresh, freshFood.isChecked());
-            special = sheet.toggle(sheet.body, "특화 배송", R.drawable.ui_box_add, specialService.isChecked());
-        } else {
-            draftField(sheet, sheet.body, draft, prefix + "이름", "이름", InputType.TYPE_CLASS_TEXT, 1);
-            LinearLayout phones = new LinearLayout(this);
-            sheet.body.addView(phones, new LinearLayout.LayoutParams(-1, -2));
-            LinearLayout[] columns = {column(), column()};
-            for (int i = 0; i < columns.length; i++) {
-                phones.addView(columns[i]);
-                String name = "전화번호" + (i + 1);
-                draftField(sheet, columns[i], draft, prefix + name, name, InputType.TYPE_CLASS_PHONE, 1);
-            }
-            boolean initialWide = getResources().getConfiguration().screenWidthDp >= 360
-                    && getResources().getConfiguration().fontScale < 1.23f;
-            layoutPhoneFields(phones, columns, initialWide);
-            phones.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                boolean wide = right - left >= ui.dp(328) && getResources().getConfiguration().fontScale < 1.23f;
-                if ((phones.getOrientation() == LinearLayout.HORIZONTAL) != wide) {
-                    phones.post(() -> layoutPhoneFields(phones, columns, wide));
-                }
-            });
-            int addressInput = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-            draftField(sheet, sheet.body, draft, prefix + "기본주소", "기본주소", addressInput, 2);
-            draftField(sheet, sheet.body, draft, prefix + "상세주소", "상세주소", addressInput, 2);
+        if (prefix.isEmpty()) {
+            openCargoEditor(errorKey, error);
+            return;
         }
-        Switch newFresh = fresh, newSpecial = special;
+        boolean sender = prefix.equals("s");
+        DashboardSheet sheet = new DashboardSheet(ui, sender ? "보내는 사람 수정" : "받는 사람 수정",
+                R.drawable.ui_person, sender ? ui.accent : ui.info);
+        Map<String, EditText> draft = new LinkedHashMap<>();
+        draftField(sheet, sheet.body, draft, prefix + "이름", "이름", InputType.TYPE_CLASS_TEXT, 1);
+        LinearLayout phones = new LinearLayout(this);
+        sheet.body.addView(phones, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout[] columns = {column(), column()};
+        for (int i = 0; i < columns.length; i++) {
+            phones.addView(columns[i]);
+            String name = "전화번호" + (i + 1);
+            draftField(sheet, columns[i], draft, prefix + name, name, InputType.TYPE_CLASS_PHONE, 1);
+        }
+        boolean initialWide = getResources().getConfiguration().screenWidthDp >= 360
+                && getResources().getConfiguration().fontScale < 1.23f;
+        layoutPhoneFields(phones, columns, initialWide);
+        phones.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            boolean wide = right - left >= ui.dp(328) && getResources().getConfiguration().fontScale < 1.23f;
+            if ((phones.getOrientation() == LinearLayout.HORIZONTAL) != wide) {
+                phones.post(() -> layoutPhoneFields(phones, columns, wide));
+            }
+        });
+        int addressInput = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+        draftField(sheet, sheet.body, draft, prefix + "기본주소", "기본주소", addressInput, 2);
+        draftField(sheet, sheet.body, draft, prefix + "상세주소", "상세주소", addressInput, 2);
         formDialog = sheet;
         sheet.setOnDismissListener(dialog -> formDialog = null);
         sheet.open(() -> {
-            if (cargo && PickupFare.digits(draftValue(PickupFare.FIELD, draft.get(PickupFare.FIELD))).isEmpty()) {
-                EditText fare = draft.get(PickupFare.FIELD);
-                fare.setError("0 이상의 원 단위 정수를 입력하세요.");
-                fare.requestFocus();
-                return;
-            }
             for (var entry : draft.entrySet()) {
                 String key = entry.getKey();
                 String value = draftValue(key, entry.getValue());
@@ -1270,22 +1210,9 @@ public final class PickupActivity extends Activity {
                     manual.add(key);
                 }
             }
-            if (cargo) {
-                packageSize = selectedSize[0];
-                packageConfirmed = confirmedSize[0];
-                if (!payment[0].equals(get("운임구분"))) {
-                    set("운임구분", payment[0]);
-                    manual.add("운임구분");
-                }
-                freshFood.setChecked(newFresh.isChecked());
-                specialService.setChecked(newSpecial.isChecked());
-            }
             sheet.dismiss();
             refreshSummary();
         }, () -> {
-            if (cargo && (!selectedSize[0].equals(packageSize) || confirmedSize[0] != packageConfirmed
-                    || !payment[0].equals(get("운임구분")) || newFresh.isChecked() != freshFood.isChecked()
-                    || newSpecial.isChecked() != specialService.isChecked())) return true;
             for (var entry : draft.entrySet()) {
                 if (!draftValue(entry.getKey(), entry.getValue()).equals(get(entry.getKey()))) return true;
             }
@@ -1338,114 +1265,6 @@ public final class PickupActivity extends Activity {
         if (!key.equals("화물가액")) return value;
         String digits = value.replace(",", "");
         return digits.equals(get(key).replace(",", "")) ? get(key) : digits;
-    }
-
-    private void formatCargoAmount(EditText amount) {
-        var formatter = new android.text.TextWatcher() {
-            private boolean editing;
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
-            @Override public void afterTextChanged(android.text.Editable text) {
-                if (editing) return;
-                String digits = text.toString().replace(",", "");
-                if (!digits.matches("[0-9]{1,9}")) return;
-                String formatted = digits.replaceAll("\\B(?=(\\d{3})+(?!\\d))", ",");
-                if (text.toString().equals(formatted)) return;
-                int cursor = Math.max(0, amount.getSelectionStart());
-                int digitsBefore = text.subSequence(0, Math.min(cursor, text.length())).toString().replace(",", "").length();
-                editing = true;
-                text.replace(0, text.length(), formatted);
-                int position = 0;
-                while (position < text.length() && digitsBefore > 0) {
-                    if (text.charAt(position++) != ',') digitsBefore--;
-                }
-                amount.setSelection(position);
-                editing = false;
-            }
-        };
-        amount.addTextChangedListener(formatter);
-        formatter.afterTextChanged(amount.getText());
-    }
-
-    private void addQuantity(DashboardSheet sheet, Map<String, EditText> draft) {
-        LinearLayout group = sheet.group(sheet.body);
-        TextView state = sheet.caption(group, "박스 수량", false, provenance("박스 수량"));
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        group.addView(row);
-        LinearLayout center = column();
-        EditText quantity = sheet.input(center, "박스 수량", InputType.TYPE_CLASS_NUMBER, 1);
-        quantity.setGravity(android.view.Gravity.CENTER);
-        quantity.setText(get("박스 수량"));
-        draft.put("박스 수량", quantity);
-        Button less = sheet.button("−", ink, tileColor, () -> stepQuantity(quantity, -1, state));
-        less.setContentDescription("박스 수량 감소");
-        row.addView(less, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(52)));
-        var middle = new LinearLayout.LayoutParams(0, -2, 1);
-        middle.setMarginStart(ui.dp(8));
-        middle.setMarginEnd(ui.dp(8));
-        row.addView(center, middle);
-        Button more = sheet.button("+", ink, tileColor, () -> stepQuantity(quantity, 1, state));
-        more.setContentDescription("박스 수량 증가");
-        row.addView(more, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(52)));
-        quantity.addTextChangedListener(new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                state.setText(text.toString().equals(get("박스 수량")) ? provenance("박스 수량") : "직접 수정");
-            }
-            @Override public void afterTextChanged(android.text.Editable text) { }
-        });
-    }
-
-    private void stepQuantity(EditText quantity, int delta, TextView state) {
-        String value = quantity.getText().toString();
-        int number = value.matches("[0-9]{1,4}") ? Integer.parseInt(value) : 1;
-        quantity.setText(Integer.toString(Math.max(1, Math.min(9999, number + delta))));
-        state.setText("직접 수정");
-    }
-
-    private void addPayment(DashboardSheet sheet, String[] payment) {
-        addPayment(sheet, payment, null);
-    }
-
-    private void addPayment(DashboardSheet sheet, String[] payment, java.util.function.Consumer<String> immediate) {
-        LinearLayout group = sheet.group(sheet.body);
-        TextView state = sheet.caption(group, "운임구분", false, provenance("운임구분"));
-        LinearLayout row = new LinearLayout(this);
-        group.addView(row);
-        Button[] choices = new Button[2];
-        String[] options = {"선불", "착불"};
-        Runnable repaint = () -> {
-            for (int i = 0; i < options.length; i++) {
-                boolean selected = options[i].equals(payment[0]) || i == 0 && "현불".equals(payment[0]);
-                int color = selected ? android.graphics.Color.WHITE : ink;
-                styleButton(choices[i], color, selected ? (i == 0 ? 0xFF2563EB : 0xFFC8202C) : tileColor);
-                choices[i].setText(options[i]);
-                choices[i].setSelected(selected);
-                choices[i].setContentDescription(options[i] + (selected ? ", 선택됨" : ", 선택 안 됨"));
-                choices[i].setCompoundDrawablePadding(ui.dp(5));
-                choices[i].setCompoundDrawablesRelative(selected ? ui.smallIcon(R.drawable.ui_check, color, 18) : null,
-                        null, null, null);
-            }
-        };
-        for (int i = 0; i < options.length; i++) {
-            String value = options[i];
-            Button choice = new Button(this);
-            choices[i] = choice;
-            var position = new LinearLayout.LayoutParams(0, -2, 1);
-            if (i == 0) position.setMarginEnd(ui.dp(8));
-            row.addView(choice, position);
-            choice.setOnClickListener(v -> {
-                if (immediate != null) {
-                    immediate.accept(value);
-                    return;
-                }
-                payment[0] = value;
-                state.setText(value.equals(get("운임구분")) ? provenance("운임구분") : "직접 수정");
-                repaint.run();
-            });
-        }
-        repaint.run();
     }
 
     private void showSettingsCard(java.util.List<String> options, String[] descriptions, int[] icons,
