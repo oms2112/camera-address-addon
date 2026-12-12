@@ -26,6 +26,10 @@ final class DashboardSheet extends Dialog {
     private java.util.function.BooleanSupplier dirty = () -> false;
 
     DashboardSheet(DashboardUi ui, String title, int icon, int tint) {
+        this(ui, title, icon, tint, "수정 완료");
+    }
+
+    DashboardSheet(DashboardUi ui, String title, int icon, int tint, String completeLabel) {
         super(ui.activity);
         this.ui = ui;
         setOwnerActivity(ui.activity);
@@ -62,7 +66,7 @@ final class DashboardSheet extends Dialog {
         var cancelSize = new LinearLayout.LayoutParams(0, -2, 1);
         cancelSize.setMarginEnd(ui.dp(8));
         footer.addView(cancel, cancelSize);
-        Button complete = button("수정 완료", Color.WHITE, DashboardUi.NAVY, () -> save.run());
+        Button complete = button(completeLabel, Color.WHITE, DashboardUi.NAVY, () -> save.run());
         footer.addView(complete, new LinearLayout.LayoutParams(0, -2, 2));
         panel.requestFocus();
     }

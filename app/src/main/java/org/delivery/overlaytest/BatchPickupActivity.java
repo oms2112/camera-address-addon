@@ -2,7 +2,11 @@ package org.delivery.overlaytest;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -18,6 +22,9 @@ import java.util.List;
 
 public final class BatchPickupActivity extends Activity {
     private static final int ALL = 0, SINGLE = 1;
+    private static final int BACKGROUND = 0xFFF2F4F6, PAPER = 0xFFFFFFFF, BLUE = 0xFF2563EB;
+    private static final int INK = 0xFF152634, MUTED = 0xFF64748B, GREEN = 0xFF15803D;
+    private static final int WARNING = 0xFFB45309, RED = 0xFFDC2626, BORDER = 0xFFE2E8F0;
     private static final class Session {
         final PickupBatch batch = new PickupBatch();
         final String[] raw = {"", ""};
@@ -27,7 +34,10 @@ public final class BatchPickupActivity extends Activity {
     private DashboardUi ui;
     private LinearLayout list;
     private ScrollView scroll;
-    private TextView count, footer;
+    private TextView count, readyCount, reviewCount, footer;
+    private CheckBox selectAll;
+    private Button start, paste, single, direct;
+    private boolean updatingSelection;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -36,41 +46,65 @@ public final class BatchPickupActivity extends Activity {
         ui = new DashboardUi(this);
         PickupRuleStore.initialize(this);
         LinearLayout root = column();
-        root.setBackgroundColor(ui.background);
-        root.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+        root.setBackgroundColor(BACKGROUND);
+        getWindow().setStatusBarColor(BACKGROUND);
+        getWindow().setNavigationBarColor(BACKGROUND);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         LinearLayout title = row(root);
-        Button back = addButton(title, "‹ 단건", this::finish);
+        title.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+        Button back = button(title, "단건", R.drawable.ui_back, BLUE, BACKGROUND, this::finish);
         back.setContentDescription("단건 접수로 돌아가기");
-        TextView heading = text(title, "다건 접수", 22, ui.ink);
+        TextView heading = text(title, "다건 접수", 22, INK);
         heading.setGravity(android.view.Gravity.CENTER);
         heading.setTypeface(null, android.graphics.Typeface.BOLD);
         heading.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        Button history = addButton(title, "내역", () -> {});
+        Button history = button(title, "내역", R.drawable.ui_history, MUTED, BACKGROUND, null);
         history.setEnabled(false);
-        history.setAlpha(0.5f);
         history.setContentDescription("접수 내역 · 개발 예정");
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         var page = column();
+        page.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(6));
         scroll.addView(page);
-        var controls = card(page);
-        count = text(controls, "", 17, ui.ink);
-        count.setTypeface(null, android.graphics.Typeface.BOLD);
-        LinearLayout imports = row(controls);
-        equal(imports, addButton(imports, "전체 붙여넣기", () -> input(ALL)));
-        equal(imports, addButton(imports, "문자 개별 추가", () -> input(SINGLE)));
-        LinearLayout edits = row(controls);
-        equal(edits, addButton(edits, "직접 추가", () -> edit(new PickupBatchItem(), true, false)));
-        equal(edits, addButton(edits, "공통 정보", () -> edit(null, false, true)));
-        LinearLayout selection = row(controls);
-        equal(selection, addButton(selection, "전체 선택", () -> { session.batch.selectAll(true); render(); }));
-        equal(selection, addButton(selection, "선택 해제", () -> { session.batch.selectAll(false); render(); }));
+        paste = button(page, "전체 붙여넣기", R.drawable.ui_clipboard_paste, PAPER, BLUE, () -> input(ALL));
+        paste.getLayoutParams().width = -1;
+        LinearLayout shortcuts = row(page);
+        single = button(shortcuts, "문자 추가", R.drawable.ui_chat, BLUE, PAPER, () -> input(SINGLE));
+        direct = button(shortcuts, "직접 추가", R.drawable.ui_box_add, BLUE, PAPER, () -> edit(new PickupBatchItem(), true, false));
+        equal(single);
+        equal(direct);
+        equal(button(shortcuts, "공통 정보", R.drawable.ui_settings, BLUE, PAPER, () -> edit(null, false, true)));
+        LinearLayout metrics = row(card(page));
+        count = metric(metrics, "전체 접수", INK);
+        readyCount = metric(metrics, "입력 가능", GREEN);
+        reviewCount = metric(metrics, "확인 필요", WARNING);
+        LinearLayout listHeader = row(page);
+        TextView listTitle = text(listHeader, "접수 목록", 17, INK);
+        listTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        listTitle.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        selectAll = checkbox("전체 선택");
+        selectAll.setText("전체 선택");
+        listHeader.addView(selectAll, new LinearLayout.LayoutParams(-2, -2));
+        selectAll.setOnCheckedChangeListener((button, checked) -> {
+            if (updatingSelection) return;
+            session.batch.selectAll(checked);
+            render();
+        });
         list = column();
-        page.addView(list);
-        footer = text(root, "", 15, ui.ink);
-        footer.setPadding(0, ui.dp(12), 0, ui.dp(12));
+        page.addView(list, new LinearLayout.LayoutParams(-1, -2, 1));
+        View divider = new View(this);
+        divider.setBackgroundColor(BORDER);
+        root.addView(divider, new LinearLayout.LayoutParams(-1, ui.dp(1)));
+        LinearLayout bottom = column();
+        bottom.setBackgroundColor(PAPER);
+        bottom.setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(5));
+        root.addView(bottom, new LinearLayout.LayoutParams(-1, -2));
+        footer = text(bottom, "", 13, INK);
+        start = button(bottom, "", R.drawable.ui_play, MUTED, BORDER, null);
+        start.getLayoutParams().width = -1;
+        start.setEnabled(false);
         setContentView(root);
         render();
     }
@@ -152,106 +186,207 @@ public final class BatchPickupActivity extends Activity {
         list.removeAllViews();
         var items = session.batch.items();
         count.setText(items.size() + " / 20건");
-        footer.setText("선택 " + items.stream().filter(item -> item.selected).count()
-                + "건 · 입력 가능 " + session.batch.selectedReady() + "건\n자동 접수 및 내역 · 개발 예정");
-        if (items.isEmpty()) text(list, "접수 문자를 붙여넣거나 직접 추가하세요.", 14, ui.muted);
-        for (int i = 0; i < items.size(); i++) showItem(items.get(i), i, items.size());
+        List<List<String>> issues = new ArrayList<>(items.size());
+        for (PickupBatchItem item : items) issues.add(session.batch.issues(item));
+        long ready = issues.stream().filter(List::isEmpty).count();
+        readyCount.setText(ready + "건");
+        reviewCount.setText((items.size() - ready) + "건");
+        long selected = items.stream().filter(item -> item.selected).count();
+        updatingSelection = true;
+        selectAll.setEnabled(!items.isEmpty());
+        selectAll.setChecked(!items.isEmpty() && selected == items.size());
+        selectAll.setText(selectAll.isChecked() ? "전체 선택 해제" : "전체 선택");
+        updatingSelection = false;
+        long selectedReady = session.batch.selectedReady();
+        footer.setText("선택 " + selected + "건 · 입력 가능 " + selectedReady + "건 · 확인 필요 " + (selected - selectedReady) + "건");
+        start.setText("입력 가능한 " + selectedReady + "건 접수 시작");
+        start.setContentDescription(start.getText() + " · 개발 예정");
+        boolean canAdd = items.size() < PickupBatch.LIMIT;
+        for (Button addition : new Button[]{paste, single, direct}) {
+            addition.setEnabled(canAdd);
+            addition.setAlpha(canAdd ? 1f : 0.48f);
+        }
+        list.setGravity(items.isEmpty() ? Gravity.CENTER : Gravity.TOP);
+        if (items.isEmpty()) emptyList();
+        for (int i = 0; i < items.size(); i++) showItem(items.get(i), i, items.size(), issues.get(i));
         scroll.post(() -> scroll.scrollTo(0, previousScroll));
     }
 
-    private void showItem(PickupBatchItem item, int index, int total) {
+    private void showItem(PickupBatchItem item, int index, int total, List<String> issues) {
         LinearLayout card = card(list);
         LinearLayout header = row(card);
-        CheckBox selected = new CheckBox(this);
-        selected.setMinHeight(ui.dp(48));
-        selected.setMinWidth(ui.dp(48));
-        selected.setContentDescription((index + 1) + "번째 접수 선택");
+        CheckBox selected = checkbox((index + 1) + "번째 접수 선택");
+        selected.setGravity(Gravity.CENTER);
+        selected.setPadding(ui.dp(5), 0, 0, 0);
         selected.setChecked(item.selected);
-        header.addView(selected);
+        header.addView(selected, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         selected.setOnCheckedChangeListener((button, checked) -> { item.selected = checked; render(); });
-        Button expand = addButton(header, title(item) + (item.expanded ? "  ▴" : "  ▾"),
-                () -> { item.expanded = !item.expanded; render(); });
-        equal(header, expand);
-        text(card, "보내는 주소  " + shown(item, "s기본주소"), 14, ui.muted);
-        text(card, "받는 주소  " + shown(item, "r기본주소"), 14, ui.ink);
-        text(card, shown(item, "상품명") + " · " + shown(item, "운임구분"), 14, ui.ink);
-        List<String> issues = session.batch.issues(item);
-        text(card, issues.isEmpty() ? "입력 가능" : "확인 필요 · " + String.join(", ", issues),
-                13, issues.isEmpty() ? 0xFF15803D : ui.warning);
+        String order = String.format(java.util.Locale.ROOT, "%02d", index + 1);
+        TextView number = text(header, order, 12, MUTED);
+        number.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        var name = text(header, title(item), 14, INK);
+        name.setTypeface(null, android.graphics.Typeface.BOLD);
+        name.setPadding(ui.dp(6), 0, ui.dp(4), 0);
+        name.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        Runnable toggle = () -> { item.expanded = !item.expanded; render(); };
+        var state = text(header, issues.isEmpty() ? "입력 가능" : "누락 " + issues.size() + "개", 12, issues.isEmpty() ? GREEN : WARNING);
+        state.setMaxWidth(ui.dp(66));
+        state.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        name.setOnClickListener(v -> toggle.run());
+        iconButton(header, item.expanded ? "접수 카드 접기" : "접수 카드 펼치기",
+                item.expanded ? R.drawable.ui_chevron_up : R.drawable.ui_chevron, MUTED, toggle);
+        text(card, shown(item, "r기본주소") + (session.batch.get(item, "r상세주소").isEmpty() ? "" :
+                " " + session.batch.get(item, "r상세주소")), 13, MUTED);
+        LinearLayout detail = row(card);
+        TextView cargo = text(detail, shown(item, "상품명") + " · " + shown(item, "박스 수량") + "박스 · " + shown(item, "운임구분"), 13, INK);
+        cargo.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        iconButton(detail, "수정", R.drawable.ui_edit, BLUE, () -> edit(item, false, false));
+        iconButton(detail, "삭제", R.drawable.ui_trash, RED, () -> new AlertDialog.Builder(this).setTitle("접수 건 삭제")
+                .setNegativeButton("취소", null).setPositiveButton("삭제", (box, action) -> {
+                    session.batch.remove(item);
+                    render();
+                }).show());
         if (!item.expanded) return;
         String duplicate = session.batch.duplicate(item);
-        if (!duplicate.isEmpty()) addButton(card, "중복 후보 확인", () -> new AlertDialog.Builder(this)
+        if (!duplicate.isEmpty()) button(card, "중복 후보 확인", R.drawable.ui_warning, WARNING, BACKGROUND, () -> new AlertDialog.Builder(this)
                 .setMessage("같은 수하인·주소·상품·수량의 접수 건이 있습니다. 별도 건으로 유지할까요?")
                 .setNegativeButton("취소", null).setPositiveButton("확인", (box, action) -> {
                     item.reviewedDuplicate = duplicate;
                     render();
                 }).show());
         LinearLayout actions = row(card);
-        equal(actions, addButton(actions, "수정", () -> edit(item, false, false)));
-        Button up = addButton(actions, "↑", () -> { session.batch.move(item, -1); render(); });
+        Button up = button(actions, "위로", R.drawable.ui_chevron_up, BLUE, BACKGROUND, () -> { session.batch.move(item, -1); render(); });
         up.setContentDescription("위로 이동");
         up.setEnabled(index > 0);
-        Button down = addButton(actions, "↓", () -> { session.batch.move(item, 1); render(); });
+        Button down = button(actions, "아래로", R.drawable.ui_chevron, BLUE, BACKGROUND, () -> { session.batch.move(item, 1); render(); });
         down.setContentDescription("아래로 이동");
         down.setEnabled(index + 1 < total);
-        addButton(actions, "삭제", () -> new AlertDialog.Builder(this).setTitle("접수 건 삭제")
-                .setNegativeButton("취소", null).setPositiveButton("삭제", (box, action) -> {
-                    session.batch.remove(item);
-                    render();
-                }).show());
+        String group = "";
         for (var entry : fields(false).entrySet()) {
             String key = entry.getKey();
-            text(card, entry.getValue() + "  " + shown(item, key) + "  ·  " + session.batch.origin(item, key), 13, ui.muted);
+            String nextGroup = key.startsWith("s") ? "송하인" : key.startsWith("r") ? "수하인" : "화물정보";
+            if (!group.equals(nextGroup)) {
+                group = nextGroup;
+                text(card, group, 14, INK).setTypeface(null, android.graphics.Typeface.BOLD);
+            }
+            String label = key.startsWith("s") || key.startsWith("r") ? entry.getValue().substring(4) : entry.getValue();
+            String issueLabel = key.startsWith("s") || key.startsWith("r") ? entry.getValue() : key;
+            boolean issue = issues.contains(issueLabel);
+            text(card, label + "  " + shown(item, key) + "  ·  " + (issue ? "확인 필요" : session.batch.origin(item, key)),
+                    13, issue ? WARNING : MUTED);
         }
     }
 
     private void edit(PickupBatchItem item, boolean adding, boolean common) {
         if (adding && session.batch.items().size() >= PickupBatch.LIMIT) { notice("최대 20건까지 추가할 수 있습니다."); return; }
         var edit = new DashboardSheet(ui, common ? "공통 정보" : adding ? "직접 접수 추가" : "접수 정보 수정",
-                R.drawable.ui_box_add, ui.info);
+                R.drawable.ui_box_add, ui.info, common ? "공통 정보 적용" : "수정 완료");
+        if (common) {
+            TextView note = text(edit.body, "공통 정보를 변경해도 개별 수정값은 유지됩니다.", 13, ui.muted);
+            note.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+            note.setBackground(ui.shape(ui.tonal, 10, false));
+        }
         var entries = new LinkedHashMap<String, EditText>();
         var initial = new LinkedHashMap<String, String>();
-        var inherit = new LinkedHashMap<String, CheckBox>();
+        var inherit = new LinkedHashMap<String, Boolean>();
+        var originalMode = new LinkedHashMap<String, Boolean>();
+        String section = "";
         for (var entry : fields(common).entrySet()) {
             String key = entry.getKey(), label = entry.getValue();
+            String next = key.startsWith("s") ? (common ? "공통 송하인 정보" : "보내는 사람")
+                    : key.startsWith("r") ? "받는 사람" : common ? "공통 화물정보" : "화물정보";
+            if (!section.equals(next)) {
+                section = next;
+                sectionHeading(edit.body, section,
+                        key.startsWith("s") ? R.drawable.ui_person : key.startsWith("r") ? R.drawable.ui_contact : R.drawable.ui_box_add);
+            }
             LinearLayout group = edit.group(edit.body);
-            edit.caption(group, label, false, common ? "공통" : session.batch.origin(item, key));
+            ((LinearLayout.LayoutParams) group.getLayoutParams()).bottomMargin = ui.dp(6);
+            LinearLayout caption = row(group);
+            TextView fieldTitle = text(caption, label, 14, ui.ink);
+            fieldTitle.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
             int type = key.contains("전화번호") ? android.text.InputType.TYPE_CLASS_PHONE
                     : key.equals("박스 수량") ? android.text.InputType.TYPE_CLASS_NUMBER
                     : android.text.InputType.TYPE_CLASS_TEXT;
             EditText field = edit.input(group, label, type, 1);
+            field.setMinHeight(ui.dp(48));
+            field.setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(5));
             field.setSaveEnabled(false);
             String value = common ? session.batch.common(key) : item.local(key);
             initial.put(key, value);
             field.setText(value);
-            if (!common && !item.explicit(key) && !session.batch.get(item, key).isEmpty())
-                field.setHint(session.batch.get(item, key));
             entries.put(key, field);
             if (!common && (key.startsWith("s") || PickupBatch.DEFAULTS.containsKey(key) || key.equals("상품명"))) {
-                var check = new CheckBox(this);
-                check.setMinHeight(ui.dp(48));
-                check.setText("공통 또는 기본값 사용");
-                check.setChecked(!item.explicit(key) && !item.uncertain(key));
-                field.setEnabled(!check.isChecked());
-                check.setOnCheckedChangeListener((view, checked) -> field.setEnabled(!checked));
-                group.addView(check);
-                inherit.put(key, check);
+                boolean useFallback = !item.explicit(key) && !item.uncertain(key);
+                inherit.put(key, useFallback);
+                originalMode.put(key, useFallback);
+                String fallback = fallbackValue(item, key);
+                String source = fallbackSource(item, key);
+                Button mode = button(caption, "", R.drawable.ui_chevron, ui.info, ui.tonal, null);
+                Runnable updateMode = () -> {
+                    boolean usingFallback = inherit.get(key);
+                    String local = !field.getText().toString().isBlank() ? "개별값"
+                            : item.uncertain(key) ? "확인 필요" : "개별 · 비움";
+                    mode.setText(usingFallback ? source : local);
+                    mode.setContentDescription(label + " 출처 · " + mode.getText());
+                    field.setEnabled(!usingFallback);
+                    field.setHint(usingFallback ? (fallback.isEmpty() ? "미입력" : fallback) : "");
+                    if (usingFallback) field.clearFocus();
+                };
+                mode.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle(label)
+                        .setSingleChoiceItems(new String[]{"개별값 입력", source.equals("미입력")
+                                ? "개별값 해제 · 미입력" : source + " 적용"}, inherit.get(key) ? 1 : 0,
+                                (dialog, selected) -> {
+                                    inherit.put(key, selected == 1);
+                                    updateMode.run();
+                                    dialog.dismiss();
+                                }).setNegativeButton("취소", null).show());
+                field.addTextChangedListener(new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                    @Override public void onTextChanged(CharSequence s, int start, int before, int count) { updateMode.run(); }
+                    @Override public void afterTextChanged(android.text.Editable s) {}
+                });
+                updateMode.run();
+            } else {
+                TextView source = text(caption, common ? (value.isEmpty() ? "미입력" : "공통값")
+                        : session.batch.origin(item, key), 12, ui.muted);
+                source.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
             }
         }
         edit.open(() -> {
             for (var entry : entries.entrySet()) {
                 String key = entry.getKey(), value = entry.getValue().getText().toString().trim();
                 if (common) session.batch.setCommon(key, value);
-                else if (inherit.containsKey(key) && inherit.get(key).isChecked()) item.inherit(key);
-                else if (!value.equals(initial.get(key))
-                        || inherit.containsKey(key) && !item.explicit(key) && !item.uncertain(key))
+                else if (Boolean.TRUE.equals(inherit.get(key))) {
+                    if (!originalMode.get(key)) item.inherit(key);
+                } else if (!value.equals(initial.get(key)) || Boolean.TRUE.equals(originalMode.get(key)))
                     item.edit(key, value);
             }
             if (adding && !session.batch.add(List.of(item))) { notice("최대 20건까지 추가할 수 있습니다."); return; }
             edit.dismiss();
             render();
         }, () -> entries.entrySet().stream().anyMatch(entry -> !entry.getValue().getText().toString().equals(initial.get(entry.getKey())))
-                || inherit.entrySet().stream().anyMatch(entry -> entry.getValue().isChecked() == (item.explicit(entry.getKey()) || item.uncertain(entry.getKey()))));
+                || !inherit.equals(originalMode));
+    }
+
+    private void sectionHeading(LinearLayout parent, String label, int icon) {
+        TextView heading = text(parent, label, 16, ui.ink);
+        heading.setPadding(0, ui.dp(11), 0, ui.dp(4));
+        heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        heading.setCompoundDrawablePadding(ui.dp(8));
+        heading.setCompoundDrawablesRelative(ui.smallIcon(icon, ui.info, 20), null, null, null);
+        if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+    }
+
+    private String fallbackValue(PickupBatchItem item, String key) {
+        String common = session.batch.common(key);
+        if (!common.isEmpty()) return common;
+        return item.shared(key).isEmpty() ? PickupBatch.DEFAULTS.getOrDefault(key, "") : item.shared(key);
+    }
+
+    private String fallbackSource(PickupBatchItem item, String key) {
+        if (!session.batch.common(key).isEmpty() || !item.shared(key).isEmpty()) return "공통값";
+        return PickupBatch.DEFAULTS.containsKey(key) ? "기본값" : "미입력";
     }
 
     private static LinkedHashMap<String, String> fields(boolean common) {
@@ -283,10 +418,13 @@ public final class BatchPickupActivity extends Activity {
     }
     private LinearLayout card(LinearLayout parent) {
         LinearLayout layout = column();
-        layout.setBackground(ui.shape(ui.surface, 16, false));
-        layout.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8));
+        GradientDrawable surface = ui.shape(PAPER, 12, false);
+        surface.setStroke(ui.dp(1), BORDER);
+        layout.setBackground(surface);
+        layout.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2));
         var params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = ui.dp(12);
+        params.topMargin = ui.dp(4);
+        params.bottomMargin = ui.dp(4);
         parent.addView(layout, params);
         return layout;
     }
@@ -299,17 +437,65 @@ public final class BatchPickupActivity extends Activity {
         parent.addView(view, new LinearLayout.LayoutParams(-1, -2));
         return view;
     }
-    private Button addButton(LinearLayout parent, String label, Runnable action) {
+    private TextView metric(LinearLayout row, String label, int color) {
+        LinearLayout cell = column();
+        cell.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView value = text(cell, "", 16, color);
+        value.setGravity(Gravity.CENTER);
+        value.setTypeface(null, android.graphics.Typeface.BOLD);
+        text(cell, label, 12, MUTED).setGravity(Gravity.CENTER);
+        return value;
+    }
+    private void emptyList() {
+        var icon = new android.widget.ImageView(this);
+        icon.setImageDrawable(ui.icon(R.drawable.ui_box_add, BLUE));
+        var params = new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40));
+        params.gravity = Gravity.CENTER_HORIZONTAL;
+        params.bottomMargin = ui.dp(7);
+        list.addView(icon, params);
+        text(list, "등록된 접수 건이 없습니다.", 16, INK).setGravity(Gravity.CENTER);
+        text(list, "고객 문자를 붙여넣거나 직접 추가하세요.", 14, MUTED).setGravity(Gravity.CENTER);
+    }
+    private CheckBox checkbox(String description) {
+        CheckBox checkbox = new CheckBox(this);
+        checkbox.setMinHeight(ui.dp(48));
+        checkbox.setTextColor(INK);
+        checkbox.setButtonTintList(new ColorStateList(
+                new int[][] {{android.R.attr.state_checked}, {}}, new int[] {BLUE, MUTED}));
+        checkbox.setContentDescription(description);
+        return checkbox;
+    }
+    private Button button(LinearLayout parent, String label, int icon, int color, int fill, Runnable action) {
         Button button = new Button(this);
         button.setText(label);
-        ui.action(button, ui.info, ui.tonal, false);
-        button.setOnClickListener(v -> action.run());
+        ui.action(button, color, fill, false);
+        button.setTextSize(14);
+        button.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        button.setCompoundDrawablePadding(ui.dp(4));
+        button.setCompoundDrawablesRelative(ui.smallIcon(icon, color, 16), null, null, null);
+        button.setBackground(actionBackground(fill));
+        if (action != null) button.setOnClickListener(v -> action.run());
         var params = new LinearLayout.LayoutParams(-2, -2);
-        params.setMargins(ui.dp(2), ui.dp(3), ui.dp(2), ui.dp(3));
+        params.setMargins(ui.dp(2), ui.dp(2), ui.dp(2), ui.dp(2));
         parent.addView(button, params);
         return button;
     }
-    private void equal(LinearLayout parent, Button child) {
+    private RippleDrawable actionBackground(int fill) {
+        GradientDrawable shape = ui.shape(fill, 11, false);
+        if (fill == PAPER) shape.setStroke(ui.dp(1), BORDER);
+        return new RippleDrawable(ColorStateList.valueOf(0x222563EB), shape, ui.shape(PAPER, 11, false));
+    }
+    private void iconButton(LinearLayout parent, String label, int icon, int color, Runnable action) {
+        var button = new android.widget.ImageButton(this);
+        button.setImageDrawable(ui.smallIcon(icon, color, 19));
+        button.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        button.setContentDescription(label);
+        button.setBackground(actionBackground(android.graphics.Color.TRANSPARENT));
+        button.setOnClickListener(v -> action.run());
+        parent.addView(button, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+    }
+    private void equal(Button child) {
         var params = (LinearLayout.LayoutParams) child.getLayoutParams();
         params.width = 0;
         params.weight = 1;
