@@ -17,6 +17,7 @@ public final class BatchPickupFixtures {
         var parser = new BatchPickupParser(rules);
         verifyRecipientList(parser);
         verifyPhotoText(rules, parser);
+        verifyNames(rules, parser);
         for (int count : new int[]{2, 20, 21}) {
             var shared = parser.parse(group(count, true, false), false);
             check(shared.errors().isEmpty() && shared.items().size() == count && shared.confirmationRequired(), "shared " + count);
@@ -123,7 +124,8 @@ public final class BatchPickupFixtures {
             batch.setCommon(PickupFare.FIELD, "5250");
             for (int i = 0; i < 10; i++) {
                 var item = list.items().get(i);
-                check(item.local("r이름").equals(names[i]), "recipient name " + i);
+                String expectedName = names[i] + (i == 0 ? " 님" : i == 1 ? " 고객님" : "");
+                check(item.local("r이름").equals(expectedName), "recipient name " + i);
                 check(item.local("r전화번호1").equals(expected.get(i)), "recipient phone " + i);
                 check(item.local("r기본주소").equals("경기 시흥시 예시로 " + (101+i)), "postal excluded " + i);
                 check(item.local("r상세주소").equals(detail[i]), "preserved detail " + i);
@@ -155,7 +157,7 @@ public final class BatchPickupFixtures {
                 운임: 5,250원
                 """);
         var result = PickupText.parse(normalized, rules);
-        check("가상수하".equals(result.fields().get("r이름")), "photo recipient honorific");
+        check("가상수하 님".equals(result.fields().get("r이름")), "photo recipient honorific preserved");
         check("가상송하".equals(result.fields().get("s이름")), "photo sender alias");
         check("01000000001".equals(result.fields().get("r전화번호1"))
                 && "01000000002".equals(result.fields().get("s전화번호1")), "photo mixed phone separators");
@@ -169,6 +171,23 @@ public final class BatchPickupFixtures {
         check(singleImageList.items().size() == 2 && singleImageList.items().get(0).local("운임").equals("5250")
                 && singleImageList.items().get(0).local("상품명").equals("가상서류")
                 && singleImageList.items().get(1).local("운임").isEmpty(), "photo rows keep individual cargo");
+    }
+
+    private static void verifyNames(PickupRules rules, BatchPickupParser parser) {
+        for (String name : List.of("가상수 님", "가상수(별칭) 고객님", "남궁가상 귀하", "가상인 씨",
+                "Avery  Kim (A. Kim) 님", "(주) 예시 물류", "예시부동산", "Ａｌｅｘ　Ｋｉｍ 고객님")) {
+            String body = name + " (12345) 경기 시흥시 예시로 100 2층 010-0000-0007";
+            var bulk = parser.parse(body + "\n가상받는 님 경기 시흥시 예시로 101 3층 010-0000-0008", false);
+            check(bulk.items().size() == 2 && bulk.items().get(0).local("r이름").equals(name), "preserve bulk name " + name);
+            String labeled = "받는 사람: " + body;
+            var single = PickupText.parse(labeled, rules);
+            check(name.equals(single.fields().get("r이름")), "preserve single name " + name);
+            var imported = PickupText.parse(PickupImportText.normalized(labeled), rules);
+            check(name.equals(imported.fields().get("r이름")), "preserve photo/shared name " + name);
+            check("01000000007".equals(imported.fields().get("r전화번호1")), "phone unchanged " + name);
+        }
+        var priority = PickupText.parse("받는 사람: 가상  대표 님\n다른이름\n경기 시흥시 예시로 100\n010-0000-0007", rules);
+        check("가상  대표 님".equals(priority.fields().get("r이름")), "role name has priority and spaces stay literal");
     }
 
     private static void verifyFareAndAddress() {

@@ -224,6 +224,8 @@ final class PickupFlow {
         Node[] fields = new Node[6];
         if (!PickupInputTest.party(form, recipient ? "받는 사람" : "보내는 사람",
                 recipient ? "보내는 사람" : "받는 사람", fields, offset)) return -1;
+        int nameLimit = fields[offset].info.getMaxTextLength();
+        if (nameLimit > 0 && draft.people()[offset].length() > nameLimit) return -2;
         for (int i = offset; i < offset + 3; i++) {
             String current = contact(fields[i], i);
             if (!current.isEmpty() && !draft.people()[i].equals(current)) return -1;

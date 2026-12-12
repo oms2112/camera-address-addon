@@ -140,7 +140,7 @@ final class PickupText {
         var edits = new java.util.ArrayList<String>();
         var cargo = new java.util.ArrayList<String>();
         String role = "";
-        String normalized = source.replace((char) 160, ' ').replace((char) 12288, ' ');
+        String normalized = source;
         var boundaries = LINE_BREAK.matcher(normalized);
         int offset = 0;
         while (offset < normalized.length()) {
@@ -284,6 +284,23 @@ final class PickupText {
     private static final Pattern LINE_BREAK = Pattern.compile("\\R");
     private static final Pattern EMBEDDED_NAME = Pattern.compile("^(.*?)\\s+([가-힣]{2,5})$");
     private static final Pattern LINE_PADDING = Pattern.compile("^[,;/\\s]+|[,;/\\s]+$");
+    private static final Pattern POSTAL_AFTER_NAME = Pattern.compile("^(.*?)\\h*[（(]\\h*[0-9０-９]{5}\\h*[）)]\\h*");
+    private static final Pattern NAME_SHAPE = Pattern.compile(
+            "(?=.{1,160}$)(?=.*\\p{L})[\\p{L}\\p{M}\\p{N}\\h.·&’'()（）\\-]+");
+    private static final Pattern HONORIFIC_NAME = Pattern.compile(".*\\h+(?:고객님|님|귀하|씨)$");
+
+    static boolean nameShape(String value) {
+        return NAME_SHAPE.matcher(value).matches();
+    }
+
+    private static boolean structuredName(String text) {
+        return nameShape(text) && (HONORIFIC_NAME.matcher(text).matches()
+                || text.matches(".*[（(][\\p{L}\\p{M}\\h.·’'\\-]+[）)](?:\\h+(?:고객님|님|귀하|씨))?$"));
+    }
+
+    private static String nameBoundary(String text) {
+        return text.strip().replaceFirst("^[:,;/]+\\h*|\\h*[:,;/]+$", "").strip();
+    }
 
     private record NameCandidate(String value, String type, Piece piece) {}
     private record LooseParty(Map<String, String> fields, Set<String> uncertain, boolean ambiguous,
@@ -330,21 +347,48 @@ final class PickupText {
             var phones = rules.pattern("PHONE").matcher(line);
             var rest = new StringBuffer();
             var numbers = new java.util.LinkedHashSet<String>();
+            boolean phoneBeforeName = false;
             while (phones.find()) {
                 String digits = normalizedPhone(phones.group());
                 if (!digits.isEmpty()) {
+                    if (numbers.isEmpty()) phoneBeforeName = line.substring(0, phones.start()).matches("[\\h(（,.:;]*");
                     numbers.add(digits);
                     phones.appendReplacement(rest, " ");
                 }
             }
             phones.appendTail(rest);
+            String originalContact = numbers.isEmpty() ? line : nameBoundary(rest.toString().replaceAll("[（(]\\h*[）)]", ""));
             String remaining = numbers.isEmpty() ? line : trimContactPart(rest.toString().replaceAll(" {2,}", " "));
             boolean labeledName = key.matches("성명|이름");
             String nameType = labeledName ? "label" : piece.roleHeader() ? "role" : "phoneLine";
+            boolean trustedName = labeledName || piece.roleHeader();
+            boolean postalName = false;
+            var postal = POSTAL_AFTER_NAME.matcher(originalContact);
+            if (!addressLabel && !phoneLabel && postal.find() && nameShape(postal.group(1).strip())
+                    && !REGION.matcher(originalContact).find()
+                    && (postal.end() == originalContact.length()
+                    || REGION.matcher(originalContact.substring(postal.end())).find())) {
+                candidates.add(new NameCandidate(postal.group(1).strip(), nameType, piece));
+                remaining = originalContact.substring(postal.end());
+                postalName = true;
+            }
+            if (!postalName && !addressLabel && !phoneLabel && !REGION_SEARCH.matcher(remaining).find()
+                    && (structuredName(originalContact)
+                    || trustedName && (!phoneBeforeName || !originalContact.endsWith("."))
+                            && nameShape(originalContact) && !cargoEvidence(originalContact)
+                            && !originalContact.matches(".*(?:입니다|습니다|세요|주소|연락처)$")
+                            && (!DETAIL_HINT.matcher(originalContact).find() || originalContact.matches(".*(?:상사|물류|회사|유통|주식회사|센터|상회|상점|부동산|마트|상가)$")))
+                    && (trustedName || !numbers.isEmpty() || contactContext)) {
+                candidates.add(new NameCandidate(originalContact, nameType, piece));
+                remaining = "";
+            }
             var area = REGION_SEARCH.matcher(remaining);
             if (area.find() && area.start() > 0) {
-                String candidate = trimContactPart(remaining.substring(0, area.start()));
-                if (contactName(candidate)) {
+                var rawArea = REGION_SEARCH.matcher(originalContact);
+                String candidate = nameBoundary(rawArea.find() && rawArea.start() > 0
+                        ? originalContact.substring(0, rawArea.start()) : remaining.substring(0, area.start()));
+                if (contactName(candidate) || structuredName(candidate)
+                        || trustedName && nameShape(candidate) && !cargoEvidence(candidate)) {
                     candidates.add(new NameCandidate(candidate, nameType, piece));
                     remaining = remaining.substring(area.start());
                 }
@@ -445,7 +489,9 @@ final class PickupText {
 
     private java.util.Set<String> chooseNames(java.util.List<NameCandidate> candidates, String role, boolean explicit) {
         var names = new java.util.LinkedHashSet<String>();
-        var order = rules.context.nameOrder();
+        var order = new java.util.ArrayList<String>(rules.context.nameOrder());
+        order.remove("role");
+        order.add(Math.min(Math.max(0, order.indexOf("label") + 1), order.size()), "role");
         int best = order.size();
         for (NameCandidate candidate : candidates) {
             if (rules.context.nameExclude().contains(candidate.value())) continue;

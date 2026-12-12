@@ -212,6 +212,10 @@ final class PickupAddressTest {
                 Node group = party(form, receiving);
                 if (PickupFlow.addressPhase() && form != null) {
                     int contact = PickupFlow.enterParty(form, receiving);
+                    if (contact == -2) {
+                        pause("이름이 스마일 마스터 입력 한도를 넘습니다. 원문을 자르지 않았습니다. 이름을 직접 확인하세요.");
+                        return;
+                    }
                     if (contact < 0) {
                         pause("이름·전화번호가 가려졌거나 기존 값이 다릅니다. 입력칸을 확인한 뒤 재개하세요.");
                         return;

@@ -40,7 +40,8 @@ import java.util.concurrent.Executors;
 /** Photo editor and offline recognition, with no access to orders or automation. */
 public final class PickupPhotoActivity extends Activity {
     private static final int CAMERA = 841, PICK = 842;
-    private static final int LIMIT_BYTES = 16 * 1024 * 1024, MAX_SIDE = 2560;
+    private static final int LIMIT_BYTES = 16 * 1024 * 1024, PREVIEW_SIDE = 1600, OCR_SIDE = 4096;
+    private static final int OCR_PIXELS = 7_000_000;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private final ArrayDeque<Uri> queue = new ArrayDeque<>();
     private final ArrayList<String> results = new ArrayList<>();
@@ -54,6 +55,12 @@ public final class PickupPhotoActivity extends Activity {
     private File cameraFile;
     private boolean destroyed, busy, offeringReview;
     private int total, position, failed, generation;
+    private int quarterTurns;
+    private final java.util.EnumMap<PickupOcrPreprocess.Mode, String> variants =
+            new java.util.EnumMap<>(PickupOcrPreprocess.Mode.class);
+    private final java.util.EnumMap<PickupOcrPreprocess.Mode, Long> durations =
+            new java.util.EnumMap<>(PickupOcrPreprocess.Mode.class);
+    private PickupOcrPreprocess.Mode displayed;
 
     static Intent intent(Context context, boolean camera) {
         return new Intent(context, PickupPhotoActivity.class).putExtra("pickup.camera", camera);
@@ -225,7 +232,7 @@ public final class PickupPhotoActivity extends Activity {
         int id = ++generation;
         WORKER.execute(() -> {
             Bitmap decoded;
-            try { decoded = decode(uri); }
+            try { decoded = decode(uri, PREVIEW_SIDE, PREVIEW_SIDE * PREVIEW_SIDE); }
             catch (IOException | RuntimeException failure) { decoded = null; }
             Bitmap ready = decoded;
             runOnUiThread(() -> {
@@ -238,7 +245,7 @@ public final class PickupPhotoActivity extends Activity {
         });
     }
 
-    private Bitmap decode(Uri uri) throws IOException {
+    private Bitmap decode(Uri uri, int maxSide, int maxPixels) throws IOException {
         if (!"content".equals(uri.getScheme())) throw new IOException();
         var resolver = getContentResolver();
         String type = resolver.getType(uri);
@@ -258,7 +265,8 @@ public final class PickupPhotoActivity extends Activity {
             return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes)), (decoder, info, source) -> {
                 int w = info.getSize().getWidth(), h = info.getSize().getHeight();
                 if (w < 1 || h < 1 || w > 30_000 || h > 30_000) throw new IllegalArgumentException();
-                double factor = Math.min(1d, (double) MAX_SIDE / Math.max(w, h));
+                double factor = Math.min(1d, Math.min((double)maxSide / Math.max(w, h),
+                        Math.sqrt((double)maxPixels / ((long)w * h))));
                 decoder.setTargetSize(Math.max(1, (int)(w * factor)), Math.max(1, (int)(h * factor)));
                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             });
@@ -270,7 +278,9 @@ public final class PickupPhotoActivity extends Activity {
             throw new IOException();
         var options = new BitmapFactory.Options();
         options.inSampleSize = 1;
-        while (Math.max(bounds.outWidth, bounds.outHeight) / options.inSampleSize > MAX_SIDE) options.inSampleSize *= 2;
+        while (Math.max(bounds.outWidth, bounds.outHeight) / options.inSampleSize > maxSide
+                || (long)(bounds.outWidth / options.inSampleSize) * (bounds.outHeight / options.inSampleSize) > maxPixels)
+            options.inSampleSize *= 2;
         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         if (bitmap == null) throw new IOException();
         try {
@@ -304,13 +314,26 @@ public final class PickupPhotoActivity extends Activity {
         preview.setVisibility(image == null ? View.GONE : View.VISIBLE);
         preview.invalidate();
         if (image != null) {
-            button("문자 인식", true, this::recognize);
+            button("원본·보정 비교 인식", true, () -> recognize(PickupOcrPreprocess.Mode.CONTRAST));
+            button("원본 인식", false, () -> recognize(PickupOcrPreprocess.Mode.ORIGINAL));
+            button("흑백 보정 인식", false, () -> recognize(PickupOcrPreprocess.Mode.BINARY));
+            button("사진 확대", false, () -> preview.zoom(1.35f));
+            button("사진 축소", false, () -> preview.zoom(1 / 1.35f));
+            button("사진 이동 모드", false, () -> {
+                preview.panMode = true;
+                status.setText(step("이동 모드 · 사진을 드래그하세요."));
+            });
+            button("영역 선택 모드", false, () -> {
+                preview.panMode = false;
+                status.setText(step("영역 선택 모드 · 인식할 글씨를 드래그하세요."));
+            });
             button("오른쪽으로 회전", false, () -> {
                 Matrix rotation = new Matrix();
                 rotation.setRotate(90);
                 Bitmap original = image;
                 image = Bitmap.createBitmap(original, 0, 0, original.getWidth(), original.getHeight(), rotation, true);
                 if (image != original) original.recycle();
+                quarterTurns = (quarterTurns + 1) % 4;
                 preview.reset();
             });
             button("잘라낼 영역 초기화", false, preview::reset);
@@ -329,49 +352,100 @@ public final class PickupPhotoActivity extends Activity {
         if (capture) camera(); else pick();
     }
 
-    private void recognize() {
-        if (busy || image == null) return;
-        var crop = preview.selection;
-        int x = Math.max(0, (int)(crop.left * image.getWidth()));
-        int y = Math.max(0, (int)(crop.top * image.getHeight()));
-        int w = Math.min(image.getWidth() - x, (int)Math.ceil(crop.width() * image.getWidth()));
-        int h = Math.min(image.getHeight() - y, (int)Math.ceil(crop.height() * image.getHeight()));
-        if (w < 16 || h < 16) { status.setText(step("인식할 영역을 더 넓게 선택하세요.")); return; }
-        Bitmap section = Bitmap.createBitmap(image, x, y, w, h);
-        if (section == image) section = image.copy(Bitmap.Config.ARGB_8888, false);
-        if (section == null) { status.setText(step("사진을 처리하지 못했습니다.")); return; }
-        int id = ++generation;
-        setBusy("문자 인식 중");
-        final Bitmap input = section;
+    private void recognize(PickupOcrPreprocess.Mode selected) {
+        if (busy || image == null || current == null) return;
+        variants.clear();
+        durations.clear();
+        displayed = null;
+        RectF crop = new RectF(preview.selection);
+        if (crop.width() * image.getWidth() < 12 || crop.height() * image.getHeight() < 12) {
+            status.setText(step("인식할 영역을 더 넓게 선택하세요."));
+            return;
+        }
+        readVariant(++generation, current, quarterTurns, crop, PickupOcrPreprocess.Mode.ORIGINAL, selected);
+    }
+
+    private void readVariant(int id, Uri uri, int turn, RectF crop, PickupOcrPreprocess.Mode mode,
+                             PickupOcrPreprocess.Mode selected) {
+        setBusy(mode == PickupOcrPreprocess.Mode.ORIGINAL ? "원본 문자 인식 중" : "사진 보정 및 문자 인식 중");
+        long started = android.os.SystemClock.elapsedRealtime();
+        WORKER.execute(() -> {
+            Bitmap bitmap = null;
+            try {
+                bitmap = decode(uri, OCR_SIDE, OCR_PIXELS);
+                android.graphics.Matrix rotation = new Matrix();
+                rotation.setRotate(turn * 90f);
+                bitmap = own(bitmap, turn == 0 ? bitmap :
+                        Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), rotation, true));
+                int w = bitmap.getWidth(), h = bitmap.getHeight();
+                int x = Math.min(w - 1, (int)(crop.left * w)), y = Math.min(h - 1, (int)(crop.top * h));
+                int width = Math.min(w - x, (int)Math.ceil(crop.width() * w));
+                int height = Math.min(h - y, (int)Math.ceil(crop.height() * h));
+                if (width < 16 || height < 16) throw new IOException();
+                bitmap = own(bitmap, Bitmap.createBitmap(bitmap, x, y, width, height));
+                bitmap = own(bitmap, PickupOcrPreprocess.apply(bitmap, mode, crop.width() < .995 || crop.height() < .995));
+            } catch (IOException | RuntimeException failure) {
+                if (bitmap != null) bitmap.recycle();
+                bitmap = null;
+            }
+            Bitmap toRead = bitmap;
+            runOnUiThread(() -> {
+                if (destroyed || id != generation) { if (toRead != null) toRead.recycle(); return; }
+                java.util.function.Consumer<String> done = raw -> {
+                    if (destroyed || id != generation) return;
+                    durations.put(mode, android.os.SystemClock.elapsedRealtime() - started);
+                    if (raw != null && !raw.isBlank()) variants.put(mode, raw);
+                    if (mode == PickupOcrPreprocess.Mode.ORIGINAL && selected != mode) {
+                        readVariant(id, uri, turn, crop, selected, selected);
+                    } else {
+                        busy = false;
+                        if (variants.isEmpty()) showPreview("분석 실패 · 영역을 좁혀 다시 시도하거나 외부 OCR의 문자 공유·복사를 이용하세요.");
+                        else review(variants.containsKey(PickupOcrPreprocess.Mode.ORIGINAL) ? PickupOcrPreprocess.Mode.ORIGINAL : mode);
+                    }
+                };
+                if (toRead == null) done.accept(null);
+                else runOcr(toRead, done);
+            });
+        });
+    }
+
+    private static Bitmap own(Bitmap old, Bitmap next) {
+        if (old != next) old.recycle();
+        return next;
+    }
+
+    private static void runOcr(Bitmap input, java.util.function.Consumer<String> done) {
         try {
             var recognizer = TextRecognition.getClient(new KoreanTextRecognizerOptions.Builder().build());
             try {
                 recognizer.process(InputImage.fromBitmap(input, 0)).addOnCompleteListener(task -> {
                     recognizer.close();
                     input.recycle();
-                    if (destroyed || id != generation) return;
-                    busy = false;
-                    if (!task.isSuccessful() || task.getResult().getText().isBlank())
-                        showPreview("분석 실패 · 회전하거나 영역을 바꿔 다시 인식하세요.");
-                    else review(task.getResult().getText());
+                    done.accept(task.isSuccessful() ? task.getResult().getText() : null);
                 });
-            } catch (RuntimeException failure) {
-                recognizer.close();
-                throw failure;
-            }
-        } catch (RuntimeException unavailable) {
-            input.recycle();
-            busy = false;
-            showPreview("문자 인식을 시작하지 못했습니다.");
-        }
+                return;
+            } catch (RuntimeException failure) { recognizer.close(); }
+        } catch (RuntimeException ignored) {}
+        input.recycle();
+        done.accept(null);
     }
 
-    private void review(String raw) {
+    private void review(PickupOcrPreprocess.Mode mode) {
         offeringReview = true;
-        status.setText(step("분석 완료 · 이름, 전화번호, 주소를 사진과 비교해 수정하세요."));
-        review.setText(raw);
+        if (displayed != null) variants.put(displayed, review.getText().toString());
+        displayed = mode;
+        String type = mode == PickupOcrPreprocess.Mode.ORIGINAL ? "원본" : mode == PickupOcrPreprocess.Mode.BINARY ? "흑백" : "보정";
+        status.setText(step(type + " 인식 결과 · " + durations.getOrDefault(mode, 0L)
+                + "ms\n이름·전화번호·주소를 사진과 대조하세요."));
+        review.setText(variants.get(mode));
         review.setVisibility(View.VISIBLE);
         controls.removeAllViews();
+        for (var alternative : PickupOcrPreprocess.Mode.values()) {
+            if (alternative != mode && variants.containsKey(alternative)) button(
+                    alternative == PickupOcrPreprocess.Mode.ORIGINAL ? "원본 결과 보기"
+                            : alternative == PickupOcrPreprocess.Mode.BINARY ? "흑백 결과 보기" : "보정 결과 보기",
+                    false, () -> review(alternative));
+        }
         button(queue.isEmpty() ? "이 문자 확인" : "확인하고 다음 사진", true, () -> {
             String value = PickupImportText.normalized(review.getText().toString());
             int length = results.stream().mapToInt(String::length).sum() + value.length() + results.size() * 5;
@@ -404,6 +478,10 @@ public final class PickupPhotoActivity extends Activity {
         if (image != null) { image.recycle(); image = null; }
         if (cameraFile != null && current != null && current.equals(cameraUri())) cleanCamera();
         preview.reset();
+        quarterTurns = 0;
+        variants.clear();
+        durations.clear();
+        displayed = null;
         preview.setVisibility(View.GONE);
         review.setText("");
         review.setVisibility(View.GONE);
@@ -441,19 +519,30 @@ public final class PickupPhotoActivity extends Activity {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final RectF display = new RectF();
         final RectF selection = new RectF(0, 0, 1, 1);
-        private float ax, ay;
+        private float ax, ay, zoom = 1f, dx, dy;
+        private boolean panMode;
         CropView(Context context) {
             super(context);
             setBackgroundColor(0xFFE2E8F0);
             setContentDescription("사진 미리보기 및 인식 영역 선택");
         }
-        void reset() { selection.set(0, 0, 1, 1); invalidate(); }
+        void reset() {
+            selection.set(0, 0, 1, 1);
+            zoom = 1; dx = dy = 0; panMode = false;
+            invalidate();
+        }
+        void zoom(float factor) {
+            zoom = Math.max(1, Math.min(4, zoom * factor));
+            invalidate();
+        }
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             if (image == null || image.isRecycled()) return;
-            float scale = Math.min((float)getWidth() / image.getWidth(), (float)getHeight() / image.getHeight());
+            float scale = zoom * Math.min((float)getWidth() / image.getWidth(), (float)getHeight() / image.getHeight());
             float w = image.getWidth() * scale, h = image.getHeight() * scale;
-            float x = (getWidth() - w) / 2, y = (getHeight() - h) / 2;
+            float maxX = Math.max(0, (w - getWidth()) / 2), maxY = Math.max(0, (h - getHeight()) / 2);
+            dx = Math.max(-maxX, Math.min(maxX, dx)); dy = Math.max(-maxY, Math.min(maxY, dy));
+            float x = (getWidth() - w) / 2 + dx, y = (getHeight() - h) / 2 + dy;
             display.set(x, y, x + w, y + h);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.WHITE);
@@ -472,15 +561,21 @@ public final class PickupPhotoActivity extends Activity {
                 case MotionEvent.ACTION_DOWN:
                     if (!display.contains(event.getX(), event.getY())) return false;
                     getParent().requestDisallowInterceptTouchEvent(true);
-                    ax = x; ay = y; return true;
+                    ax = panMode ? event.getX() : x; ay = panMode ? event.getY() : y; return true;
                 case MotionEvent.ACTION_MOVE:
-                    selection.set(Math.min(ax, x), Math.min(ay, y), Math.max(ax, x), Math.max(ay, y));
+                    if (panMode) {
+                        dx += event.getX() - ax; dy += event.getY() - ay;
+                        ax = event.getX(); ay = event.getY();
+                    } else selection.set(Math.min(ax, x), Math.min(ay, y), Math.max(ax, x), Math.max(ay, y));
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     getParent().requestDisallowInterceptTouchEvent(false);
-                    if (Math.abs(ax - x) < .015f || Math.abs(ay - y) < .015f) reset();
+                    if (!panMode && (Math.abs(ax - x) < .015f || Math.abs(ay - y) < .015f)) {
+                        selection.set(0, 0, 1, 1);
+                        invalidate();
+                    }
                     performClick();
                     return true;
                 default: return true;

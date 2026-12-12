@@ -8,13 +8,11 @@ import java.util.regex.Pattern;
 /** Conservative recovery for role-free contact lists. It never assigns sender or cargo fields. */
 final class PickupRecipientList {
     record Parsed(List<PickupBatchItem> items, boolean needsReview) {}
-    private static final Pattern POSTAL = Pattern.compile("\\(\\h*[0-9]{5}\\h*\\)");
+    private static final Pattern POSTAL = Pattern.compile("[（(]\\h*[0-9０-９]{5}\\h*[）)]");
     private static final Pattern POSTAL_COLUMN = Pattern.compile("(?<=\\t)\\h*([0-9]{5})\\h*(?=\\t)");
     private static final Pattern TABLE_HEADER = Pattern.compile(
             "^(?:(?:수하인명?|수령인명?|수취인명?|받는\\s*사람|이름|성명|우편번호|기본주소|주소|상세주소|전화번호|연락처)\\s*){2,}$");
     private static final Pattern TOKEN = Pattern.compile("(?<![\\p{L}\\p{N}])[가-힣]{2,12}(?=\\s)");
-    private static final Pattern NAME = Pattern.compile(
-            "[\\p{L}][\\p{L} .’'\\-]{0,39}(?:\\h*\\([\\p{L}][\\p{L} .’'\\-]{0,39}\\))?");
     private static final Pattern NAME_LABEL = Pattern.compile("^(?:이름|성명)\\h*[:：=]\\h*");
     private static final Pattern ADDRESS_LABEL = Pattern.compile("^(?:기본\\h*)?주소\\h*[:：=]\\h*");
     private static final Pattern PHONE_LABEL = Pattern.compile("^(?:전화번호[12]?|연락처[12]?|휴대폰)\\h*[:：=]\\h*");
@@ -131,8 +129,8 @@ final class PickupRecipientList {
     }
 
     private static Line read(String raw, PickupRules rules) {
-        String text = PickupAddress.plain(POSTAL_COLUMN.matcher(raw).replaceAll("($1)"));
-        if (text.isEmpty() || TABLE_HEADER.matcher(text).matches())
+        String text = POSTAL_COLUMN.matcher(raw).replaceAll("($1)").strip();
+        if (text.isEmpty() || isTableHeader(text))
             return new Line("", "", "", "", "", false, false, false, true, "");
         if (DETAIL_LABEL.matcher(text).find())
             return new Line("", "", "", DETAIL_LABEL.matcher(text).replaceFirst(""), "", false, false, false, false, "");
@@ -149,17 +147,18 @@ final class PickupRecipientList {
         int start = -1, end = -1;
         boolean phoneConflict = false;
         while (phones.find()) {
-            String digits = PickupText.normalizedPhone(phones.group());
+            String digits = PickupText.normalizedPhone(phones.group().replaceAll("\\h", " "));
             if (digits.isEmpty() || (phones.end() < text.length() && "동층호".indexOf(text.charAt(phones.end())) >= 0)) continue;
             if (start >= 0) { phoneConflict = true; break; }
             phone = digits; start = phones.start(); end = phones.end();
         }
-        if (start >= 0) text = (text.substring(0, start) + " " + text.substring(end)).trim();
+        if (start >= 0) text = (text.substring(0, start) + " " + text.substring(end))
+                .replaceAll("[（(]\\h*[）)]", "").trim();
         int addressAt = addressStart(text, rules);
         // A zip after a plausible name identifies the end of the name column, not an address token.
         var postalPrefix = POSTAL.matcher(text);
         if (postalPrefix.find() && (addressAt < 0 || postalPrefix.start() <= addressAt)
-                && name(PickupImportText.withoutHonorific(clean(text.substring(0, postalPrefix.start()))), rules, true, named)) {
+                && name(text.substring(0, postalPrefix.start()).strip(), rules, true, named)) {
             int afterPostal = addressStart(text.substring(postalPrefix.end()), rules);
             if (afterPostal >= 0) addressAt = postalPrefix.end() + afterPostal;
         }
@@ -167,13 +166,13 @@ final class PickupRecipientList {
         var zip = POSTAL.matcher(head);
         boolean postal = zip.find();
         if (postal) head = zip.replaceAll(" ");
-        head = PickupImportText.withoutHonorific(clean(head).replaceAll("\\s+", " "));
+        head = head.strip();
         boolean possibleName = name(head, rules, postal, named);
         String name = possibleName && (addressAt < 0 || addressAt > 0) ? head : "";
         String base = "", detail = "";
         boolean addressReview = false;
         if (addressAt >= 0) {
-            String rawAddress = clean(text.substring(addressAt));
+            String rawAddress = PickupAddress.plain(clean(text.substring(addressAt)));
             var matched = rules.pattern("ADDRESS").matcher(rawAddress);
             if (matched.matches()) {
                 base = rules.normalizeAddress(STREET_NUMBER.matcher(matched.group(1).trim()).replaceAll("$1 "));
@@ -201,7 +200,7 @@ final class PickupRecipientList {
             String candidate = token.group();
             boolean province = !PickupAddress.provinceName(candidate).isEmpty();
             if (!province && !candidate.matches(".*[시군구]")) continue;
-            var address = rules.pattern("ADDRESS").matcher(clean(text.substring(token.start())));
+            var address = rules.pattern("ADDRESS").matcher(PickupAddress.plain(clean(text.substring(token.start()))));
             if (address.matches() && PickupAddress.parse(address.group(1)) != null) return token.start();
             if (province && fallback < 0) fallback = token.start();
         }
@@ -210,11 +209,10 @@ final class PickupRecipientList {
 
     private static boolean name(String text, PickupRules rules, boolean postal, boolean labeled) {
         String primary = text.replaceFirst("\\h*\\([^)]*\\)$", "");
-        if (!NAME.matcher(text).matches() || rules.context.nameExclude().contains(text)
-                || (!labeled && (primary.matches(".*(?:아파트|빌라|빌딩|오피스텔|건물|부동산|상점|상회|마트)$")
-                        || primary.length() > 3 && primary.endsWith("상가")
-                        || primary.matches(".*[가-힣]+(?:동|읍|면|리)\\s*$") && primary.contains(" ")
-                        || !postal && primary.length() > 3 && DETAIL.matcher(primary).matches())))
+        if (!PickupText.nameShape(text) || rules.context.nameExclude().contains(text)
+                || (!labeled && (primary.matches(".*(?:아파트|빌라|빌딩|오피스텔|건물)$")
+                        || !postal && (primary.matches(".*[가-힣]+(?:동|읍|면|리)\\s*$") && primary.contains(" ")
+                        || primary.length() > 3 && DETAIL.matcher(primary).matches()))))
             return false;
         return !text.matches(".*(?:습니다|세요|할게요|부탁|주소|연락처|택배|배송)$");
     }
