@@ -1,0 +1,127 @@
+package org.delivery.overlaytest;
+
+import android.content.Context;
+import android.database.sqlite.SQLiteDatabase;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
+
+final class OfflineAddressDb {
+    static final String REGION = "offlineScanAddressRegion";
+    static final String[] NAMES = {"서울", "경기", "인천", "강원", "충북", "충남", "대전", "세종",
+            "전북", "전남·광주", "경북", "경남", "대구", "부산", "울산", "제주"};
+    private static final String[] IDS = {"seoul", "gyunggi", "incheon", "gangwon", "chungbuk",
+            "chungnam", "daejeon", "sejong", "jeonbuk", "jeonnamgwangju", "gyeongbuk",
+            "gyeongnam", "daegu", "busan", "ulsan", "jeju"};
+    private static final String VERSION = "202611";
+    private static final long MAX_DB_BYTES = 400_000_000;
+    private static final Pattern BUILDING = Pattern.compile(
+            "(?<![가-힣A-Za-z0-9])([가-힣A-Za-z0-9·]+?(대로|번길|로|길|동|리|가))\\s*"
+                    + "((?:산|지하)\\s*)?[0-9]{1,6}+(?:\\s*-\\s*[0-9]{1,6}+)?+"
+                    + "(?![0-9-]|\\s*번길|\\s*[동층호](?=\\s|[0-9]|$))");
+    private static final Pattern AREA = Pattern.compile("(?:[가-힣]+[시도군구읍면]\\s+)+$");
+    private static final Pattern DISPLAY_PREFIX = Pattern.compile(
+            "^(?:[가-힣]+(?:특별자치시|특별자치도|특별시|광역시)|경기도|강원도|충청북도|충청남도"
+                    + "|전라북도|전라남도|경상북도|경상남도|제주도)\\s+(?:[가-힣]+[시군구]\\s+)*");
+
+    record AddressPair(String road, String parcel) {
+        String bannerText() {
+            return "도로명  " + DISPLAY_PREFIX.matcher(road).replaceFirst("")
+                    + "\n지번  " + DISPLAY_PREFIX.matcher(parcel).replaceFirst("");
+        }
+    }
+
+    static boolean ready(Context context, int region) {
+        return region >= 0 && region < IDS.length && file(context, region).isFile();
+    }
+
+    private static File file(Context context, int region) {
+        return new File(context.getNoBackupFilesDir(), "address-" + VERSION + "-" + IDS[region] + ".sqlite");
+    }
+
+    static void download(Context context, int region) throws IOException {
+        if (ready(context, region)) return;
+        File target = file(context, region);
+        File staging = File.createTempFile("address-", ".tmp", target.getParentFile());
+        HttpURLConnection connection = null;
+        try {
+            String base = "https://github.com/oms2112/camera-address-addon/releases/download/address-db-"
+                    + VERSION + "/";
+            connection = (HttpURLConnection) new URL(base + IDS[region] + ".sqlite.gz").openConnection();
+            connection.setConnectTimeout(10_000);
+            connection.setReadTimeout(20_000);
+            if (connection.getResponseCode() != 200) throw new IOException("HTTP " + connection.getResponseCode());
+            try (var input = new GZIPInputStream(connection.getInputStream());
+                 var output = new FileOutputStream(staging)) {
+                byte[] buffer = new byte[65536];
+                long total = 0;
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    total += count;
+                    if (total > MAX_DB_BYTES) throw new IOException("Database exceeds size limit");
+                    output.write(buffer, 0, count);
+                }
+            }
+            try (var database = SQLiteDatabase.openDatabase(staging.toString(), null, SQLiteDatabase.OPEN_READONLY);
+                 var check = database.rawQuery("SELECT road, parcel FROM address LIMIT 1", null)) {
+                if (database.getVersion() != 1 || !check.moveToFirst()) throw new IOException("Invalid address database");
+            }
+            if (!staging.renameTo(target)) throw new IOException("Could not save address database");
+        } finally {
+            if (connection != null) connection.disconnect();
+            staging.delete();
+        }
+    }
+
+    static AddressPair lookup(Context context, int region, String raw) {
+        if (!ready(context, region)) return null;
+        try (var db = SQLiteDatabase.openDatabase(file(context, region).toString(), null,
+                SQLiteDatabase.OPEN_READONLY)) {
+            var token = BUILDING.matcher(raw);
+            AddressPair resolved = null;
+            while (token.find()) {
+                String key = compact(token.group());
+                var area = AREA.matcher(raw.substring(0, token.start()));
+                String qualifier = area.find() ? compact(area.group()) : "";
+                boolean road = switch (token.group(2)) {
+                    case "대로", "번길", "로", "길" -> true;
+                    default -> false;
+                };
+                String query = road
+                        ? "SELECT DISTINCT road, parcel FROM address WHERE road_key=? AND primary_parcel=1 LIMIT 201"
+                        : "SELECT DISTINCT road, parcel FROM address WHERE parcel_key=? LIMIT 201";
+                try (var rows = db.rawQuery(query, new String[]{key})) {
+                    if (rows.getCount() > 200) continue;
+                    AddressPair match = null;
+                    while (rows.moveToNext()) {
+                        String roadAddress = rows.getString(0);
+                        String parcelAddress = rows.getString(1);
+                        if (!qualifier.isEmpty() && !compact(road ? roadAddress : parcelAddress).contains(qualifier)) continue;
+                        AddressPair next = new AddressPair(roadAddress, parcelAddress);
+                        if (match != null && !match.equals(next)) {
+                            match = null;
+                            break;
+                        }
+                        match = next;
+                    }
+                    if (match == null) continue;
+                    if (resolved != null && !resolved.equals(match)) return null;
+                    resolved = match;
+                }
+            }
+            return resolved;
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+    }
+
+    private static String compact(String value) {
+        return value.replaceAll("\\s+", "");
+    }
+
+    private OfflineAddressDb() {}
+}

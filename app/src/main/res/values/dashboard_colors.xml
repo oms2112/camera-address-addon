@@ -1,0 +1,16 @@
+<resources>
+    <color name="dashboard_background">#F4F6F8</color>
+    <color name="dashboard_surface">#FFFFFF</color>
+    <color name="dashboard_ink">#111827</color>
+    <color name="dashboard_muted">#475569</color>
+    <color name="dashboard_outline">#D6DDE4</color>
+    <color name="dashboard_tonal">#EAF0F5</color>
+    <color name="dashboard_accent">#C8202C</color>
+    <color name="dashboard_info">#2563EB</color>
+    <color name="dashboard_warning">#D97706</color>
+    <color name="dashboard_address_tile">#FCE9EC</color>
+    <color name="dashboard_memo_tile">#EAF1FF</color>
+    <color name="dashboard_error_tile">#FFF2DF</color>
+    <color name="dashboard_contact_tile">#FFF5CD</color>
+    <color name="dashboard_dismiss_tile">#ECEFF2</color>
+</resources>

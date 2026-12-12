@@ -1,0 +1,12 @@
+<resources>
+    <color name="badge_on_fill">#DCFCE7</color>
+    <color name="badge_on_ink">#15803D</color>
+    <color name="badge_partial_fill">#FEF3C7</color>
+    <color name="badge_partial_ink">#B45309</color>
+    <color name="badge_off_fill">#F1F5F9</color>
+    <color name="badge_off_ink">#64748B</color>
+    <color name="permission_on_fill">#D1FAE5</color>
+    <color name="permission_on_ink">#065F46</color>
+    <color name="permission_off_fill">#FEE2E2</color>
+    <color name="permission_off_ink">#991B1B</color>
+</resources>

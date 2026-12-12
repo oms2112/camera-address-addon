@@ -1,0 +1,2 @@
+parser/*.json -text
+app/src/main/assets/parser/*.json -text

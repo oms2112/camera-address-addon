@@ -1,0 +1,846 @@
+package org.delivery.overlaytest;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.accessibility.AccessibilityManager;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.widget.Button;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+public final class MainActivity extends Activity {
+    private static final int ACTIVE_MINT = 0xFF6EE7B7;
+    private static final int BACKUP_SETTINGS = 4202;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private SharedPreferences settings;
+    private TextView status;
+    private TextView detail;
+    private TextView failure;
+    private Button setup;
+    private DashboardUi ui;
+    private TextView licenseStatus;
+    private android.graphics.drawable.Drawable activeIcon;
+    private Switch toggle;
+    private Button accessibilityStatus;
+    private Button notificationStatus;
+    private Button recoveryStatusButton;
+    private final java.util.List<FeatureBadge> featureBadges = new java.util.ArrayList<>();
+    private record FeatureBadge(TextView label, java.util.function.IntSupplier active, int total) {}
+    private boolean updating;
+    private final GitHubUpdates githubUpdates = new GitHubUpdates(this);
+    private final Runnable refresh = new Runnable() {
+        @Override public void run() {
+            updateState();
+            handler.postDelayed(this, 500);
+        }
+    };
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (state == null) getWindow().getDecorView().post(this::requestBatteryExemption);
+        ui = new DashboardUi(this);
+        settings = AddonState.preferences(this);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(ui.background);
+        LinearLayout body = column();
+        body.setPadding(dp(16), dp(4), dp(16), dp(12));
+        scroll.addView(body);
+        setContentView(scroll);
+
+        LinearLayout hero = column();
+        hero.setPadding(0, 0, 0, 0);
+
+        body.addView(hero);
+        ImageView camera = new ImageView(this);
+        camera.setImageResource(R.drawable.ui_camera);
+        camera.setColorFilter(ui.accent);
+        LinearLayout heroRow = new LinearLayout(this);
+        heroRow.setGravity(Gravity.CENTER_VERTICAL);
+        hero.addView(heroRow);
+        heroRow.addView(camera, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        TextView title = label("카메라 주소 애드온", 22, ui.ink, true);
+        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        LinearLayout heading = column();
+        heading.setPadding(dp(12), 0, 0, 0);
+        heading.addView(title);
+        heading.addView(label("LOTTE DELIVERY ASSIST", 12, ui.muted, true));
+        heroRow.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        Button help = new Button(this);
+        help.setText("도움말");
+        ui.action(help, ui.ink, android.graphics.Color.TRANSPARENT, false);
+        help.setMaxWidth(dp(88));
+        help.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle("사용 방법")
+                .setMessage("애드온을 켠 뒤 스마일 마스터에서 배송지를 선택하고 사진촬영/서명 카메라를 여세요. "
+                        + "선택한 배송지의 주소가 카메라 상단에 표시됩니다.")
+                .setPositiveButton("닫기", null).show());
+        heroRow.addView(help, new LinearLayout.LayoutParams(-2, -2));
+        title.setOnLongClickListener(view -> {
+            StringBuilder examples = new StringBuilder("실제 배송 정보 없이 확인하는 예시입니다.\n");
+            for (CaptureIssue issue : CaptureIssue.values()) examples.append("\n• ").append(issue.message);
+            new AlertDialog.Builder(this).setTitle("실패 안내 미리보기")
+                    .setMessage(examples).setPositiveButton("닫기", null).show();
+            return true;
+        });
+
+        LinearLayout panel = column();
+        panel.setPadding(dp(12), dp(4), dp(12), dp(8));
+        panel.setBackground(ui.shape(DashboardUi.NAVY, 16, false));
+        place(body, panel, 12);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        panel.addView(row);
+        status = label("꺼짐", 18, DashboardUi.ON_NAVY, true);
+        status.setCompoundDrawablePadding(dp(6));
+        activeIcon = ui.icon(R.drawable.ui_check, ACTIVE_MINT);
+        row.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        toggle = new Switch(this);
+        toggle.setContentDescription("카메라 주소 애드온");
+        int[][] stateColors = {{android.R.attr.state_checked}, {}};
+        toggle.setThumbTintList(new ColorStateList(stateColors, new int[]{DashboardUi.GREEN, 0xFFBBC5CE}));
+        toggle.setTrackTintList(new ColorStateList(stateColors, new int[]{0xFF286047, 0xFF536576}));
+        row.addView(toggle, new LinearLayout.LayoutParams(-2, dp(48)));
+        detail = label("", 15, DashboardUi.ON_NAVY, false);
+        place(panel, detail, 1);
+        failure = label("", 14, 0xFFFFBA68, true);
+        place(panel, failure, 8);
+        setup = new Button(this);
+        setup.setAllCaps(false);
+        ui.action(setup, Color.WHITE, 0xFF304656, false);
+        setup.setOnClickListener(view -> {
+            if (!accessibilityEnabled()) openAccessibility();
+            else openNotifications();
+        });
+        place(panel, setup, 4);
+
+        LinearLayout licenseRow = new LinearLayout(this);
+        licenseRow.setGravity(Gravity.CENTER_VERTICAL);
+        place(panel, licenseRow, 0);
+        licenseStatus = label("", 13, DashboardUi.ON_NAVY, false);
+        licenseStatus.setPadding(0, 0, dp(8), 0);
+        licenseRow.addView(licenseStatus, new LinearLayout.LayoutParams(0, -2, 1));
+        Button license = new Button(this);
+        license.setAllCaps(false);
+        license.setText("사용 코드 등록");
+        ui.action(license, Color.WHITE, DashboardUi.NAVY, false);
+        license.setTextSize(14);
+        license.setMaxWidth(dp(144));
+        var licenseOutline = ui.shape(DashboardUi.NAVY, 16, false);
+        licenseOutline.setStroke(dp(1), 0xFF8596A4);
+        license.setBackground(new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(0x33FFFFFF), licenseOutline, null));
+        license.setOnClickListener(view -> showActivation());
+        licenseRow.addView(license, new LinearLayout.LayoutParams(-2, -2));
+
+        LinearLayout management = section(body, "배송 관리");
+        LinearLayout managementGrid = compactRow(management);
+        menuAction(managementGrid, "택배 접수", R.drawable.ui_box_add, ui.info, getColor(R.color.dashboard_memo_tile),
+                () -> startActivity(new Intent(this, PickupActivity.class)));
+        menuAction(managementGrid, "주소 등록", R.drawable.ui_pin, ui.accent, getColor(R.color.dashboard_address_tile),
+                () -> startActivity(new Intent(this, AddressAliasesActivity.class)));
+        menuAction(managementGrid, "배송 메모", R.drawable.ui_note, ui.info, getColor(R.color.dashboard_memo_tile),
+                () -> startActivity(new Intent(this, DeliveryMemosActivity.class)));
+        menuAction(managementGrid, "오류 내역", R.drawable.ui_warning, ui.warning, getColor(R.color.dashboard_error_tile),
+                this::showAddressErrors);
+
+        LinearLayout features = section(body, "기능 설정");
+        LinearLayout cameraOptions = collapsibleSection(features, "카메라와 주소 안내", "카메라 열기 · 동 확인 · 주소 음성",
+                R.drawable.ui_camera, ui.accent, 3, () -> enabledCount(
+                        settings.getBoolean(AddonState.AUTO_CAMERA, false),
+                        settings.getBoolean(DeliveryService.DONG_WARNING_DIALOG, true),
+                        settings.getBoolean(AddressSpeech.KEY, false)));
+        LinearLayout options = cameraOptions;
+        Switch autoCamera = new Switch(this);
+        autoCamera.setText("주소 준비 후 카메라 열기");
+        autoCamera.setTextColor(ui.ink);
+        autoCamera.setMinHeight(dp(48));
+        autoCamera.setChecked(settings.getBoolean(AddonState.AUTO_CAMERA, false));
+        autoCamera.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(AddonState.AUTO_CAMERA, checked).apply());
+        place(options, autoCamera, 0);
+        Button cameraGuide = new Button(this);
+        cameraGuide.setText("주소 준비 후 카메라 열기 설명서");
+        cameraGuide.setOnClickListener(view -> {
+            var image = new android.widget.ImageView(this);
+            image.setImageResource(R.drawable.auto_camera_guide);
+            image.setAdjustViewBounds(true);
+            image.setContentDescription("스마일 마스터 업무별 기능 설정에서 사진간소화는 일반, "
+                    + "사진전송 카메라 자동 작동은 수동 작동으로 설정하고 확인을 누르세요. "
+                    + "애드온 촬영 설정에서 주소 준비 후 카메라 열기를 켜세요.");
+            var guideScroll = new android.widget.ScrollView(this);
+            guideScroll.addView(image, new android.widget.ScrollView.LayoutParams(-1, -2));
+            new AlertDialog.Builder(this).setTitle("카메라 열기 설정 설명서")
+                    .setView(guideScroll).setPositiveButton("닫기", null).show();
+        });
+        ui.action(cameraGuide, ui.ink, ui.tonal, true);
+        place(options, cameraGuide, 4);
+        place(options, label("사용하려면 스마일 마스터의 자동 카메라 열기를 먼저 끄세요.", 13, ui.muted, false), 2);
+
+        divider(features);
+        options = collapsibleSection(features, "집배달예정 스캔", "스캔 주소 · 수량 음성 · 지역 DB",
+                R.drawable.ui_scan, ui.info, 2, () -> enabledCount(
+                        settings.getBoolean(ScanList.ENABLED, false),
+                        settings.getBoolean(AddressSpeech.SCAN_COUNT_KEY, false)));
+        Switch scanAddress = new Switch(this);
+        scanAddress.setText("집배달예정 스캔 주소 배너");
+        scanAddress.setTextColor(ui.ink);
+        scanAddress.setMinHeight(dp(48));
+        scanAddress.setChecked(settings.getBoolean(ScanList.ENABLED, false));
+        scanAddress.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(ScanList.ENABLED, checked).apply());
+        place(options, scanAddress, 4);
+        place(options, label("집배달예정에서 신주소(도로명)나 구주소(지번) 중 하나만 나와 있어도 "
+                + "스캔하면 상단 배너에 두 주소를 표시합니다.", 13, ui.muted, false), 2);
+        Switch scanCountSpeech = new Switch(this);
+        scanCountSpeech.setText("스캔 수량 읽어주기");
+        scanCountSpeech.setTextColor(ui.ink);
+        scanCountSpeech.setMinHeight(dp(48));
+        scanCountSpeech.setChecked(settings.getBoolean(AddressSpeech.SCAN_COUNT_KEY, false));
+        scanCountSpeech.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(AddressSpeech.SCAN_COUNT_KEY, checked).apply());
+        place(options, scanCountSpeech, 2);
+        Button addressRegion = new Button(this);
+        addressRegion.setText("스캔 주소 DB 지역 선택");
+        addressRegion.setOnClickListener(view -> {
+            int selectedRegion = settings.getInt(OfflineAddressDb.REGION, -1);
+            new AlertDialog.Builder(this).setTitle("주소 DB 지역 선택")
+                    .setSingleChoiceItems(OfflineAddressDb.NAMES, selectedRegion, (dialog, region) -> {
+                        dialog.dismiss();
+                        if (OfflineAddressDb.ready(this, region)) {
+                            useScanRegion(region, scanAddress, addressRegion);
+                            return;
+                        }
+                        new AlertDialog.Builder(this).setTitle(OfflineAddressDb.NAMES[region] + " 주소 DB")
+                                .setMessage("지역 주소 DB를 한 번 내려받으면 오프라인으로 조회할 수 있습니다.")
+                                .setNegativeButton("취소", null)
+                                .setPositiveButton("다운로드", (confirm, button) ->
+                                        downloadScanRegion(region, scanAddress, addressRegion)).show();
+                    }).setNegativeButton("닫기", null).show();
+        });
+        int selectedRegion = settings.getInt(OfflineAddressDb.REGION, -1);
+        if (OfflineAddressDb.ready(this, selectedRegion)) {
+            addressRegion.setText("스캔 주소 DB · " + OfflineAddressDb.NAMES[selectedRegion]);
+        }
+        ui.action(addressRegion, ui.ink, ui.tonal, true);
+        place(options, addressRegion, 2);
+
+        options = cameraOptions;
+        Switch dongWarning = new Switch(this);
+        dongWarning.setText("배송지 동 경고 확인창");
+        dongWarning.setTextColor(ui.ink);
+        dongWarning.setMinHeight(dp(48));
+        dongWarning.setChecked(settings.getBoolean(DeliveryService.DONG_WARNING_DIALOG, true));
+        dongWarning.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(DeliveryService.DONG_WARNING_DIALOG, checked).apply());
+        place(options, dongWarning, 4);
+        place(options, label("직전 배송지와 동이 다르거나, 함께 선택한 배송지에 여러 동이 섞일 때 적용됩니다. "
+                + "끄면 배너 상단에 빨간 경고가 표시됩니다.", 13, ui.muted, false), 2);
+
+        Switch readAddress = new Switch(this);
+        readAddress.setText("등록된 주소 읽어주기");
+        readAddress.setTextColor(ui.ink);
+        readAddress.setMinHeight(dp(48));
+        readAddress.setChecked(settings.getBoolean(AddressSpeech.KEY, false));
+        readAddress.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(AddressSpeech.KEY, checked).apply());
+        place(options, readAddress, 4);
+        place(options, label("기본 음성 엔진으로 동·호수만 읽습니다. 음성 엔진 설정에 따라 인터넷을 사용할 수 있습니다.", 13, ui.muted, false), 2);
+
+        voiceEngineHelp = new Button(this);
+        voiceEngineHelp.setText("음성 엔진 안내 · 연결 실패(-1)");
+        voiceEngineHelp.setVisibility(AddressSpeech.needsEngineHelp(this)
+                ? android.view.View.VISIBLE : android.view.View.GONE);
+        voiceEngineHelp.setOnClickListener(view -> new AlertDialog.Builder(this)
+                .setTitle("음성 엔진 연결 실패(-1)")
+                .setMessage("Google의 Speech Recognition & Synthesis를 설치하거나 업데이트해 보세요. "
+                        + "설치 후에도 연결되지 않으면 휴대전화 설정의 글자 읽어주기에서 "
+                        + "기본 엔진을 Google로 바꾸고 다시 시도하세요.")
+                .setNegativeButton("닫기", null)
+                .setPositiveButton("Play 스토어 열기", (dialog, which) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
+                                "https://play.google.com/store/apps/details?id=com.google.android.tts")));
+                    } catch (android.content.ActivityNotFoundException unavailable) {
+                        Toast.makeText(this, "Play 스토어에서 Speech Recognition & Synthesis를 검색하세요.",
+                                Toast.LENGTH_LONG).show();
+                    }
+                }).show());
+        ui.action(voiceEngineHelp, ui.ink, ui.tonal, true);
+        place(options, voiceEngineHelp, 4);
+
+        divider(features);
+        options = collapsibleSection(features, "주소 사진 저장", "사진 저장 · 확인 버튼 · 개인정보",
+                R.drawable.ui_photo, ui.warning, 1, () -> enabledCount(
+                        Build.VERSION.SDK_INT >= 34 && settings.getBoolean(AddressPhoto.KEY, false)));
+        Switch savePhoto = new Switch(this);
+        savePhoto.setText("주소 사진 저장");
+        savePhoto.setTextColor(ui.ink);
+        savePhoto.setMinHeight(dp(48));
+        savePhoto.setChecked(settings.getBoolean(AddressPhoto.KEY, false));
+        savePhoto.setEnabled(Build.VERSION.SDK_INT >= 34);
+        savePhoto.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(AddressPhoto.KEY, checked).apply());
+        place(options, savePhoto, 4);
+        place(options, label(Build.VERSION.SDK_INT >= 34
+                ? "촬영 확인 화면에서 확인을 누르면 주소 사진을 저장하고 진행합니다."
+                : "주소 사진 저장은 Android 14 이상에서 사용할 수 있습니다.", 13, ui.muted, false), 2);
+        Button privacy = new Button(this);
+        privacy.setText("개인정보 안내");
+        privacy.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle("개인정보 안내")
+                .setMessage("오배송을 방지하고 미수령 문의에 대응하기 위해 배송 사진에 배송지 주소를 표시합니다. "
+                        + "삼성 카메라의 날짜·시간 워터마크를 켜면 저장된 사진에서 촬영 시각도 확인할 수 있습니다.\n\n"
+                        + "고객 성명과 전화번호는 앱이 사진에 추가하지 않습니다.\n\n"
+                        + "주소 사진 저장 기능은 배송지 주소와 사진을 기사님 휴대폰 안에서만 처리합니다. "
+                        + "이 기능에서 주소와 사진을 외부로 전송하거나 제3자에게 제공하지 않습니다.")
+                .setPositiveButton("닫기", null).show());
+        ui.action(privacy, ui.ink, ui.tonal, true);
+        place(options, privacy, 4);
+
+        Button cameraCoordinates = new Button(this);
+        cameraCoordinates.setText("확인 버튼 좌표");
+        cameraCoordinates.setOnClickListener(view -> {
+            int x = settings.getInt(AddressPhoto.CONFIRM_X, -1);
+            int y = settings.getInt(AddressPhoto.CONFIRM_Y, -1);
+            new AlertDialog.Builder(this)
+                    .setTitle("확인 버튼 좌표")
+                    .setMessage(x < 0 || y < 0 ? "등록된 좌표가 없습니다." : "X " + x + " px    Y " + y + " px")
+                    .setPositiveButton("닫기", null)
+                    .setNeutralButton("초기화", (dialog, which) -> settings.edit()
+                            .remove(AddressPhoto.CONFIRM_X).remove(AddressPhoto.CONFIRM_Y).apply())
+                    .show();
+        });
+        ui.action(cameraCoordinates, ui.ink, ui.tonal, true);
+        place(options, cameraCoordinates, 4);
+        Button confirmDelay = new Button(this);
+        confirmDelay.setText(confirmDelayLabel());
+        confirmDelay.setOnClickListener(view -> {
+            var input = new android.widget.EditText(this);
+            input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            input.setText(Integer.toString(settings.getInt(AddressPhoto.CONFIRM_DELAY,
+                    AddressPhoto.DEFAULT_CONFIRM_DELAY_MS)));
+            input.selectAll();
+            var dialog = new AlertDialog.Builder(this)
+                    .setTitle("자동 확인 대기 시간")
+                    .setMessage("사진 저장 후 좌표를 누르기까지 기다리는 시간입니다. 0~3000 ms")
+                    .setView(ui.dialogField(input))
+                    .setNegativeButton("취소", null)
+                    .setNeutralButton("기본값", (box, which) -> {
+                        settings.edit().remove(AddressPhoto.CONFIRM_DELAY).apply();
+                        confirmDelay.setText(confirmDelayLabel());
+                    })
+                    .setPositiveButton("저장", null)
+                    .create();
+            dialog.show();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(save -> {
+                String value = input.getText().toString().trim();
+                if (!value.matches("[0-9]{1,4}") || Integer.parseInt(value) > AddressPhoto.MAX_CONFIRM_DELAY_MS) {
+                    input.setError("0~3000 사이의 숫자를 입력하세요.");
+                    return;
+                }
+                settings.edit().putInt(AddressPhoto.CONFIRM_DELAY, Integer.parseInt(value)).apply();
+                confirmDelay.setText(confirmDelayLabel());
+                dialog.dismiss();
+            });
+        });
+        ui.action(confirmDelay, ui.ink, ui.tonal, true);
+        place(options, confirmDelay, 4);
+
+        addManagementAndSupport(body);
+        addStatusFooter(body);
+
+        toggle.setOnCheckedChangeListener((button, checked) -> {
+            if (updating) return;
+            settings.edit().putBoolean(AddonState.ENABLED, checked).apply();
+            ServiceRecovery.preferenceChanged(this);
+            if (checked && Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 11);
+            } else if (checked && !accessibilityEnabled()) {
+                openAccessibility();
+            }
+            updateState();
+        });
+    }
+
+    private void addManagementAndSupport(LinearLayout body) {
+        LinearLayout card = section(body, "시스템 관리 및 지원");
+        LinearLayout row = compactRow(card);
+        menuAction(row, "자동 복구", R.drawable.ui_autorenew, 0xFF15803D, 0xFFDCFCE7,
+                this::showRecoverySettings);
+        menuAction(row, "백업·복원", R.drawable.ui_database_restore, 0xFF2563EB, 0xFFEAF1FF, () ->
+                startActivityForResult(new Intent(this, BackupActivity.class), BACKUP_SETTINGS));
+        menuAction(row, "카톡 문의", R.drawable.ui_chat, 0xFF735619, 0xFFFFF5CD, () -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://open.kakao.com/o/squw9MYi")));
+            } catch (android.content.ActivityNotFoundException unavailable) {
+                Toast.makeText(this, "오픈채팅 링크를 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+            }
+        });
+        menuAction(row, "배너 끄기", R.drawable.ui_eye_off, 0xFF475569, 0xFFF0F2F5, () -> {
+            DeliveryService service = DeliveryService.current;
+            if (service != null) {
+                service.dismissAllBanners();
+                Toast.makeText(this, "현재 배너를 닫았습니다.", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "애드온 서비스가 연결되어 있지 않습니다.", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private LinearLayout compactRow(LinearLayout parent) {
+        HorizontalScrollView viewport = new HorizontalScrollView(this);
+        viewport.setFillViewport(true);
+        viewport.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setMeasureWithLargestChildEnabled(true);
+        viewport.addView(row, new HorizontalScrollView.LayoutParams(-2, -2));
+        place(parent, viewport, 0);
+        return row;
+    }
+
+    private Button compactAction(LinearLayout row, int textSize, Runnable action) {
+        Button button = new Button(this);
+        ui.action(button, ui.ink, Color.TRANSPARENT, false);
+        button.setTextSize(textSize);
+        button.setSingleLine(true);
+        button.setMinWidth(dp(48));
+        button.setMinimumWidth(dp(48));
+        button.setPadding(dp(4), dp(2), dp(4), dp(2));
+        button.setIncludeFontPadding(false);
+        button.setGravity(Gravity.CENTER);
+        button.setOnClickListener(view -> action.run());
+        row.addView(button, new LinearLayout.LayoutParams(-2, -2, 1));
+        return button;
+    }
+
+    private void menuAction(LinearLayout row, String title, int icon, int tint, int fill, Runnable action) {
+        Button button = compactAction(row, 14, action);
+        button.setText(title);
+        var badge = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {
+                ui.shape(fill, 11, false), ui.icon(icon, tint)
+        });
+        badge.setLayerInset(1, dp(7), dp(7), dp(7), dp(7));
+        badge.setBounds(0, 0, dp(34), dp(34));
+        button.setCompoundDrawablePadding(dp(4));
+        button.setCompoundDrawablesRelative(null, badge, null, null);
+    }
+
+    private void useScanRegion(int region, Switch scanAddress, Button addressRegion) {
+        settings.edit().putInt(OfflineAddressDb.REGION, region).putBoolean(ScanList.ENABLED, true).apply();
+        scanAddress.setChecked(true);
+        addressRegion.setText("스캔 주소 DB · " + OfflineAddressDb.NAMES[region]);
+    }
+
+    private void downloadScanRegion(int region, Switch scanAddress, Button addressRegion) {
+        addressRegion.setEnabled(false);
+        CharSequence previous = addressRegion.getText();
+        addressRegion.setText("주소 DB 다운로드 중…");
+        new Thread(() -> {
+            boolean installed;
+            try {
+                OfflineAddressDb.download(getApplicationContext(), region);
+                installed = true;
+            } catch (java.io.IOException | RuntimeException error) {
+                installed = false;
+            }
+            boolean success = installed;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                addressRegion.setEnabled(true);
+                if (success) useScanRegion(region, scanAddress, addressRegion);
+                else {
+                    addressRegion.setText(previous);
+                    android.widget.Toast.makeText(this, "주소 DB를 받지 못했습니다. 연결과 저장공간을 확인해 주세요.",
+                            android.widget.Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "offline-address-download").start();
+    }
+
+    private void showAddressErrors() {
+        var aliases = new AddressAliases(AddressAliasStore.read(settings));
+        var entries = AddressErrors.read(settings).stream()
+                .filter(entry -> aliases.nameFor(entry.address()) != null).collect(java.util.stream.Collectors.toList());
+        var timeFormat = java.text.DateFormat.getDateTimeInstance(
+                java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM);
+        StringBuilder content = new StringBuilder();
+        String recovery = ServiceRecovery.lastEvent(this);
+        if (!recovery.isEmpty()) content.append("서비스 복구\n").append(recovery);
+        for (AddressErrors.Entry entry : entries) {
+            if (content.length() > 0) content.append("\n\n");
+            content.append(timeFormat.format(new java.util.Date(entry.time()))).append('\n')
+                    .append(entry.address().isEmpty() ? "주소를 가져오지 못했습니다." : entry.address())
+                    .append('\n').append(entry.reason());
+        }
+        var dialog = new AlertDialog.Builder(this).setTitle("오류내역")
+                .setMessage(content.length() == 0 ? "기록된 오류가 없습니다." : content.toString())
+                .setPositiveButton("닫기", null)
+                .setNeutralButton("주소 등록", (window, which) ->
+                        startActivity(new Intent(this, AddressAliasesActivity.class)));
+        if (!entries.isEmpty()) dialog.setNegativeButton("지우기", (window, which) ->
+                new AlertDialog.Builder(this).setMessage("오류내역을 모두 지울까요?")
+                        .setNegativeButton("취소", null)
+                        .setPositiveButton("지우기", (confirm, action) -> AddressErrors.clear(settings))
+                        .show());
+        dialog.show();
+    }
+
+    private void showActivation() {
+        String device = Activation.device(this);
+        android.widget.EditText code = new android.widget.EditText(this);
+        code.setSingleLine(true);
+        code.setHint("사용 코드 또는 카톡 답장 붙여넣기");
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("사용 코드 등록")
+                .setMessage("기기 등록번호\n" + (device.isEmpty() ? "등록번호를 읽을 수 없습니다." : device))
+                .setView(ui.dialogField(code)).setNegativeButton("닫기", null).setPositiveButton("등록", null)
+                .setNeutralButton("기기번호 복사", (window, which) -> {
+                    if (device.isEmpty()) return;
+                    getSystemService(android.content.ClipboardManager.class).setPrimaryClip(
+                            android.content.ClipData.newPlainText("기기 등록번호", device));
+                }).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (!Activation.register(this, code.getText().toString())) {
+                code.setError("이 기기의 유효한 코드인지 또는 기존 코드보다 만료일이 이른지 확인해 주세요.");
+                return;
+            }
+            updateState();
+            dialog.dismiss();
+        });
+    }
+
+    private void updateState() {
+        boolean licensed = Activation.active(this);
+        long expiry = Activation.expiry(this);
+        long remaining = expiry - Activation.now(this);
+        String licenseText = expiry == 0 ? "사용 코드 등록 필요" : "사용 기간 만료";
+        if (licensed) {
+            long day = org.delivery.license.LicenseCode.DAY_MS;
+            long days = remaining / day + (remaining % day == 0 ? 0 : 1);
+            var format = java.text.DateFormat.getDateTimeInstance(
+                    java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT);
+            licenseText = (remaining < day ? "남은 기간 1일 미만" : "남은 기간 " + days + "일")
+                    + "\n만료 " + format.format(new java.util.Date(expiry));
+        }
+        if (!licenseText.contentEquals(licenseStatus.getText())) {
+            android.text.SpannableString styled = new android.text.SpannableString(licenseText);
+            if (licensed) {
+                int start = "남은 기간 ".length();
+                int end = licenseText.indexOf('\n');
+                styled.setSpan(new android.text.style.RelativeSizeSpan(1.9f), start, end, 0);
+                styled.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, end, 0);
+            }
+            licenseStatus.setText(styled);
+        }
+        boolean desired = licensed && settings.getBoolean(AddonState.ENABLED, false);
+        DeliveryService service = DeliveryService.current;
+        boolean running = desired && service != null && service.isRunning();
+        updating = true;
+        toggle.setEnabled(licensed);
+        toggle.setChecked(desired);
+        updating = false;
+        status.setText(running ? "서비스 활성화" : desired ? "설정 필요" : "꺼짐");
+        status.setTextColor(running ? ACTIVE_MINT : DashboardUi.ON_NAVY);
+        updateStatusBadges(desired, running);
+        status.setCompoundDrawablesRelativeWithIntrinsicBounds(running ? activeIcon : null, null, null, null);
+        detail.setVisibility(View.VISIBLE);
+        setup.setVisibility(View.GONE);
+        CaptureIssue issue = running ? service.lastIssue() : null;
+        failure.setVisibility(issue == null ? View.GONE : View.VISIBLE);
+        if (issue != null) failure.setText("최근 촬영 실패\n" + issue.message);
+        if (!licensed) {
+            detail.setText("대리점 관리자에게 기기 등록번호를 보내고 사용 코드를 받으세요.");
+        } else if (!desired) {
+            detail.setVisibility(View.GONE);
+        } else if (!accessibilityEnabled()) {
+            detail.setText("갤럭시 접근성 설정에서 카메라 주소 애드온을 허용해 주세요.");
+            setup.setText("접근성 설정 열기");
+            setup.setVisibility(View.VISIBLE);
+        } else if (!running) {
+            detail.setText("접근성 서비스 연결을 기다리는 중입니다.");
+        } else if (!AddonState.canNotify(this)) {
+            detail.setText("주소 애드온은 작동 중입니다. 상태 표시줄 아이콘을 보려면 알림을 허용해 주세요.");
+            setup.setText("알림 설정 열기");
+            setup.setVisibility(View.VISIBLE);
+        } else {
+            detail.setVisibility(View.GONE);
+        }
+    }
+
+    private boolean accessibilityEnabled() {
+        AccessibilityManager manager = getSystemService(AccessibilityManager.class);
+        ComponentName service = new ComponentName(this, DeliveryService.class);
+        for (AccessibilityServiceInfo info : manager.getEnabledAccessibilityServiceList(
+                AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+            if (service.equals(ComponentName.unflattenFromString(info.getId()))) return true;
+        }
+        return false;
+    }
+
+    private void openAccessibility() {
+        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+    }
+
+    private void openNotifications() {
+        startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != 11) return;
+        if (DeliveryService.current != null) DeliveryService.current.syncEnabled();
+        if (settings.getBoolean(AddonState.ENABLED, false) && !accessibilityEnabled()) openAccessibility();
+        updateState();
+    }
+
+    @android.annotation.SuppressLint("BatteryLife") // Explicit system consent for the delivery workflow.
+    private void requestBatteryExemption() {
+        if (isFinishing() || isDestroyed()) return;
+        var power = getSystemService(android.os.PowerManager.class);
+        if (power.isIgnoringBatteryOptimizations(getPackageName())) return;
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    android.net.Uri.fromParts("package", getPackageName(), null)));
+        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(this, "배터리 최적화 예외 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String confirmDelayLabel() {
+        return "자동 확인 대기 시간 (" + settings.getInt(AddressPhoto.CONFIRM_DELAY,
+                AddressPhoto.DEFAULT_CONFIRM_DELAY_MS) + " ms)";
+    }
+
+    private Button voiceEngineHelp;
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (voiceEngineHelp != null) voiceEngineHelp.setVisibility(AddressSpeech.needsEngineHelp(this)
+                ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (DeliveryService.current != null) DeliveryService.current.syncEnabled();
+        ServiceRecovery.opened(this);
+        MaintenanceJob.syncBackup(this);
+        handler.post(refresh);
+        githubUpdates.resume();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == BACKUP_SETTINGS && result == RESULT_OK) {
+            ServiceRecovery.preferenceChanged(this);
+            recreate();
+        }
+    }
+
+    private String recoveryStatus() {
+        if (!settings.getBoolean(ServiceRecovery.ENABLED, true)) return "꺼짐";
+        if (!settings.getBoolean(AddonState.ENABLED, false) || !Activation.active(this)) return "켜짐 · 대기";
+        if (DeliveryService.current != null && DeliveryService.current.isRunning()) return "켜짐 · 연결됨";
+        return "켜짐 · 연결 확인 필요";
+    }
+
+    private void showRecoverySettings() {
+        LinearLayout content = column();
+        content.setPadding(dp(20), dp(8), dp(20), dp(8));
+        Switch enabled = new Switch(this);
+        enabled.setText("서비스 자동 복구");
+        enabled.setMinHeight(dp(48));
+        enabled.setChecked(settings.getBoolean(ServiceRecovery.ENABLED, true));
+        content.addView(enabled);
+        TextView connection = label(recoveryStatus(), 15, ui.ink, true);
+        content.addView(connection);
+        content.addView(label(ServiceRecovery.exempt(this) ? "배터리 최적화 예외 적용 중"
+                : "배터리 최적화 적용 중 · 서비스 연결에 문제가 있을 때 설정을 확인하세요.", 15, ui.muted, false));
+        enabled.setOnCheckedChangeListener((button, checked) -> {
+            settings.edit().putBoolean(ServiceRecovery.ENABLED, checked).apply();
+            ServiceRecovery.preferenceChanged(this);
+            connection.setText(recoveryStatus());
+            updateState();
+        });
+        var dialog = new AlertDialog.Builder(this).setTitle("서비스 자동 복구").setView(content)
+                .setPositiveButton("닫기", null)
+                .setNeutralButton("배터리 설정", (window, which) ->
+                        startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
+        if (!accessibilityEnabled()) dialog.setNegativeButton("접근성 설정", (window, which) -> openAccessibility());
+        dialog.show();
+    }
+
+    @Override protected void onPause() {
+        githubUpdates.pause();
+        handler.removeCallbacks(refresh);
+        super.onPause();
+    }
+
+    private LinearLayout section(LinearLayout body, String title) {
+        LinearLayout card = column();
+        card.setPadding(dp(12), dp(8), dp(12), dp(8));
+        card.setBackground(ui.shape(ui.surface, 16, false));
+        place(body, card, 12);
+        place(card, label(title, 18, ui.ink, true), 0);
+        return card;
+    }
+
+    private void divider(LinearLayout parent) {
+        View line = new View(this);
+        line.setBackgroundColor(ui.outline);
+        parent.addView(line, new LinearLayout.LayoutParams(-1, dp(1)));
+    }
+
+    private LinearLayout collapsibleSection(LinearLayout card, String title, String summary, int icon, int tint,
+                                            int total, java.util.function.IntSupplier active) {
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(dp(48));
+        header.setFocusable(true);
+        header.setBackground(new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(0x22384957), ui.shape(ui.surface, 16, false), null));
+        String heading = title + "\n" + summary;
+        android.text.SpannableString text = new android.text.SpannableString(heading);
+        text.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, title.length(), 0);
+        text.setSpan(new android.text.style.ForegroundColorSpan(ui.muted), title.length() + 1, heading.length(), 0);
+        text.setSpan(new android.text.style.RelativeSizeSpan(.87f), title.length() + 1, heading.length(), 0);
+        header.setPadding(dp(4), dp(4), dp(4), dp(4));
+        TextView headingView = label("", 15, ui.ink, false);
+        headingView.setText(text);
+        headingView.setCompoundDrawablePadding(dp(12));
+        headingView.setCompoundDrawablesRelativeWithIntrinsicBounds(ui.icon(icon, tint), null, null, null);
+        header.addView(headingView, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView badge = label("", 12, ui.muted, true);
+        badge.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        badge.setMaxWidth(dp(92));
+        badge.setPadding(dp(6), dp(3), dp(6), dp(3));
+        badge.setCompoundDrawablePadding(dp(3));
+        LinearLayout.LayoutParams badgeLayout = new LinearLayout.LayoutParams(-2, -2);
+        badgeLayout.setMarginStart(dp(4));
+        header.addView(badge, badgeLayout);
+        featureBadges.add(new FeatureBadge(badge, active, total));
+        ImageView arrow = new ImageView(this);
+        arrow.setImageDrawable(ui.icon(R.drawable.ui_chevron, ui.muted));
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        if (Build.VERSION.SDK_INT >= 30) header.setStateDescription("접힘");
+        place(card, header, 0);
+        LinearLayout content = column();
+        content.setPadding(dp(14), 0, dp(14), dp(12));
+        content.setVisibility(View.GONE);
+        place(card, content, 0);
+        header.setOnClickListener(view -> {
+            boolean open = content.getVisibility() != View.VISIBLE;
+            content.setVisibility(open ? View.VISIBLE : View.GONE);
+
+            arrow.setImageDrawable(ui.icon(open ? R.drawable.ui_chevron_up : R.drawable.ui_chevron, ui.muted));
+            if (Build.VERSION.SDK_INT >= 30) header.setStateDescription(open ? "펼쳐짐" : "접힘");
+        });
+        return content;
+    }
+
+    private static int enabledCount(boolean... settings) {
+        int count = 0;
+        for (boolean enabled : settings) if (enabled) count++;
+        return count;
+    }
+
+    private void addStatusFooter(LinearLayout body) {
+        LinearLayout permissions = compactRow(body);
+        recoveryStatusButton = compactAction(permissions, 13, this::showRecoverySettings);
+        accessibilityStatus = compactAction(permissions, 13, this::openAccessibility);
+        notificationStatus = compactAction(permissions, 13, this::openNotifications);
+        TextView footer = label("LOTTE DELIVERY ASSIST · " + BuildConfig.VERSION_NAME
+                        + "\n안전하고 정확한 배송을 함께합니다.",
+                12, ui.muted, false);
+        footer.setGravity(Gravity.CENTER);
+        place(body, footer, 0);
+    }
+
+    private void updateStatusBadges(boolean desired, boolean running) {
+        for (FeatureBadge feature : featureBadges) {
+            int active = feature.active().getAsInt();
+            boolean allOn = active == feature.total();
+            String state = active == 0 ? "꺼짐" : allOn ? "켜짐" : "일부 켜짐";
+            TextView badge = feature.label();
+            if (state.contentEquals(badge.getText())) continue;
+            int ink = getColor(active == 0 ? R.color.badge_off_ink
+                    : allOn ? R.color.badge_on_ink : R.color.badge_partial_ink);
+            int fill = getColor(active == 0 ? R.color.badge_off_fill
+                    : allOn ? R.color.badge_on_fill : R.color.badge_partial_fill);
+            int icon = active == 0 ? R.drawable.ui_badge_off
+                    : allOn ? R.drawable.ui_badge_on : R.drawable.ui_badge_partial;
+            badge.setText(state);
+            badge.setTextColor(ink);
+            badge.setBackground(ui.shape(fill, 12, false));
+            badge.setCompoundDrawablesRelative(ui.smallIcon(icon, ink, 14), null, null, null);
+        }
+        boolean accessibility = accessibilityEnabled();
+        boolean notifications = AddonState.canNotify(this);
+        int normal = getColor(R.color.permission_on_ink);
+        int warning = getColor(R.color.permission_off_ink);
+        boolean recovery = settings.getBoolean(ServiceRecovery.ENABLED, true);
+        String recoveryLabel = !recovery ? "복구 꺼짐" : !desired ? "복구 대기"
+                : running && accessibility ? "복구 켜짐" : "복구 확인";
+        updatePermissionBadge(recoveryStatusButton, recoveryLabel,
+                !recovery || !desired ? ui.muted : running && accessibility ? normal : warning, R.drawable.ui_autorenew);
+        String accessLabel = !accessibility || (desired && !running) ? "접근성 확인"
+                : desired ? "접근성 연결" : "접근성 대기";
+        updatePermissionBadge(accessibilityStatus, accessLabel,
+                !accessibility || (desired && !running) ? warning : desired ? normal : ui.muted, R.drawable.ui_access);
+        updatePermissionBadge(notificationStatus, notifications ? "알림 허용" : "알림 미허용",
+                notifications ? normal : warning, R.drawable.ui_bell);
+    }
+
+    private void updatePermissionBadge(Button badge, String text, int ink, int icon) {
+        if (text.contentEquals(badge.getText())) return;
+        badge.setCompoundDrawablePadding(dp(4));
+        badge.setCompoundDrawablesRelative(ui.smallIcon(icon, ink, 14), null, null, null);
+        badge.setTextColor(ink);
+        badge.setText(text);
+    }
+
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private TextView label(String text, int size, int color, boolean bold) {
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextSize(size);
+        label.setTextColor(color);
+        label.setLineSpacing(dp(3), 1);
+        if (bold) label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return label;
+    }
+
+    private void place(LinearLayout parent, View child, int margin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(margin);
+        parent.addView(child, params);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
+

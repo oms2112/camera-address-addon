@@ -1,0 +1,515 @@
+package org.delivery.overlaytest;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Predicate;
+import org.delivery.overlaytest.PickupInputTest.Node;
+import static android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.*;
+
+final class PickupFlow {
+    record Draft(String[] people, String senderBase, String senderDetail, String recipientBase,
+                 String recipientDetail, String item, String amount, String request, String quantity,
+                 boolean fresh, boolean special, boolean cash) {}
+    private enum Phase { NAVIGATION, ADDRESS, CARGO, OPTIONS, FARE }
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Runnable RUN = PickupFlow::step;
+    private static final String[] ROUTE = {"접수/출력", "택배/반품접수", "개인택배접수"};
+    private static Phase phase;
+    private static Draft draft;
+    private static boolean paused, launchPending, detailsOnly, fareCleared, optionIssued, queued;
+    private static int navigationStep, optionStep, completed;
+    private static long deadline, nextAction;
+    private static String[] addresses;
+    private static String priorFare;
+    private static String status = "통합 자동 입력을 시작하지 않았습니다.";
+    private static final String[] TIMING_STAGES = {"화면 이동", "송하인 확인", "송하인 입력", "수하인 입력",
+            "화물정보", "수량·운임구분", "운임계산"};
+    private static final long[] elapsed = new long[TIMING_STAGES.length];
+    private static final String[] outcomes = new String[TIMING_STAGES.length];
+    private static long segmentAt;
+    private static boolean history;
+
+    static boolean addressPhase() { return phase == Phase.ADDRESS; }
+    static boolean cargoPhase() { return phase == Phase.CARGO; }
+    static boolean active() { return phase != null; }
+    static String status() { return status; }
+    static int completed() { return completed; }
+    static boolean paused() { return paused; }
+    static boolean hasWork() { return active() || history; }
+    static String stageLabel() {
+        return completed < TIMING_STAGES.length ? TIMING_STAGES[completed] : "완료";
+    }
+
+    static String timings() {
+        if (!hasWork()) return "";
+        var result = new StringBuilder("\n\n단계별 처리 시간");
+        for (int i = 0; i < elapsed.length; i++) {
+            long time = elapsed[i] + (segmentAt != 0 && i == completed ? SystemClock.elapsedRealtime() - segmentAt : 0);
+            if (time <= 0 && outcomes[i] == null) continue;
+            result.append('\n').append(TIMING_STAGES[i]).append(" · ").append(time).append(" ms");
+            if (outcomes[i] != null) result.append(" · ").append(outcomes[i]);
+        }
+        return result.toString();
+    }
+
+    private static void closeSegment(String outcome) {
+        if (segmentAt == 0 || completed >= elapsed.length) return;
+        elapsed[completed] += SystemClock.elapsedRealtime() - segmentAt;
+        outcomes[completed] = outcome;
+        segmentAt = 0;
+    }
+
+    static boolean start(Activity activity, Draft input, boolean optionsOnly) {
+        if (active() || DeliveryService.current == null || !DeliveryService.current.isRunning()) return false;
+        var launch = activity.getPackageManager().getLaunchIntentForPackage(DeliveryService.MALPS);
+        if (!optionsOnly && launch == null) return false;
+        PickupInputTest.stop();
+        PickupAddressTest.stop();
+        PickupCargoTest.stop();
+        DeliveryService.current.dismissAllBanners();
+        draft = input;
+        detailsOnly = optionsOnly;
+        addresses = null;
+        priorFare = "";
+        fareCleared = false;
+        optionIssued = false;
+        paused = false;
+        launchPending = true;
+        navigationStep = optionStep = completed = 0;
+        history = true;
+        java.util.Arrays.fill(elapsed, 0);
+        java.util.Arrays.fill(outcomes, null);
+        segmentAt = SystemClock.elapsedRealtime();
+        phase = optionsOnly ? Phase.OPTIONS : Phase.NAVIGATION;
+        long start = SystemClock.uptimeMillis() + (optionsOnly ? PickupNodeProbe.WAIT_MS : 450);
+        nextAction = start;
+        deadline = start + 20_000;
+        progress(0, optionsOnly ? "화물 옵션 진단 대기" : "스마일 마스터 접수 화면 준비 중");
+        if (!PickupFlowOverlay.show()) {
+            end("진행 배너를 표시하지 못했습니다.");
+            return false;
+        }
+        try {
+            if (!optionsOnly) activity.startActivity(launch);
+        } catch (RuntimeException unavailable) {
+            stop();
+            return false;
+        }
+        if (optionsOnly) PickupNodeProbe.showCountdown(RUN, "접수 자동 입력 시작", start);
+        queued = true;
+        MAIN.postAtTime(RUN, start);
+        return true;
+    }
+
+    static void onEvent(AccessibilityEvent event) {
+        if (!active() || paused || launchPending) return;
+        CharSequence owner = event.getPackageName();
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && owner != null
+                && !DeliveryService.MALPS.contentEquals(owner)
+                && !DeliveryService.current.getPackageName().contentEquals(owner)) {
+            // Only the active root can distinguish a real app switch from a keyboard event.
+            MAIN.post(PickupFlow::checkForeground);
+        }
+        if (owner == null || !DeliveryService.MALPS.contentEquals(owner)) return;
+        if (addressPhase()) PickupAddressTest.wake();
+        else if (cargoPhase()) PickupCargoTest.wake();
+        else schedule();
+    }
+
+    private static void checkForeground() {
+        var service = DeliveryService.current;
+        if (!active() || paused || service == null) return;
+        var root = service.getRootInActiveWindow();
+        if (root == null) return;
+        try {
+            if (root.getPackageName() != null && !DeliveryService.MALPS.contentEquals(root.getPackageName())) {
+                pause("스마일 마스터를 벗어났습니다. 같은 접수 화면에서 재개하세요.");
+            }
+        } finally { root.recycle(); }
+    }
+
+    static void progress(int count, String message) {
+        if (count > completed) {
+            closeSegment("성공");
+            segmentAt = count < elapsed.length ? SystemClock.elapsedRealtime() : 0;
+        }
+        completed = Math.max(completed, count);
+        status = message;
+        PickupFlowOverlay.update();
+    }
+
+    static void pause(String reason) {
+        if (!active()) return;
+        paused = true;
+        closeSegment("일시정지");
+        MAIN.removeCallbacks(RUN);
+        queued = false;
+        PickupNodeProbe.hideCountdown(RUN);
+        PickupAddressTest.freeze();
+        PickupCargoTest.freeze();
+        progress(completed, reason);
+    }
+
+    static void resume() {
+        if (!active() || !paused) return;
+        var service = DeliveryService.current;
+        if (service == null || !Activation.active(service)) return;
+        paused = false;
+        segmentAt = SystemClock.elapsedRealtime();
+        if (phase == Phase.OPTIONS) optionIssued = false;
+        progress(completed, "현재 단계부터 다시 확인합니다.");
+        if (addressPhase()) PickupAddressTest.continueIntegrated();
+        else if (cargoPhase()) PickupCargoTest.continueIntegrated();
+        else {
+            deadline = SystemClock.uptimeMillis() + 15_000;
+            nextAction = 0;
+            schedule();
+        }
+    }
+
+    static void stop() { end("자동 입력 중단 · 실제 접수는 진행되지 않았습니다."); }
+
+    private static void end(String message) {
+        closeSegment("종료");
+        phase = null;
+        PickupRuleStore.onPickupIdle();
+        paused = false;
+        MAIN.removeCallbacks(RUN);
+        queued = false;
+        PickupNodeProbe.hideCountdown(RUN);
+        PickupAddressTest.stop();
+        PickupCargoTest.stop();
+        draft = null;
+        addresses = null;
+        priorFare = "";
+        status = message;
+        PickupFlowOverlay.hide();
+        var service = DeliveryService.current;
+        if (service != null) android.widget.Toast.makeText(service, message, android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    static int enterParty(Node form, boolean recipient) {
+        int offset = recipient ? 3 : 0;
+        Node[] fields = new Node[6];
+        if (!PickupInputTest.party(form, recipient ? "받는 사람" : "보내는 사람",
+                recipient ? "보내는 사람" : "받는 사람", fields, offset)) return -1;
+        for (int i = offset; i < offset + 3; i++) {
+            String current = contact(fields[i], i);
+            if (!current.isEmpty() && !draft.people()[i].equals(current)) return -1;
+        }
+        for (int i = offset; i < offset + 3; i++) {
+            if (draft.people()[i].equals(contact(fields[i], i))) continue;
+            if (!fields[i].info.isVisibleToUser()) {
+                if (!act(fields[i], ACTION_SHOW_ON_SCREEN)) act(form, recipient ? ACTION_SCROLL_FORWARD : ACTION_SCROLL_BACKWARD);
+                return 0;
+            }
+            if (!set(fields[i], draft.people()[i])) return -1;
+            progress(recipient ? 3 : 2, (recipient ? "수하인" : "송하인") + " 이름·전화번호 입력 확인 중");
+            return 0;
+        }
+        return 1;
+    }
+
+    static void addressesDone(String sender, String senderExtra, String receiver, String receiverExtra) {
+        addresses = new String[]{sender, senderExtra, receiver, receiverExtra};
+        MAIN.post(() -> {
+            if (!addressPhase() || paused) return;
+            phase = Phase.CARGO;
+            progress(4, "양쪽 주소 확인 · 화물정보 입력");
+            PickupCargoTest.start(draft.item(), draft.amount(), draft.request());
+        });
+    }
+
+    static void cargoDone() {
+        phase = Phase.OPTIONS;
+        PickupCargoTest.stop();
+        progress(5, "상품명·규격·가액·배송요청 확인 · 수량과 운임구분 입력");
+        deadline = SystemClock.uptimeMillis() + 15_000;
+        nextAction = SystemClock.uptimeMillis() + 400;
+        schedule();
+    }
+
+    private static void schedule() {
+        if (!active() || paused || queued) return;
+        queued = true;
+        MAIN.postAtTime(RUN, Math.max(SystemClock.uptimeMillis() + 100, nextAction));
+    }
+
+    private static void step() {
+        queued = false;
+        PickupNodeProbe.hideCountdown(RUN);
+        if (!active() || paused || addressPhase() || cargoPhase()) return;
+        launchPending = false;
+        var service = DeliveryService.current;
+        if (service == null || !service.isRunning() || !Activation.active(service)) {
+            pause("애드온 서비스 연결과 사용 기간을 확인하세요.");
+            return;
+        }
+        var root = service.getRootInActiveWindow();
+        if (root == null) {
+            waitFor("활성 창을 확인할 수 없습니다.");
+            return;
+        }
+        var nodes = new ArrayList<AccessibilityNodeInfo>();
+        try {
+            if (root.getPackageName() == null || !DeliveryService.MALPS.contentEquals(root.getPackageName())) {
+                if (launchPending && !detailsOnly) waitFor("스마일 마스터가 실행되지 않았습니다. 앱을 연 뒤 재개하세요.");
+                else pause("스마일 마스터의 접수 화면으로 돌아간 뒤 재개하세요.");
+                return;
+            }
+            launchPending = false;
+            Node tree = PickupInputTest.read(root, nodes, 0);
+            Node form = personalForm(tree);
+            switch (phase) {
+                case NAVIGATION: navigate(tree, form); break;
+                case OPTIONS: options(form); break;
+                case FARE: readFare(form); break;
+                default: break;
+            }
+        } catch (RuntimeException failure) {
+            pause("접수 화면을 확인하거나 입력하는 중 문제가 발생했습니다.");
+        } finally {
+            for (var node : nodes) node.recycle();
+            root.recycle();
+        }
+    }
+
+    private static Node personalForm(Node tree) {
+        var tabs = new ArrayList<Node>();
+        PickupInputTest.collect(tree, "개인택배접수", tabs);
+        Node web = tabs.size() == 1 ? PickupInputTest.enclosingWebView(tabs.get(0)) : null;
+        return web != null && count(web, n -> label(n, "보내는 사람")) == 1
+                && count(web, n -> label(n, "받는 사람")) == 1 ? web : null;
+    }
+
+    private static void navigate(Node tree, Node form) {
+        if (form != null) {
+            phase = Phase.ADDRESS;
+            progress(1, "개인택배접수 확인 · 송하인 정보 입력");
+            if (!PickupAddressTest.start(draft.senderBase(), draft.senderDetail(),
+                    draft.recipientBase(), draft.recipientDetail(), true)) pause("주소 형식을 확인하세요.");
+            return;
+        }
+        if (navigationStep < ROUTE.length) {
+            int next = navigationStep;
+            if (next < 2 && count(tree, n -> label(n, "개인택배접수")) == 1) next = 2;
+            else if (next == 0 && count(tree, n -> label(n, "택배/반품접수")) == 1) next = 1;
+            Node action = menu(tree, ROUTE[next]);
+            if (click(action)) {
+                navigationStep = next + 1;
+                progress(0, ROUTE[next] + " 화면 이동 확인 중");
+                deadline = SystemClock.uptimeMillis() + 20_000;
+                coast();
+                return;
+            }
+            if (next == 0) {
+                Node scroll = unique(tree, n -> className(n).equals("android.webkit.WebView")
+                        && n.info.getActionList().contains(ACTION_SCROLL_FORWARD));
+                act(scroll, ACTION_SCROLL_FORWARD);
+            }
+        }
+        waitFor("개인택배접수 화면으로 이동하지 못했습니다. 화면을 직접 열고 재개하세요.");
+    }
+
+    private static void options(Node form) {
+        if (form == null) {
+            waitFor("개인택배접수 화면으로 돌아간 뒤 재개하세요.");
+            return;
+        }
+        String[] labels = {"신선식품", "박스및규격", "특화구분", "운임구분"};
+        if (optionStep < labels.length) {
+            String label = labels[optionStep];
+            Node row = PickupCargoTest.row(form, label);
+            Node field = optionField(row, optionStep);
+            if (field == null || !field.info.isVisibleToUser()) {
+                if (!act(field, ACTION_SHOW_ON_SCREEN)) act(form, ACTION_SCROLL_FORWARD);
+                waitFor(label + " 입력 노드를 확인할 수 없습니다.");
+                return;
+            }
+            if (optionMatches(field, optionStep)) {
+                optionStep++;
+                optionIssued = false;
+                deadline = SystemClock.uptimeMillis() + 15_000;
+                coast();
+            } else if (optionIssued) {
+                waitFor(label + " 값이 반영됐는지 확인하지 못했습니다.");
+            } else if ((optionStep == 1 ? set(field, draft.quantity()) : click(field))) {
+                optionIssued = true;
+                progress(5, label + " 반영 확인 중");
+                coast();
+            } else pause(label + " 값을 입력하지 못했습니다.");
+            return;
+        }
+        if (!verify(form)) {
+            pause("양쪽 주소 또는 화물정보 검증에 실패해 운임계산을 멈췄습니다.");
+            return;
+        }
+        Node row = PickupCargoTest.row(form, "운임");
+        Node value = unique(row, n -> className(n).equals("android.widget.EditText"));
+        Node calculate = unique(row, n -> label(n, "운임계산") && clickable(n));
+        if (calculate == null || value == null) {
+            act(form, ACTION_SCROLL_FORWARD);
+            waitFor("운임계산 버튼 또는 결과 칸을 확인하지 못했습니다.");
+            return;
+        }
+        priorFare = number(value.value());
+        fareCleared = priorFare.isEmpty();
+        if (click(calculate)) {
+            phase = Phase.FARE;
+            deadline = SystemClock.uptimeMillis() + 20_000;
+            progress(6, "운임계산 요청 · 새 결과를 기다리는 중");
+            coast();
+        } else pause("운임계산 버튼을 누르지 못했습니다.");
+    }
+
+    private static void readFare(Node form) {
+        Node row = PickupCargoTest.row(form, "운임");
+        Node value = unique(row, n -> className(n).equals("android.widget.EditText"));
+        if (value != null) {
+            String fare = number(value.value());
+            if (fare.isEmpty()) fareCleared = true;
+            if (!fare.isEmpty() && (fareCleared || !fare.equals(priorFare))) {
+                if (!verify(form)) {
+                    pause("운임 표시 후 입력값이 변경됐습니다. 접수 화면을 확인하세요.");
+                    return;
+                }
+                progress(7, "자동 입력 완료");
+                var service = DeliveryService.current;
+                var vibrator = service == null ? null : service.getSystemService(android.os.Vibrator.class);
+                if (vibrator != null && vibrator.hasVibrator()) {
+                    vibrator.vibrate(android.os.VibrationEffect.createOneShot(100, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+                }
+                String formatted = java.text.NumberFormat.getIntegerInstance(java.util.Locale.KOREA)
+                        .format(Long.parseLong(fare));
+                end("자동 입력 완료 · " + formatted + "원 · "
+                        + (draft.cash() ? "착불" : "선불") + " · " + draft.quantity()
+                        + "박스\n금액을 확인하거나 수정한 뒤 직접 접수하세요.");
+                return;
+            }
+        }
+        waitFor("새 운임을 확인하지 못했습니다. 스마일 마스터의 오류 또는 기존 금액을 확인하세요.");
+    }
+
+    private static Node optionField(Node row, int index) {
+        if (index == 0) return unique(row, n -> className(n).equals("android.widget.CheckBox") && n.info.isCheckable());
+        if (index == 1) return unique(row, n -> n.info.isEditable() && n.info.getActionList().contains(ACTION_SET_TEXT));
+        String wanted = index == 2 ? (draft.special() ? "특화" : "일반") : (draft.cash() ? "착불" : "현불");
+        Node label = unique(row, n -> label(n, wanted) || (index == 3 && !draft.cash() && label(n, "선불")));
+        if (label == null || label.parent == null) return null;
+        List<Node> siblings = label.parent.children;
+        int at = siblings.indexOf(label);
+        if (at < 1) return null;
+        Node radio = siblings.get(at - 1);
+        return className(radio).equals("android.widget.RadioButton") && radio.info.isCheckable() ? radio : null;
+    }
+
+    private static boolean optionMatches(Node node, int index) {
+        if (index == 0) return node.info.isChecked() == draft.fresh();
+        if (index == 1) return number(node.value()).equals(draft.quantity());
+        return node.info.isChecked();
+    }
+
+    private static boolean verify(Node form) {
+        if (form == null || !PickupAddressTest.addressesMatch(form, addresses)
+                || !PickupCargoTest.verifies(form, draft.item(), draft.amount(), draft.request())) return false;
+        if (!detailsOnly) {
+            Node[] fields = new Node[6];
+            if (!PickupInputTest.party(form, "보내는 사람", "받는 사람", fields, 0)
+                    || !PickupInputTest.party(form, "받는 사람", "보내는 사람", fields, 3)) return false;
+            for (int i = 0; i < fields.length; i++) if (!draft.people()[i].equals(contact(fields[i], i))) return false;
+        }
+        String[] labels = {"신선식품", "박스및규격", "특화구분", "운임구분"};
+        for (int i = 0; i < labels.length; i++) {
+            Node field = optionField(PickupCargoTest.row(form, labels[i]), i);
+            if (field == null || !optionMatches(field, i)) return false;
+        }
+        return true;
+    }
+
+    private static String contact(Node node, int index) {
+        if (node.info.isShowingHintText()) return "";
+        String raw = node.value();
+        if (raw.isEmpty() || raw.matches("(이름을|전화번호를) 입력해주세요\\.?")) return "";
+        if (index % 3 == 0) return raw;
+        String normalized = PickupText.normalizedPhone(raw);
+        return normalized.isEmpty() ? raw : normalized;
+    }
+
+    private static String number(String value) {
+        String normalized = value.replace(",", "").replaceFirst("원$", "").trim();
+        return normalized.matches("[0-9]{1,9}") ? normalized : "";
+    }
+
+    private static Node menu(Node tree, String title) {
+        Node label = unique(tree, n -> label(n, title) && n.info.isVisibleToUser());
+        if (label == null) return null;
+        for (Node candidate = label; candidate != null; candidate = candidate.parent) {
+            if (clickable(candidate)) return candidate;
+            if (candidate != label && candidate != label.parent) break;
+        }
+        return null;
+    }
+
+    private static boolean label(Node node, String value) {
+        CharSequence desc = node.info.getContentDescription();
+        return value.equals(node.value()) || (desc != null && value.contentEquals(desc));
+    }
+
+    private static String className(Node node) { return String.valueOf(node.info.getClassName()); }
+
+    private static boolean clickable(Node node) {
+        return node.info.isVisibleToUser() && node.info.isEnabled() && node.info.getActionList().contains(ACTION_CLICK);
+    }
+
+    private static boolean act(Node node, AccessibilityNodeInfo.AccessibilityAction action) {
+        return node != null && node.info.isEnabled() && node.info.getActionList().contains(action)
+                && node.info.performAction(action.getId());
+    }
+
+    private static boolean click(Node node) { return node != null && clickable(node) && act(node, ACTION_CLICK); }
+
+    private static boolean set(Node node, String value) {
+        if (!node.info.isVisibleToUser() || !node.info.isEnabled()
+                || !node.info.getActionList().contains(ACTION_SET_TEXT)) return false;
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+        return node.info.performAction(ACTION_SET_TEXT.getId(), args);
+    }
+
+    private static void coast() {
+        nextAction = SystemClock.uptimeMillis() + 400;
+        schedule();
+    }
+
+    private static void waitFor(String failure) {
+        if (SystemClock.uptimeMillis() >= deadline) pause(failure);
+        else coast();
+    }
+
+    private static Node unique(Node root, Predicate<Node> filter) {
+        var found = new ArrayList<Node>();
+        search(root, filter, found);
+        return found.size() == 1 ? found.get(0) : null;
+    }
+
+    private static int count(Node root, Predicate<Node> filter) {
+        var found = new ArrayList<Node>();
+        search(root, filter, found);
+        return found.size();
+    }
+
+    private static void search(Node node, Predicate<Node> filter, List<Node> found) {
+        if (node == null) return;
+        if (filter.test(node)) found.add(node);
+        for (Node child : node.children) search(child, filter, found);
+    }
+
+    private PickupFlow() {}
+}

@@ -1,0 +1,16 @@
+<resources>
+    <style name="AddonTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#B92327</item>
+    </style>
+    <style name="DashboardTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/dashboard_accent</item>
+        <item name="android:windowBackground">@color/dashboard_background</item>
+        <item name="android:alertDialogTheme">@style/DashboardDialogTheme</item>
+    </style>
+    <style name="DashboardDialogTheme" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/dashboard_accent</item>
+        <item name="android:colorBackground">@color/dashboard_surface</item>
+        <item name="android:textColorPrimary">@color/dashboard_ink</item>
+        <item name="android:textColorSecondary">@color/dashboard_muted</item>
+    </style>
+</resources>

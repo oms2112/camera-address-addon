@@ -1,0 +1,21 @@
+plugins { id 'com.android.application' version '8.9.1' }
+android {
+    namespace 'org.delivery.licenseadmin'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId 'org.delivery.licenseadmin'
+        minSdk 26
+        targetSdk 34
+        versionCode 3
+        versionName '1.2'
+    }
+    buildTypes {
+        release { signingConfig signingConfigs.debug }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies { implementation project(':license-core') }
