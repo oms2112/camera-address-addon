@@ -1,19 +1,19 @@
 {
-  "version": 3,
+  "version": 4,
   "schema": 2,
   "minAppVersion": "1.2.110",
   "updatedAt": "2026-12-12",
   "changes": [
-    "전자서명 검증 전환"
+    "스테이징 가상 상품 조립모형 인식 시험"
   ],
   "files": {
     "parser_rules.json": {
       "path": "parser_rules.json",
-      "sha256": "316e15430a4270ce24c6520083673c5a510836d7c70b0e35fc3eeccd3c89a037"
+      "sha256": "fb0e019d0b6fae8a584f9144309c27ff4eac306ff7089c47bcfce9de7c2cf64d"
     },
     "address_rules.json": {
       "path": "address_rules.json",
-      "sha256": "cff3fc51aa1b6d5a3a5b9fb705e91277a664c89f5f9bc70a81814865fd33092f"
+      "sha256": "ee2378174145a04900375704f84e8e7aca7f54e69ccf1c61670cbbfb763860fb"
     }
   }
 }
