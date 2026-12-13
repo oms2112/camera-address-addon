@@ -9,15 +9,42 @@ import java.util.Map;
 /** One requested scan. Window movement is separate from accepting new card data. */
 final class DeliveryZoneSweep {
     enum Move { NONE, LEFT, RIGHT }
+    static final class MotionTrace {
+        int targetFound, targetMissing, nodeAccepted, nodeRejected, nodeChanged, nodeUnchanged;
+        int swipeAccepted, swipeRejected, swipeChanged, swipeUnchanged;
+        boolean leftConfirmed, rightConfirmed, restored, cancelled;
+        String summary() {
+            return "자동 갱신 진단\n① 가로 대상 찾음 " + targetFound + " / 못 찾음 " + targetMissing
+                    + "\n② 접근성 요청 성공 " + nodeAccepted + " / 실패 " + nodeRejected
+                    + "\n③ 접근성 후 카드 변경 " + nodeChanged + " / 미변경 " + nodeUnchanged
+                    + "\n스와이프 요청 성공 " + swipeAccepted + " / 실패 " + swipeRejected
+                    + " · 카드 변경 " + swipeChanged + " / 미변경 " + swipeUnchanged
+                    + "\n왼쪽 끝 " + (leftConfirmed ? "확인" : "미확인") + " · 오른쪽 끝 " + (rightConfirmed ? "확인" : "미확인")
+                    + " · 원위치 " + (restored ? "확인" : "미확인") + (cancelled ? " · 중단" : "");
+        }
+    }
     private enum Phase { LEFT_EDGE, READ_RIGHT, RESTORE, DONE }
     record Entry(String key, DeliveryProgress.Zone zone, int column) {}
-    record Frame(List<Entry> entries, boolean leftEdge, boolean rightEdge, int columns) {
+    record Frame(List<Entry> entries, boolean leftEdge, boolean rightEdge, int columns, boolean coveredRow,
+                 boolean marginAtLeft, boolean marginAtRight) {
         Frame { entries = List.copyOf(entries); }
+        Frame(List<Entry> entries, boolean leftEdge, boolean rightEdge, int columns) {
+            this(entries,leftEdge,rightEdge,columns,false,false,false);
+        }
         List<String> keys() { return entries.stream().map(Entry::key).toList(); }
     }
     record Result(Map<String, DeliveryProgress.Zone> zones, boolean entire) {
         Result { zones = Collections.unmodifiableMap(new LinkedHashMap<>(zones)); }
         long remaining() { return zones.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum(); }
+        Result visibleUpdate(Map<String,DeliveryProgress.Zone> visible) {
+            if (!zones.keySet().containsAll(visible.keySet())) return null;
+            if (visible.entrySet().stream().noneMatch(e -> e.getValue().remaining() != zones.get(e.getKey()).remaining()))
+                return this;
+            if (!entire) return null;
+            var updated = new LinkedHashMap<>(zones);
+            updated.putAll(visible);
+            return new Result(updated,true);
+        }
     }
 
     private final Map<String, DeliveryProgress.Zone> collected = new LinkedHashMap<>();
@@ -27,7 +54,9 @@ final class DeliveryZoneSweep {
     private List<String> movedFrom;
     private Move lastMove = Move.NONE;
     private Phase phase = Phase.LEFT_EDGE;
-    private boolean contiguous = true;
+    private boolean contiguous = true, rowCoverage, verifiedStart, restored;
+    private List<String> unverifiedStart;
+    private boolean confirmOnRestore;
     private Result result;
     private int moves;
     private static final int MAX_MOVES = 36, MAX_ZONES = 100;
@@ -35,6 +64,36 @@ final class DeliveryZoneSweep {
     int count() { return collected.size(); }
     boolean done() { return phase == Phase.DONE; }
     Result result() { return result; }
+    boolean restored() { return restored; }
+
+    static boolean actuallyMoved(List<String> before, Frame after) {
+        return !before.isEmpty() && !after.entries().isEmpty() && !before.equals(after.keys());
+    }
+
+    /** No-motion or rejected requests advance only to an explicitly partial search, never to an edge. */
+    Move blocked(Frame frame) {
+        if (done()) return Move.NONE;
+        movedFrom = null;
+        if (phase == Phase.LEFT_EDGE) {
+            phase = Phase.READ_RIGHT;
+            verifiedStart = false;
+            boolean onlyThisPage = collected.keySet().equals(new java.util.HashSet<>(frame.keys()));
+            contiguous = onlyThisPage;
+            expectedColumns = frame.columns();
+            rowCoverage = onlyThisPage && frame.coveredRow() && frame.marginAtLeft();
+            unverifiedStart = onlyThisPage ? frame.keys() : null;
+            previous = frame.keys();
+            merge(frame);
+            return done() ? Move.NONE : move(Move.RIGHT,frame.keys());
+        }
+        if (phase == Phase.READ_RIGHT) {
+            result = new Result(collected,false);
+            phase = Phase.RESTORE;
+            return restore(frame);
+        }
+        stop();
+        return Move.NONE;
+    }
 
     Move accept(Frame frame) {
         if (done() || frame.entries().isEmpty()) return Move.NONE;
@@ -58,18 +117,25 @@ final class DeliveryZoneSweep {
             indexed.clear();
             expectedColumns = frame.columns();
             contiguous = true;
+            verifiedStart = true;
+            rowCoverage = frame.coveredRow() && frame.marginAtLeft();
             phase = Phase.READ_RIGHT;
         } else if (previous != null && Collections.disjoint(previous, keys)) contiguous = false;
         for (String key : keys) {
             if (collected.containsKey(key) && previous != null && !previous.contains(key)) contiguous = false;
         }
         previous = keys;
+        rowCoverage &= frame.coveredRow();
         merge(frame);
         if (done()) return Move.NONE;
         if (!frame.rightEdge()) return move(Move.RIGHT, keys);
         boolean allColumns = expectedColumns > 0 && expectedColumns == collected.size()
                 && indexed.size() == expectedColumns && indexed.values().stream().distinct().count() == expectedColumns;
-        result = new Result(collected, contiguous && allColumns);
+        // Some strips publish an exact horizontal offset but no column count. In
+        // that case both proved ends and a filled, overlapping card row are required.
+        boolean alignedEdges = expectedColumns <= 0 && rowCoverage && frame.marginAtRight();
+        result = new Result(collected, verifiedStart && contiguous && (allColumns || alignedEdges));
+        confirmOnRestore = !verifiedStart && unverifiedStart != null && contiguous && (allColumns || alignedEdges);
         phase = Phase.RESTORE;
         return restore(frame);
     }
@@ -89,8 +155,10 @@ final class DeliveryZoneSweep {
 
     private Move restore(Frame frame) {
         var keys = frame.keys();
-        if (keys.equals(origin) || (!keys.isEmpty() && !origin.isEmpty() && keys.get(0).equals(origin.get(0)))
-                || frame.leftEdge()) {
+        if (confirmOnRestore && frame.leftEdge() && keys.equals(unverifiedStart))
+            result = new Result(collected,true);
+        restored = keys.equals(origin) || (!keys.isEmpty() && !origin.isEmpty() && keys.get(0).equals(origin.get(0)));
+        if (restored || frame.leftEdge()) {
             stop();
             return Move.NONE;
         }

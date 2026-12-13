@@ -20,12 +20,80 @@ public final class DeliveryProgressFixtures {
         flatCardBandAndLoading();
         cardDiagnostic();
         oneTapSweep();
+        safeSweepFallback();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
         reconciliation();
         preview(args);
         System.out.println(checks + " delivery progress checks passed");
+    }
+
+    private static void safeSweepFallback() {
+        String d="d".repeat(64), e="e".repeat(64), f="f".repeat(64), g="1".repeat(64);
+        var a = new DeliveryZoneSweep.Entry(A,z(4,null),-1);
+        var b = new DeliveryZoneSweep.Entry(B,z(5,null),-1);
+        var c = new DeliveryZoneSweep.Entry(C,z(1,null),-1);
+        var p = new DeliveryZoneSweep.Entry(d,z(11,null),-1);
+        var q = new DeliveryZoneSweep.Entry(e,z(5,null),-1);
+        var r = new DeliveryZoneSweep.Entry(f,z(10,null),-1);
+        var s = new DeliveryZoneSweep.Entry(g,z(4,null),-1);
+        var atUnknownLeft = new DeliveryZoneSweep.Frame(List.of(a,b,c,p),false,false,-1,true,true,false);
+        var middle = new DeliveryZoneSweep.Frame(List.of(c,p,q,r),false,false,-1,true,false,false);
+        var provedRight = new DeliveryZoneSweep.Frame(List.of(p,q,r,s),false,true,-1,true,false,true);
+        var provedLeft = new DeliveryZoneSweep.Frame(List.of(a,b,c,p),true,false,-1,true,true,false);
+        var sweep = new DeliveryZoneSweep();
+        check(sweep.accept(atUnknownLeft) == DeliveryZoneSweep.Move.LEFT
+                && !DeliveryZoneSweep.actuallyMoved(atUnknownLeft.keys(),atUnknownLeft),
+                "a successful request with unchanged cards is not motion");
+        check(!DeliveryZoneSweep.actuallyMoved(atUnknownLeft.keys(),new DeliveryZoneSweep.Frame(
+                List.of(new DeliveryZoneSweep.Entry(A,z(3,null),-1),b,c,p),false,false,-1))
+                && DeliveryZoneSweep.actuallyMoved(atUnknownLeft.keys(),middle),
+                "a quantity difference alone is not motion but different card keys are");
+        check(sweep.blocked(atUnknownLeft) == DeliveryZoneSweep.Move.RIGHT && sweep.count() == 4,
+                "blocked left probe can safely search right without calling the failure an edge");
+        check(sweep.accept(middle) == DeliveryZoneSweep.Move.RIGHT && sweep.count() == 6,
+                "fallback reads newly visible cards once");
+        check(sweep.accept(provedRight) == DeliveryZoneSweep.Move.LEFT && !sweep.result().entire()
+                && sweep.result().remaining() == 40, "one proved edge alone is still a partial 7-card result");
+        check(sweep.accept(provedLeft) == DeliveryZoneSweep.Move.NONE && sweep.restored()
+                && sweep.result().entire() && sweep.result().zones().size() == 7 && sweep.result().remaining() == 40,
+                "independently proved left edge during restore can validate the complete sweep");
+        var fromRight = new DeliveryZoneSweep();
+        check(fromRight.accept(provedRight) == DeliveryZoneSweep.Move.LEFT
+                && fromRight.accept(provedLeft) == DeliveryZoneSweep.Move.RIGHT
+                && fromRight.accept(middle) == DeliveryZoneSweep.Move.RIGHT
+                && fromRight.accept(provedRight) == DeliveryZoneSweep.Move.NONE
+                && fromRight.restored() && fromRight.result().entire(), "right-start finds the left then returns to its original cards");
+
+        var stops = new DeliveryZoneSweep();
+        stops.accept(atUnknownLeft);
+        stops.blocked(atUnknownLeft);
+        check(stops.blocked(atUnknownLeft) == DeliveryZoneSweep.Move.NONE && stops.done()
+                && !stops.result().entire() && stops.result().remaining() == 21, "two failed directions preserve only the partial count");
+        var total = sweep.result();
+        check(total.visibleUpdate(Map.of(A,z(4,null),B,z(5,null),C,z(1,null),d,z(11,null))).remaining() == 40
+                && total.visibleUpdate(Map.of(d,z(11,null),e,z(5,null),f,z(10,null),g,z(4,null))).remaining() == 40,
+                "passive snapshots after returning to either end do not replace the complete result with 21 or 30");
+        check(total.visibleUpdate(Map.of(A,z(3,null))).remaining() == 39
+                && total.visibleUpdate(Map.of("2".repeat(64),z(3,null))) == null,
+                "genuine count update merges, an unknown route key invalidates old complete coverage");
+        var band = box(0,75,410,153);
+        var cards = List.of(new DeliveryProgressReader.Card("가상 A","",4,null,false,box(8,74,98,149),-1),
+                new DeliveryProgressReader.Card("가상 B","",5,null,false,box(106,76,196,150),-1),
+                new DeliveryProgressReader.Card("가상 C","",1,null,false,box(204,76,294,150),-1));
+        var gesture = DeliveryProgressPlacement.cardSwipe(band,cards,9,44);
+        check(gesture != null && gesture.y() > band.top() && gesture.y() < band.bottom()
+                && gesture.rightX()-gesture.leftX() >= 44 && gesture.leftX() > gesture.passage().left()
+                && gesture.rightX() < gesture.passage().right(), "only a horizontal card-row-length stroke may be dispatched");
+        var shields = DeliveryProgressPlacement.touchGuardPieces(VIEW,gesture.passage());
+        check(shields.size() == 4 && shields.stream().noneMatch(guard -> guard.visibleIn(gesture.passage()))
+                && shields.stream().anyMatch(guard -> guard.visibleIn(box(320,741,402,787))),
+                "the touch corridor excludes the delivery rows and the transmission footer");
+        check(DeliveryProgressPlacement.cardSwipe(null,cards,9,44) == null
+                && DeliveryProgressPlacement.cardSwipe(band,cards.subList(0,1),9,44) == null
+                && !DeliveryProgressPlacement.rowHasNoHole(List.of(cards.get(0),cards.get(2))),
+                "unsafe or gapped rows cannot prove full coverage or authorize swipes without anchors");
     }
 
     private static void clippedSiblingCardDoesNotDropVisibleCards() {

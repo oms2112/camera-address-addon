@@ -1,6 +1,56 @@
 package org.delivery.overlaytest;
 
+import java.util.List;
+
 final class DeliveryProgressPlacement {
+    record Swipe(DeliveryProgressReader.Box passage,int leftX,int rightX,int y) {}
+
+    static Swipe cardSwipe(DeliveryProgressReader.Box band, List<DeliveryProgressReader.Card> cards,
+                          int inset, int minimumTravel) {
+        if (band == null || cards.size() < 2) return null;
+        int top = band.top(), bottom = band.bottom();
+        int left = Integer.MAX_VALUE,right = Integer.MIN_VALUE;
+        var widths = new java.util.ArrayList<Integer>();
+        for (var card : cards) {
+            var box = card.box();
+            if (!box.visibleIn(band) || box.width() <= 0 || box.height() <= 0) return null;
+            top = Math.max(top,box.top());
+            bottom = Math.min(bottom,box.bottom());
+            left = Math.min(left,box.left());
+            right = Math.max(right,box.right());
+            widths.add(box.width());
+        }
+        left = Math.max(left,band.left())+inset;
+        right = Math.min(right,band.right())-inset;
+        if (bottom-top < inset*3 || right-left < minimumTravel+inset*2) return null;
+        widths.sort(Integer::compare);
+        int travel = Math.min(right-left-inset*2, Math.max(minimumTravel,widths.get(widths.size()/2)*3/2));
+        int y = top+(bottom-top)/2, mid = left+(right-left)/2;
+        return new Swipe(new DeliveryProgressReader.Box(left,y-inset,right,y+inset),
+                mid-travel/2,mid+(travel+1)/2,y);
+    }
+
+    static List<DeliveryProgressReader.Box> touchGuardPieces(DeliveryProgressReader.Box view, DeliveryProgressReader.Box hole) {
+        if (hole.left() <= view.left() || hole.top() <= view.top() || hole.right() >= view.right()
+                || hole.bottom() >= view.bottom() || hole.width() <= 0 || hole.height() <= 0) return List.of();
+        return List.of(new DeliveryProgressReader.Box(view.left(),view.top(),view.right(),hole.top()),
+                new DeliveryProgressReader.Box(view.left(),hole.bottom(),view.right(),view.bottom()),
+                new DeliveryProgressReader.Box(view.left(),hole.top(),hole.left(),hole.bottom()),
+                new DeliveryProgressReader.Box(hole.right(),hole.top(),view.right(),hole.bottom()));
+    }
+
+    static boolean rowHasNoHole(List<DeliveryProgressReader.Card> cards) {
+        if (cards.size() < 2) return false;
+        var sorted = cards.stream().map(DeliveryProgressReader.Card::box)
+                .sorted(java.util.Comparator.comparingInt(DeliveryProgressReader.Box::left)).toList();
+        var widths = sorted.stream().map(DeliveryProgressReader.Box::width).sorted().toList();
+        int width = widths.get(widths.size()/2);
+        if (width <= 0 || widths.get(0)*3L < width*2L) return false;
+        for (int i=1;i<sorted.size();i++)
+            if ((sorted.get(i).left()-sorted.get(i-1).right())*3L > width) return false;
+        return true;
+    }
+
     /** Visibility and expansion belong to the overlay visit, not to today's delivery ledger. */
     static final class Expansion {
         private boolean expanded;

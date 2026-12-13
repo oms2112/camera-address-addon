@@ -306,6 +306,10 @@ public final class DeliveryService extends AccessibilityService {
         }
         if (malpsEvent && deliveryProgress != null && type == AccessibilityEvent.TYPE_VIEW_CLICKED)
             deliveryProgress.userInteracted();
+        if (malpsEvent && deliveryProgress != null && type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            try { deliveryProgress.onStripScroll(event); }
+            catch (RuntimeException unavailable) { /* Continue without claiming a scroll edge. */ }
+        }
         if (PickupFlow.active()) {
             leaveDeliveryProgress();
             PickupFlow.onEvent(event);
