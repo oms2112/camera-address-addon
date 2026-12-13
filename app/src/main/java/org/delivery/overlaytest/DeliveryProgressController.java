@@ -1,8 +1,12 @@
 package org.delivery.overlaytest;
 
 import android.graphics.Rect;
+import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.SystemClock;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -10,6 +14,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 
 /** Read-only adapter for Smiles Master's already active accessibility window. */
 final class DeliveryProgressController {
@@ -22,12 +27,30 @@ final class DeliveryProgressController {
     private long sampledAt = -1, evidenceAt;
     private boolean deliveryPage;
     private DeliveryProgressReader.Reconciliation evidence;
+    private DeliveryZoneSweep sweep;
+    private DeliveryZoneSweep.Result lastRefresh;
+    private DeliveryZoneSweep.Frame pendingFrame;
+    private long pendingSince, nextFrameAt, deadline, requestedUntil;
+    private String sweepSelection;
+    private View touchGuard;
+    private static final long SWEEP_LIMIT_MS = 32_000, EMPTY_LIMIT_MS = 2_800;
+    private final Runnable expireSweep = () -> finishSweep(true);
 
     DeliveryProgressController(DeliveryService service) {
         this.service = service;
-        banner = new DeliveryProgressBanner(service);
+        banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted);
         store = DeliveryProgressStore.get(service);
     }
+
+    void requestRefresh() {
+        if (sweep != null) return;
+        requestedUntil = SystemClock.elapsedRealtime() + 5_000;
+        service.requestDeliveryRead();
+    }
+
+    void cancelRequestedRefresh() { requestedUntil = 0; }
+
+    void userInteracted() { if (sweep != null) finishSweep(false); }
 
     void leave() {
         deliveryHidden();
@@ -37,6 +60,7 @@ final class DeliveryProgressController {
     }
 
     private void deliveryHidden() {
+        finishSweep(false);
         watch.suspend();
         banner.leaveScreen();
         deliveryPage = false;
@@ -86,6 +110,7 @@ final class DeliveryProgressController {
         if (root.getWindowId() != currentWindow || !today.equals(date)) {
             leave();
             currentWindow = root.getWindowId();
+            if (!today.equals(date)) lastRefresh = null;
             date = today;
         }
         if (deliveryPage && definitelyNotDelivery) deliveryHidden();
@@ -117,8 +142,49 @@ final class DeliveryProgressController {
                 if (card.selected()) { selections++; selectedKey = key; selectedName = card.name(); schedule = card.schedule(); }
             }
             var sample = new DeliveryProgress.Sample(keys, reading.allZones() && !reader.missingNodes, reading.explicitZero());
+            if (sweep == null && requestedUntil != 0) {
+                boolean requested = uptime <= requestedUntil;
+                requestedUntil = 0;
+                if (requested && reading.headerBottom() >= 0) {
+                    if (guardTouches(viewport)) {
+                        sweep = new DeliveryZoneSweep();
+                        lastRefresh = null;
+                        pendingFrame = null;
+                        sweepSelection = selections == 1 ? selectedKey : null;
+                        nextFrameAt = uptime;
+                        deadline = uptime + SWEEP_LIMIT_MS;
+                        watch.suspend();
+                        banner.setRefreshing(true);
+                        service.postDeliveryTimeout(expireSweep, SWEEP_LIMIT_MS);
+                    } else {
+                        lastRefresh = new DeliveryZoneSweep.Result(keys,false);
+                        store.setLatestSweep(today,lastRefresh);
+                    }
+                }
+            }
+            if (sweep != null) {
+                // Never send sweep observations into the completion watcher.
+                if (sweepSelection != null && selections == 1 && !sweepSelection.equals(selectedKey)) finishSweep(true);
+                else advanceSweep(root, reading, viewport, sample, uptime);
+                banner.show(sweep == null ? DeliveryProgressText.refreshed(lastRefresh,day,now)
+                                : DeliveryProgressText.refreshing(sweep.count()),
+                        viewport, reading.headerBottom(), reading.controlsTop());
+                return;
+            }
             var result = watch.observe(day, sample, now, uptime);
             if (result.changed()) store.save(day);
+            if (lastRefresh != null) {
+                boolean changed = result.stable() && result.sample().zones().entrySet().stream().anyMatch(entry -> {
+                    var old = lastRefresh.zones().get(entry.getKey());
+                    return old == null || old.remaining() != entry.getValue().remaining();
+                });
+                if (changed) lastRefresh = null;
+                else if (reading.headerBottom() >= 0) {
+                    banner.show(DeliveryProgressText.refreshed(lastRefresh,day,now), viewport,
+                            reading.headerBottom(), reading.controlsTop());
+                    return;
+                }
+            }
             if (!result.stable()) {
                 if (reading.cards().isEmpty()) {
                     if (reading.headerBottom() < 0) banner.hide();
@@ -137,6 +203,158 @@ final class DeliveryProgressController {
             deliveryHidden();
             evidence = null;
         }
+    }
+
+    private boolean guardTouches(DeliveryProgressReader.Box viewport) {
+        var manager = service.getSystemService(WindowManager.class);
+        var guard = new View(service);
+        guard.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        guard.setOnTouchListener((view,event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                userInteracted();
+                service.requestDeliveryRead();
+            }
+            return true;
+        });
+        var params = new WindowManager.LayoutParams(viewport.width(), viewport.height(),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.x = viewport.left();
+        params.y = viewport.top();
+        if (Build.VERSION.SDK_INT >= 30) params.setFitInsetsTypes(0);
+        try {
+            manager.addView(guard,params);
+            touchGuard = guard;
+            return true;
+        } catch (RuntimeException failed) { return false; }
+    }
+
+    private void finishSweep(boolean keepResult) {
+        if (sweep == null) return;
+        sweep.stop();
+        var result = sweep.result();
+        sweep = null;
+        sweepSelection = null;
+        pendingFrame = null;
+        banner.setRefreshing(false);
+        service.cancelDeliveryTimeout(expireSweep);
+        if (touchGuard != null) {
+            touchGuard.setVisibility(View.GONE);
+            try { service.getSystemService(WindowManager.class).removeViewImmediate(touchGuard); }
+            catch (RuntimeException ignored) { }
+            touchGuard = null;
+        }
+        watch.suspend();
+        if (!keepResult) return;
+        long now = System.currentTimeMillis();
+        var day = store.today(now);
+        if (!day.date.equals(date)) { lastRefresh = new DeliveryZoneSweep.Result(java.util.Map.of(),false); return; }
+        lastRefresh = result;
+        if (day.refreshRemaining(result.zones())) store.save(day);
+        store.setLatestSweep(day.date, result);
+    }
+
+    private void advanceSweep(AccessibilityNodeInfo root, DeliveryProgressReader.Reading reading,
+                              DeliveryProgressReader.Box viewport, DeliveryProgress.Sample sample, long uptime) {
+        if (uptime >= deadline) { finishSweep(true); return; }
+        if (uptime < nextFrameAt) return;
+        if (sample.zones().isEmpty()) {
+            pendingFrame = null;
+            if (uptime - nextFrameAt >= EMPTY_LIMIT_MS) finishSweep(true);
+            return;
+        }
+        ScrollTarget target = findTarget(root, reading, viewport, 0);
+        try {
+            boolean all = sample.allZones();
+            boolean left = all || target != null && target.leftEdge(reading.cards());
+            boolean right = all || target != null && target.rightEdge(reading.cards());
+            var entries = new ArrayList<DeliveryZoneSweep.Entry>();
+            var keys = new ArrayList<>(sample.zones().keySet());
+            for (int i=0;i<reading.cards().size() && i<keys.size();i++) {
+                String key = keys.get(i);
+                entries.add(new DeliveryZoneSweep.Entry(key,sample.zones().get(key),reading.cards().get(i).column()));
+            }
+            int columns = all ? keys.size() : target == null ? -1 : target.columns();
+            var frame = new DeliveryZoneSweep.Frame(entries,left,right,columns);
+            if (!frame.equals(pendingFrame)) { pendingFrame = frame; pendingSince = uptime; return; }
+            if (uptime - pendingSince < 320) return;
+            var move = sweep.accept(frame);
+            if (sweep.done()) { finishSweep(true); return; }
+            if (move != DeliveryZoneSweep.Move.NONE) {
+                if (target == null || !target.move(move)) { finishSweep(true); return; }
+                pendingFrame = null;
+                nextFrameAt = uptime + 500;
+            }
+        } finally {
+            if (target != null) target.node().recycle();
+        }
+    }
+
+    private record ScrollTarget(AccessibilityNodeInfo node, DeliveryProgressReader.Box box, int left, int right, int columns) {
+        boolean leftEdge(List<DeliveryProgressReader.Card> cards) {
+            return (right != 0 && left == 0) || columns > 0 && cards.stream().anyMatch(card -> card.column() == 0);
+        }
+        boolean rightEdge(List<DeliveryProgressReader.Card> cards) {
+            return (left != 0 && right == 0) || columns > 0 && cards.stream().anyMatch(card -> card.column() == columns - 1);
+        }
+        boolean move(DeliveryZoneSweep.Move direction) {
+            int action = direction == DeliveryZoneSweep.Move.LEFT ? left : right;
+            return action != 0 && node.performAction(action);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static ScrollTarget findTarget(AccessibilityNodeInfo node, DeliveryProgressReader.Reading reading,
+                                           DeliveryProgressReader.Box view, int depth) {
+        if (depth > 30 || !node.isVisibleToUser() || !DeliveryService.MALPS.contentEquals(
+                node.getPackageName() == null ? "" : node.getPackageName())) return null;
+        var rect = new Rect();
+        node.getBoundsInScreen(rect);
+        var box = new DeliveryProgressReader.Box(rect.left,rect.top,rect.right,rect.bottom);
+        if (!box.visibleIn(view) || box.top() >= reading.headerBottom()) return null;
+        var list = node.getActionList();
+        var collection = node.getCollectionInfo();
+        int columns = collection != null && collection.getRowCount() == 1 ? collection.getColumnCount() : -1;
+        CharSequence cls = node.getClassName();
+        var a = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT;
+        var b = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT;
+        boolean horizontal = columns > 1 || list.contains(a) || list.contains(b)
+                || cls != null && cls.toString().endsWith("HorizontalScrollView");
+        ScrollTarget found = null;
+        if (horizontal && box.height() * 4L <= view.height() && box.width() * 2L >= view.width()
+                && box.bottom() <= reading.headerBottom() && reading.cards().stream().allMatch(card ->
+                card.box().visibleIn(box) && card.box().top() >= box.top() && card.box().bottom() <= box.bottom())) {
+            int left = action(list,a,AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+            int right = action(list,b,AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+            if (left != 0 || right != 0 || columns > 1)
+                found = new ScrollTarget(AccessibilityNodeInfo.obtain(node),box,left,right,columns);
+        }
+        for (int i=0;i<node.getChildCount();i++) {
+            var child = node.getChild(i);
+            if (child == null) continue;
+            ScrollTarget other;
+            try { other = findTarget(child,reading,view,depth+1); }
+            finally { child.recycle(); }
+            if (other == null) continue;
+            if (found == null) found = other;
+            else {
+                // Prefer the tighter enclosing strip. Both candidates have already been constrained to the header.
+                if (other.box().width() * (long) other.box().height() < found.box().width() * (long) found.box().height()) {
+                    found.node().recycle();
+                    found = other;
+                } else other.node().recycle();
+            }
+        }
+        return found;
+    }
+
+    private static int action(List<AccessibilityNodeInfo.AccessibilityAction> actions,
+                              AccessibilityNodeInfo.AccessibilityAction directional,
+                              AccessibilityNodeInfo.AccessibilityAction generic) {
+        if (actions.contains(directional)) return directional.getId();
+        return actions.contains(generic) ? generic.getId() : 0;
     }
 
     private void observeReconciliation(DeliveryProgress.Day day, DeliveryProgressReader.Reconciliation current, long uptime) {

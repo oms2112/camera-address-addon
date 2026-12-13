@@ -24,6 +24,8 @@ final class DeliveryProgressStore {
     private final File directory;
     private byte[] key;
     private DeliveryProgress.Day current;
+    private LocalDate sweepDate;
+    private DeliveryZoneSweep.Result latestSweep;
     private boolean saveError;
 
     static DeliveryProgressStore get(Context context) {
@@ -52,6 +54,13 @@ final class DeliveryProgressStore {
     }
 
     boolean saveError() { return saveError; }
+
+    void setLatestSweep(LocalDate date, DeliveryZoneSweep.Result result) {
+        sweepDate = date;
+        latestSweep = result;
+    }
+
+    DeliveryZoneSweep.Result latestSweep(LocalDate date) { return date.equals(sweepDate) ? latestSweep : null; }
 
     void save(DeliveryProgress.Day day) {
         try {

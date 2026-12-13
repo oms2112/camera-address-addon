@@ -33,8 +33,9 @@ final class DeliveryProgressReader {
     private static final Pattern SCHEDULE = Pattern.compile("^(?:배달\\h*예정\\h*시간\\h*[:：]?\\h*)?" + TIME + "$");
     private static final Pattern REMAINING = Pattern.compile("^" + LEFT + CARD_QTY + "$");
     private static final Pattern INITIAL = Pattern.compile("^(?:초기(?:\\h*수량)?|최초\\h*등록\\h*수량)\\h*[:：]?\\h*" + QTY + "$");
-    private static final Pattern ONE_LINE = Pattern.compile("^(.{1,52}?)\\h+(?:배달\\h*예정\\h*시간\\h*[:：]?\\h*)?"
-            + TIME + "\\h+" + LEFT + CARD_QTY + "$");
+    private static final String FIELD_GAP = "(?:\\h*[,，;；]\\h*|\\h+)";
+    private static final Pattern ONE_LINE = Pattern.compile("^(.{1,52}?)" + FIELD_GAP
+            + "(?:배달\\h*예정\\h*시간\\h*[:：]?\\h*)?" + TIME + FIELD_GAP + LEFT + CARD_QTY + "$");
     private static final Pattern HEADER_CONTROL = Pattern.compile("^(?:구분|전체|인수자|문앞\\+?|구역|수동"
             + "|일반정렬[▼▽▾]?|20[0-9]{2}[./-][0-9]{1,2}[./-][0-9]{1,2})$");
     private static final Pattern ZERO = Pattern.compile("^(?:금일|당일)\\h*전체\\h*배송\\h*완료\\h*[·,/ ]+남은\\h*0\\h*건$");
@@ -262,13 +263,22 @@ final class DeliveryProgressReader {
 
     private static Card card(Node node, boolean selected, int column) {
         var labels = new ArrayList<String>();
-        if (!cells(node, labels, 0) || labels.isEmpty()) return null;
+        Card content = cells(node, labels, 0) ? parseCard(node, selected, column, labels) : null;
+        if (content != null || node.text().isBlank() || labels.stream().map(DeliveryProgressReader::clean)
+                .anyMatch(label -> REMAINING.matcher(label).matches() || ONE_LINE.matcher(label).matches())) return content;
+        // Some widgets expose the complete card as a parent description while children have only icons or hints.
+        var parent = List.of(node.text().split("\\R|\\h*[/|·]\\h*"));
+        return parseCard(node, selected, column, parent);
+    }
+
+    private static Card parseCard(Node node, boolean selected, int column, List<String> labels) {
         var names = new ArrayList<String>();
         var times = new ArrayList<String>();
         var counts = new ArrayList<Integer>();
         Integer initial = null;
         for (String source : labels) {
             String label = clean(source);
+            if (label.isEmpty()) continue;
             var pair = SCHEDULE.matcher(label);
             var count = REMAINING.matcher(label);
             var original = INITIAL.matcher(label);

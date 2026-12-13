@@ -27,6 +27,9 @@ final class DeliveryProgressBanner {
     private LinearLayout window, header, details;
     private ScrollView scroll;
     private TextView compact, detail, zoneTitle, schedule;
+    private TextView refresh;
+    private final Runnable refreshAction;
+    private final Runnable cancelAction;
     private ImageView arrow;
     private Gauge gauge;
     private GradientDrawable background;
@@ -38,11 +41,16 @@ final class DeliveryProgressBanner {
     private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
     private boolean installed;
     private boolean compactOnly;
+    private boolean refreshing;
 
-    DeliveryProgressBanner(Context context) {
+    DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction) {
         this.context = context;
+        this.refreshAction = refreshAction;
+        this.cancelAction = cancelAction;
         manager = context.getSystemService(WindowManager.class);
     }
+
+    void setRefreshing(boolean refreshing) { this.refreshing = refreshing; }
 
     void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop) {
         compactOnly = controlsTop < 0;
@@ -92,6 +100,13 @@ final class DeliveryProgressBanner {
         compact.setSingleLine(true);
         compact.setEllipsize(android.text.TextUtils.TruncateAt.END);
         header.addView(compact, new LinearLayout.LayoutParams(0, -2, 1));
+        refresh = label(13, RED);
+        refresh.setText("갱신");
+        refresh.setGravity(Gravity.CENTER);
+        refresh.setContentDescription("배송 현황 갱신");
+        refresh.setTypeface(null, android.graphics.Typeface.BOLD);
+        refresh.setOnClickListener(view -> refreshAction.run());
+        header.addView(refresh, new LinearLayout.LayoutParams(dp(52), -1));
         arrow = new ImageView(context);
         arrow.setImageResource(R.drawable.ui_chevron);
         arrow.setColorFilter(INK);
@@ -107,6 +122,10 @@ final class DeliveryProgressBanner {
             boolean dragging;
             @Override public boolean onTouch(View view, MotionEvent event) {
                 if (position == null) return false;
+                if (refreshing) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN) cancelAction.run();
+                    return true;
+                }
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         startX = event.getRawX();
@@ -177,7 +196,7 @@ final class DeliveryProgressBanner {
         boolean showGauge = !showDetails && data.state() == DeliveryProgressText.State.ACTIVE;
         String title = showDetails ? data.expandedTitle() : data.compact();
         int needed = Math.max(dp(146), (int) Math.ceil(compact.getPaint().measureText(title))
-                + dp((showGauge ? 70 : 54) - (compactOnly ? 18 : 0)));
+                + dp((showGauge ? 70 : 54) - (compactOnly ? 18 : 0) + 52));
         int width = Math.min(safe.width(), showDetails ? dp(326) : needed);
         header.getLayoutParams().height = Math.min(headerHeight, safe.height());
         background.setColor(showDetails ? 0xFFFFFFFF : 0xF2FFFFFF);
@@ -187,6 +206,7 @@ final class DeliveryProgressBanner {
         header.setContentDescription(showDetails ? title + " · " + data.compact() + " · 배너 접기"
                 : compactOnly ? data.compact() : data.compact() + " · 배너 펼치기");
         header.setClickable(!compactOnly);
+        refresh.setEnabled(!refreshing);
         arrow.setVisibility(compactOnly ? View.GONE : View.VISIBLE);
         arrow.setColorFilter(color);
         arrow.setRotation(showDetails ? 180 : 0);
@@ -200,7 +220,13 @@ final class DeliveryProgressBanner {
         schedule.setVisibility(data.schedule().isEmpty() ? View.GONE : View.VISIBLE);
         zoneProgress.update(data.zoneProgress(), data.progressLabel());
         detail.setPadding(0, data.state() == DeliveryProgressText.State.WAITING ? 0 : dp(8), 0, 0);
-        detail.setText(String.join("\n", data.expandedDetails()));
+        String description = String.join("\n", data.expandedDetails());
+        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)
+                && (data.compact().contains("갱신 대기") || data.compact().contains("읽지 못했어요"))) {
+            String commit = BuildConfig.SOURCE_COMMIT;
+            description += "\n스테이징 " + BuildConfig.VERSION_NAME + " · " + commit.substring(0,Math.min(7,commit.length()));
+        }
+        detail.setText(description);
         details.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         int height = Math.min(headerHeight, safe.height());

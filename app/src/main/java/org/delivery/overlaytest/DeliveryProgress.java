@@ -197,6 +197,24 @@ final class DeliveryProgress {
 
         Zone zone(String key) { return zones.get(key); }
 
+        /** A manual sweep is a new count baseline, never a delivery-completion event. */
+        boolean refreshRemaining(Map<String, Zone> confirmed) {
+            boolean changed = false;
+            for (var entry : confirmed.entrySet()) {
+                if (!entry.getKey().matches(KEY)) continue;
+                var next = entry.getValue();
+                var old = zones.get(entry.getKey());
+                if (old != null && old.initial() != null && next.initial() == null && old.initial() >= next.remaining())
+                    next = new Zone(next.remaining(), old.initial());
+                if (old == null && zones.size() >= 100) continue;
+                if (old != null && old.equals(next)) continue;
+                zones.put(entry.getKey(), next);
+                changed = true;
+            }
+            if (changed && started) partial = true;
+            return changed;
+        }
+
         Long lastConfirmedRemaining(Sample visible) {
             if (visible.zones().isEmpty()) return null;
             long remaining = 0;

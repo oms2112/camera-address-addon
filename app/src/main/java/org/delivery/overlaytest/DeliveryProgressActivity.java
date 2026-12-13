@@ -123,7 +123,12 @@ public final class DeliveryProgressActivity extends Activity {
         boolean enabled = DeliveryProgressStore.bannerEnabled(settings);
         var status = DeliveryProgressDashboard.today(enabled, day);
         var box = card(page);
-        if (status.waiting()) {
+        var refreshed = store.latestSweep(day.date);
+        if (refreshed != null && status.waiting()) {
+            var result = DeliveryProgressText.refreshed(refreshed,day,now);
+            bold(box, result.compact(), 16);
+            for (int i=1;i<result.details().size();i++) text(box,result.details().get(i),13,MUTED);
+        } else if (status.waiting()) {
             bold(box, DeliveryProgressText.WAITING, 16);
             String additional = day.paused() ? "휴식 중" : enabled ? "배너 켜짐" : "배너 꺼짐";
             text(box, additional + " · " + DeliveryProgressText.FIRST_DELIVERY_HINT, 13, MUTED);
@@ -134,6 +139,8 @@ public final class DeliveryProgressActivity extends Activity {
             box.addView(divider, new LinearLayout.LayoutParams(-1, ui.dp(1)));
             int tint = day.paused() ? WARNING : day.finished() ? SUCCESS : INK;
             text(box, status.status(), 14, tint).setTypeface(null, Typeface.BOLD);
+            if (refreshed != null)
+                text(box, "최근 갱신 · " + DeliveryProgressText.refreshed(refreshed,day,now).compact(),13,MUTED);
         }
         switch (status.action()) {
             case PAUSE -> fullAction(box, "일시정지", TONAL, INK, () -> changePause(true));
@@ -143,8 +150,29 @@ public final class DeliveryProgressActivity extends Activity {
             }
             case NONE -> { }
         }
+        fullAction(box, "갱신", SELECTED, RED, this::openDeliveryRefresh);
     }
 
+    private void openDeliveryRefresh() {
+        var service = DeliveryService.current;
+        var launch = getPackageManager().getLaunchIntentForPackage(DeliveryService.MALPS);
+        if (service == null || !service.isRunning() || !DeliveryProgressStore.bannerEnabled(settings)) {
+            android.widget.Toast.makeText(this,"배송 현황 표시와 접근성 서비스를 먼저 켜 주세요.",android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (launch == null) {
+            android.widget.Toast.makeText(this,"스마일마스터 배달완료 화면에서 배너의 갱신을 눌러 주세요.",android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!service.requestDeliveryRefreshFromApp()) return;
+        try {
+            startActivity(launch);
+            android.widget.Toast.makeText(this,"배달완료 화면이 열려 있으면 구역 확인을 시작해요.",android.widget.Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException unavailable) {
+            service.cancelExternalDeliveryRefresh();
+            android.widget.Toast.makeText(this,"스마일마스터를 열지 못했어요.",android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
     private void changePause(boolean pause) {
         long now = System.currentTimeMillis();
         var day = store.today(now);

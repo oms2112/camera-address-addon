@@ -17,12 +17,90 @@ public final class DeliveryProgressFixtures {
         extraction();
         crowdedDeliveryScreen();
         flatCardBandAndLoading();
+        oneTapSweep();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
         reconciliation();
         preview(args);
         System.out.println(checks + " delivery progress checks passed");
+    }
+
+    private static void oneTapSweep() {
+        String d="d".repeat(64), e="e".repeat(64), f="f".repeat(64), g="1".repeat(64);
+        var a = new DeliveryZoneSweep.Entry(A,z(4,null),0);
+        var b = new DeliveryZoneSweep.Entry(B,z(5,null),1);
+        var c = new DeliveryZoneSweep.Entry(C,z(1,null),2);
+        var p = new DeliveryZoneSweep.Entry(d,z(11,null),3);
+        var q = new DeliveryZoneSweep.Entry(e,z(5,null),4);
+        var r = new DeliveryZoneSweep.Entry(f,z(10,null),5);
+        var s = new DeliveryZoneSweep.Entry(g,z(4,null),6);
+        var left = sweepFrame(true,false,7,a,b,c,p);
+        var middle = sweepFrame(false,false,7,c,p,q,r);
+        var right = sweepFrame(false,true,7,p,q,r,s);
+        var sweep = new DeliveryZoneSweep();
+        check(sweep.accept(middle) == DeliveryZoneSweep.Move.LEFT && sweep.count() == 4,
+                "one requested scan seeks the left edge first");
+        check(sweep.accept(left) == DeliveryZoneSweep.Move.RIGHT && sweep.count() == 4,
+                "actual first-page data is collected at the left edge");
+        check(sweep.accept(middle) == DeliveryZoneSweep.Move.RIGHT && sweep.count() == 6,
+                "overlapping cards are counted once");
+        check(sweep.accept(right) == DeliveryZoneSweep.Move.LEFT && sweep.result().entire()
+                && sweep.result().remaining() == 40 && sweep.result().zones().size() == 7,
+                "indexed pages cover both edges and the confirmed total matches independently");
+        check(sweep.accept(middle) == DeliveryZoneSweep.Move.NONE && sweep.done(),
+                "the original display is restored by scrolling only");
+        check(sweep.accept(left) == DeliveryZoneSweep.Move.NONE && sweep.result().remaining() == 40,
+                "results are frozen after automatic finish");
+
+        var noChange = new DeliveryZoneSweep();
+        noChange.accept(left);
+        check(noChange.accept(left) == DeliveryZoneSweep.Move.NONE && noChange.done()
+                && !noChange.result().entire() && noChange.result().remaining() == 21,
+                "a scroll acknowledgement without new card data cannot pass");
+        var missing = new DeliveryZoneSweep();
+        missing.accept(sweepFrame(true,false,7,a,b,p));
+        missing.accept(right);
+        check(missing.result() != null && !missing.result().entire() && missing.result().zones().size() == 6,
+                "both edges do not hide an unread middle column");
+        var ambiguous = new DeliveryZoneSweep();
+        ambiguous.accept(sweepFrame(true,false,-1,a,b,c,p));
+        ambiguous.accept(sweepFrame(false,true,-1,p,q,r,s));
+        check(!ambiguous.result().entire(), "undocumented column count cannot assert completeness");
+        var stopped = new DeliveryZoneSweep();
+        stopped.accept(sweepFrame(false,false,7,c,p,q,r));
+        stopped.stop();
+        check(stopped.done() && stopped.accept(right) == DeliveryZoneSweep.Move.NONE
+                && !stopped.result().entire(), "cancellation stops before any further scroll");
+        var noCards = new DeliveryZoneSweep();
+        check(noCards.accept(sweepFrame(false,false,-1)) == DeliveryZoneSweep.Move.NONE,
+                "a loading or unreadable screen never requests scrolling by itself");
+        noCards.stop();
+        var day = day();
+        check(DeliveryProgressText.refreshed(noCards.result(),day,START).compact().equals("구역을 읽지 못했어요 · 다시 갱신"),
+                "empty sweep is not represented as zero deliveries");
+        check(DeliveryProgressText.refreshed(sweep.result(),day,START).compact().equals("첫 배송 대기 중 · 남은 40건")
+                && DeliveryProgressText.refreshed(noChange.result(),day,START).compact().equals("일부 구역 · 남은 21건")
+                && DeliveryProgressText.refreshing(4).compact().equals("구역 확인 중 · 4개 확인"),
+                "refresh states distinguish full, partial, failure and active traversal");
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,route(30,30),0);
+        stable(watch,day,route(26,30),1);
+        day.pause(START+2*M);
+        var before = day.metrics(START+4*M,true);
+        watch.suspend();
+        check(day.refreshRemaining(Map.of(A,z(16,null))) && day.zone(A).remaining() == 16
+                && day.paused() && day.metrics(START+4*M,true).equals(before), "sweep updates remaining only");
+        stable(watch,day,route(16,30),4);
+        check(day.metrics(START+4*M,true).equals(before), "first passive observation after sweep cannot count the difference");
+        stable(watch,day,route(15,30),5);
+        check(day.metrics(START+5*M,true).completed() == before.completed()+1
+                && day.metrics(START+5*M,true).workingCompleted() == before.workingCompleted(),
+                "a later separately observed completion resumes normal rest accounting");
+    }
+
+    private static DeliveryZoneSweep.Frame sweepFrame(boolean left,boolean right,int total,DeliveryZoneSweep.Entry... entries) {
+        return new DeliveryZoneSweep.Frame(List.of(entries),left,right,total);
     }
 
     private static void flatCardBandAndLoading() {
@@ -233,6 +311,11 @@ public final class DeliveryProgressFixtures {
                 box(15,113,127,196), true,false,-1,0,List.of());
         var one = DeliveryProgressReader.read(root(strip(1,merged),footer1), VIEW);
         check(one.cards().get(0).initial() == 26, "explicit initial from merged card");
+        var parentDescription = new DeliveryProgressReader.Node("가상 구역 X, 08~10시, 4",
+                box(15,113,127,196),true,false,-1,0,List.of(text("아이콘",20,118,40,137)));
+        var parentCard = DeliveryProgressReader.read(root(strip(1,parentDescription),footer1),VIEW).cards().get(0);
+        check(parentCard.name().equals("가상 구역 X") && parentCard.schedule().equals("8시~10시")
+                && parentCard.remaining() == 4, "comma-separated parent descriptions can supply all card fields");
         check(one.controlsTop() < 0, "unidentified footer does not establish a verified boundary");
         check(!DeliveryProgressReader.read(root(text("전송 완료",5,300,150,350)), VIEW).explicitZero(), "send not final proof");
         check(DeliveryProgressReader.read(root(text("금일 전체 배송 완료 · 남은 0건",5,208,250,242)), VIEW).explicitZero(),

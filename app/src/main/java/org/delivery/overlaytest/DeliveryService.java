@@ -174,6 +174,21 @@ public final class DeliveryService extends AccessibilityService {
         return enabled;
     }
 
+    boolean requestDeliveryRefreshFromApp() {
+        if (!enabled || settings == null || !DeliveryProgressStore.bannerEnabled(settings)
+                || PickupBatchFlow.active() || PickupFlow.active()) return false;
+        if (deliveryProgress == null) deliveryProgress = new DeliveryProgressController(this);
+        deliveryProgress.requestRefresh();
+        return true;
+    }
+
+    void requestDeliveryRead() { handler.post(refresh); }
+    void cancelExternalDeliveryRefresh() {
+        if (deliveryProgress != null) deliveryProgress.cancelRequestedRefresh();
+    }
+    void postDeliveryTimeout(Runnable action, long delay) { handler.postDelayed(action,delay); }
+    void cancelDeliveryTimeout(Runnable action) { handler.removeCallbacks(action); }
+
     CaptureIssue lastIssue() {
         return lastIssue;
     }
@@ -281,6 +296,7 @@ public final class DeliveryService extends AccessibilityService {
                 if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && owner != null
                         && !getPackageName().contentEquals(owner) && !isTemporarySystemWindow(owner)
                         && event.getWindowId() >= 0 && event.getContentChangeTypes() == 0) {
+                    deliveryProgress.cancelRequestedRefresh();
                     leaveDeliveryProgress();
                 } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                     checkDeliveryWindowCoverage();
@@ -288,6 +304,8 @@ public final class DeliveryService extends AccessibilityService {
             }
             return;
         }
+        if (malpsEvent && deliveryProgress != null && type == AccessibilityEvent.TYPE_VIEW_CLICKED)
+            deliveryProgress.userInteracted();
         if (PickupFlow.active()) {
             leaveDeliveryProgress();
             PickupFlow.onEvent(event);

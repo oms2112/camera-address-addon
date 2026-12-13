@@ -37,6 +37,40 @@ final class DeliveryProgressText {
                 null, "", "", "", null);
     }
 
+    static Banner refreshing(int count) {
+        String title = "구역 확인 중 · " + count + "개 확인";
+        return new Banner(State.WAITING, title, List.of(title, "화면을 터치하면 갱신을 멈춰요."),
+                null, "", "", "", null);
+    }
+
+    static Banner refreshed(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now) {
+        if (result.zones().isEmpty()) {
+            String title = "구역을 읽지 못했어요 · 다시 갱신";
+            return new Banner(State.WAITING, title, List.of(title, "배달완료 화면 확인 · 읽은 구역 0개"),
+                    null, "", "", "", null);
+        }
+        String orders = orders(result.remaining());
+        String title = !result.entire() ? "일부 구역 · 남은 " + orders
+                : !day.hasFirstDelivery() ? "첫 배송 대기 중 · 남은 " + orders : "남은 " + orders;
+        if (day.paused()) title = "일시정지 · " + title;
+        var details = new ArrayList<String>();
+        details.add(title);
+        details.add("갱신 기준 · " + result.zones().size() + "개 구역 확인");
+        if (!day.hasFirstDelivery()) {
+            details.add("배송 속도 · 측정 전");
+            if (!day.paused()) details.add("예상 마감 · 측정 전");
+        } else {
+            details.add(day.speedReady(now) ? "시간당 평균 " + rate(day.metrics(now,true).rate()) : "배송 속도 · 측정 전");
+            details.add("첫 배송 " + time(day.metrics(now,true).first()));
+            if (!day.paused()) {
+                Long eta = day.eta(new DeliveryProgress.Sample(result.zones(),result.entire(),false),now);
+                details.add(eta == null ? "예상 마감 · 측정 전" : (result.entire() ? "예상 마감 " : "확인 구역 예상 마감 ")
+                        + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta))));
+            }
+        }
+        return new Banner(State.ACTIVE, title, List.copyOf(details), null, "", "", "", null);
+    }
+
     static Banner checking(DeliveryProgress.Day day, DeliveryProgress.Sample sample, long now) {
         if (!day.paused() && !day.hasFirstDelivery() && !day.hasKnownRemaining()
                 && sample.zones().values().stream().noneMatch(zone -> zone.remaining() > 0)) return waiting();
