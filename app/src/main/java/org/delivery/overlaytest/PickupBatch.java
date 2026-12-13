@@ -8,6 +8,8 @@ import java.util.Map;
 
 final class PickupBatch {
     static final int LIMIT = 20;
+    static final String COMMON_SENDER_MISSING = "공통 송하인이 설정되지 않았어요";
+    static final String COMMON_SENDER_INCOMPLETE = "공통 송하인 정보를 확인해 주세요.";
     static final String[] CARGO = {"상품명", "화물가액", "박스 수량", "운임구분", PickupFare.FIELD, PickupFare.TOTAL, "박스 규격", "화물중량", "배송요청사항", "신선식품", "배송 유형"};
     static final Map<String, String> DEFAULTS = Map.of("화물가액", "400000", "박스 수량", "1",
             "운임구분", "선불", "박스 규격", "5kg 110cm 이하", "배송요청사항", "배송 전 연락바랍니다.",
@@ -52,11 +54,20 @@ final class PickupBatch {
     }
     void selectAll(boolean selected) { items.forEach(item -> item.selected = selected); }
     String common(String key) { return common.getOrDefault(key, ""); }
+    String commonSenderIssue() {
+        if (java.util.Arrays.stream(PickupText.PARTY_FIELDS).allMatch(field -> common("s" + field).isEmpty()))
+            return COMMON_SENDER_MISSING;
+        for (String field : PickupText.PARTY_FIELDS)
+            if (PickupPartyEdit.valueIssue(field, common("s" + field)) != null) return COMMON_SENDER_INCOMPLETE;
+        return null;
+    }
     void setCommon(String key, String value) {
         if (value.isBlank()) common.remove(key);
         else common.put(key, value.trim());
     }
     String get(PickupBatchItem item, String key) {
+        if (key.startsWith("s") && item.choosesSender())
+            return item.usesCommonSender() ? common(key) : item.local(key);
         if (item.explicit(key)) return item.local(key);
         if (item.uncertain(key)) return "";
         if (key.equals(PickupFare.FIELD) && item.explicit(PickupFare.TOTAL) && !item.local(PickupFare.TOTAL).isEmpty())
@@ -68,6 +79,10 @@ final class PickupBatch {
         return key.equals(PickupFare.FIELD) ? PickupFare.defaultFor(get(item, "박스 규격")) : DEFAULTS.getOrDefault(key, "");
     }
     String origin(PickupBatchItem item, String key) {
+        if (key.startsWith("s") && item.choosesSender()) {
+            if (item.usesCommonSender()) return common(key).isEmpty() ? "미입력" : "공통값";
+            if (!item.explicit(key) && !item.uncertain(key)) return "미입력";
+        }
         if (item.uncertain(key)) return "확인 필요";
         if (item.explicit(key)) return item.local(key).isEmpty() ? "개별 · 비움" : item.confirmed(key) ? "개별 · 사용자 확인"
                 : item.manual(key) ? "개별 · 직접 수정" : "개별 · 문자 분석";
@@ -77,6 +92,39 @@ final class PickupBatch {
         if (item.sharedUncertain(key)) return "확인 필요";
         if (!item.shared(key).isEmpty()) return "공통 · 문자 분석";
         return DEFAULTS.containsKey(key) ? "기본값" : "미입력";
+    }
+
+    static boolean optionalCargo(String key) {
+        return key.equals("화물가액") || key.equals("배송요청사항");
+    }
+
+    PickupCargoDraft optionalCargoDraft(PickupBatchItem item, String key) {
+        String commonValue = common(key);
+        String fallback = DEFAULTS.get(key), fallbackSource = "기본값";
+        if (item == null) {
+            return PickupCargoDraft.optional(commonValue, commonValue.isEmpty() ? "기본값" : "공통값",
+                    fallback, fallbackSource, commonValue.isEmpty() ? fallback : "");
+        }
+        if (!commonValue.isEmpty()) {
+            fallback = commonValue;
+            fallbackSource = "공통값";
+        } else if (item.sharedUncertain(key)) {
+            fallback = "";
+            fallbackSource = "확인 필요";
+        } else if (!item.shared(key).isEmpty()) {
+            fallback = item.shared(key);
+            fallbackSource = "공통값";
+        }
+        return PickupCargoDraft.optional(item.local(key), origin(item, key), fallback, fallbackSource,
+                item.explicit(key) || needsReview(item, key) ? "" : get(item, key));
+    }
+
+    void saveCargoDraft(PickupBatchItem item, String key, PickupCargoDraft draft) {
+        if (draft.mode() == PickupCargoDraft.Mode.ORIGINAL) return;
+        boolean reset = draft.mode() == PickupCargoDraft.Mode.INHERIT;
+        if (item == null) setCommon(key, reset ? "" : draft.value());
+        else if (reset) item.inherit(key);
+        else item.edit(key, draft.value());
     }
     private String identity(PickupBatchItem item) {
         String phone = PickupText.normalizedPhone(get(item, "r전화번호1"));
@@ -131,6 +179,7 @@ final class PickupBatch {
         return item.hasEmptyDeliveryMessage() ? "없음" : get(item, "배송요청사항");
     }
     private boolean needsReview(PickupBatchItem item, String key) {
+        if (key.startsWith("s") && item.choosesSender()) return !item.usesCommonSender() && item.uncertain(key);
         return item.uncertain(key) || !item.explicit(key) && !common.containsKey(key) && item.sharedUncertain(key);
     }
     long selectedReady() { return items.stream().filter(item -> item.selected && issues(item).isEmpty()).count(); }

@@ -121,8 +121,7 @@ final class PickupCargoEditor {
             else if (!value.isEmpty()) {
                 if (field.key.equals(PickupFare.FIELD) && PickupFare.digits(value).isEmpty())
                     problem = "0 이상의 원 단위 정수를 입력하세요.";
-                else if (field.key.equals(AMOUNT) && !PickupFare.validDeclaredValue(value))
-                    problem = "화물가액을 10,000원 이상 입력하세요.";
+                else if (field.key.equals(AMOUNT)) problem = field.draft.declaredValueIssue();
                 else if (field.key.equals(QUANTITY)) problem = PickupFare.quantityIssue(value);
             }
             if (problem != null) {
@@ -165,13 +164,15 @@ final class PickupCargoEditor {
         String inherit = draft.fallbackSource.equals("미입력") ? "개별값 해제 · 미입력"
                 : draft.fallbackSource + " 적용";
         if (!item) inherit = draft.fallbackSource.equals("미입력") ? "공통값 해제" : "공통값 해제 · 기본값 사용";
+        if (draft.optional()) inherit = "빈칸으로 되돌리기";
         String edit = item ? "현재 값을 개별값으로 지정" : scope == Scope.SINGLE ? "현재 값을 직접 지정" : "현재 값을 공통값으로 지정";
         if (scope == Scope.SINGLE) inherit = "규격 기본 운임 복원";
         boolean inherited = draft.mode() == PickupCargoDraft.Mode.INHERIT
                 || draft.mode() == PickupCargoDraft.Mode.ORIGINAL
                 && (draft.originalSource.equals(draft.fallbackSource) || draft.originalSource.equals("공통 · 문자 분석"));
-        String[] choices = item ? new String[]{edit, inherit, "개별값을 비워 두기"} : new String[]{edit, inherit};
-        int selected = inherited ? 1 : draft.value().isEmpty() && item ? 2 : 0;
+        String[] choices = item && !draft.optional() ? new String[]{edit, inherit, "개별값을 비워 두기"} : new String[]{edit, inherit};
+        int selected = inherited || draft.optional() && draft.inputValue().isEmpty() ? 1
+                : draft.value().isEmpty() && item ? 2 : 0;
         new AlertDialog.Builder(context).setTitle(field.key + " 값의 출처")
                 .setSingleChoiceItems(choices, selected, (dialog, choice) -> {
                     if (choice == 1) {
@@ -180,11 +181,11 @@ final class PickupCargoEditor {
                     } else if (choice == 2) {
                         field.otherChosen = false;
                         draft.edit("", true);
-                    } else if (!draft.value().isEmpty()) {
-                        draft.edit(draft.value(), true);
+                    } else if (!draft.inputValue().isEmpty()) {
+                        draft.edit(draft.inputValue(), true);
                     } else if (field.key.equals(REQUEST)) {
                         field.otherChosen = true;
-                        draft.edit("", true);
+                        draft.editInput("", true);
                     }
                     refresh(field);
                     if (field.key.equals(SIZE)) refreshDerivedFare();
@@ -195,7 +196,7 @@ final class PickupCargoEditor {
 
     private void changed(Field field, String value, boolean deliberate) {
         if (binding) return;
-        field.draft.edit(value, scope != Scope.SINGLE && deliberate);
+        field.draft.editInput(value, scope != Scope.SINGLE && deliberate);
         refresh(field);
         if (field.key.equals(SIZE)) refreshDerivedFare();
     }
@@ -232,7 +233,14 @@ final class PickupCargoEditor {
             input.setRawInputType(InputType.TYPE_CLASS_NUMBER);
             sheet.suffix(input, "원");
         }
-        field.update = () -> showText(field, money ? moneyText(field.draft.value()) : field.draft.value());
+        field.update = () -> {
+            String value = field.draft.inputValue();
+            showText(field, money ? moneyText(value) : value);
+            if (field.draft.optional()) {
+                String hint = field.draft.inputHint();
+                input.setHint(hint.isEmpty() ? "" : "미입력 시 " + PickupFare.display(hint) + " 적용");
+            }
+        };
         watch(input, value -> {
             String normalized = money ? value.replace(",", "") : value;
             // Keep invalid pasted contents visible for validation, never strip decimals, signs or letters.
@@ -372,28 +380,40 @@ final class PickupCargoEditor {
     private void request(Field field) {
         Button chooser = sheet.button("", ui.ink, tile, () -> {});
         field.group.addView(chooser);
+        TextView guidance = sheet.text("", 12);
+        guidance.setTextColor(ui.muted);
+        guidance.setPadding(0, ui.dp(4), 0, 0);
+        field.group.addView(guidance);
         LinearLayout custom = sheet.column();
         custom.setPadding(0, ui.dp(6), 0, 0);
         field.group.addView(custom);
         field.input = sheet.input(custom, "요청사항 직접 입력", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 2);
         field.update = () -> {
-            String value = field.draft.value();
+            String value = field.draft.inputValue();
             String option = PickupCargoTest.requestOption(value);
             boolean other = field.otherChosen || !value.isEmpty() && option == null;
-            showChoice(chooser, REQUEST, other ? OTHER : value.isEmpty() ? "미입력" : option);
+            showChoice(chooser, REQUEST, other ? OTHER : value.isEmpty() ? "요청사항 선택" : option);
+            String hint = field.draft.inputHint();
+            guidance.setText(hint.isEmpty() ? "" : "미선택 시 " + hint + " 적용");
+            guidance.setVisibility(hint.isEmpty() ? View.GONE : View.VISIBLE);
             custom.setVisibility(other ? View.VISIBLE : View.GONE);
             showText(field, other ? value : "");
         };
         chooser.setOnClickListener(v -> {
-            String[] choices = Arrays.copyOf(PickupCargoTest.REQUEST_OPTIONS, PickupCargoTest.REQUEST_OPTIONS.length + 1);
-            choices[choices.length - 1] = OTHER;
-            String value = field.draft.value(), option = PickupCargoTest.requestOption(value);
-            int current = field.otherChosen || !value.isEmpty() && option == null ? choices.length - 1
+            int otherIndex = PickupCargoTest.REQUEST_OPTIONS.length;
+            String[] choices = Arrays.copyOf(PickupCargoTest.REQUEST_OPTIONS, otherIndex + (field.draft.optional() ? 2 : 1));
+            choices[otherIndex] = OTHER;
+            if (field.draft.optional()) choices[otherIndex + 1] = "선택 안 함 · 공통값 또는 기본값 적용";
+            String value = field.draft.inputValue(), option = PickupCargoTest.requestOption(value);
+            int current = field.otherChosen || !value.isEmpty() && option == null ? otherIndex
                     : Arrays.asList(choices).indexOf(option);
             new AlertDialog.Builder(context).setTitle(REQUEST).setSingleChoiceItems(choices, current, (dialog, index) -> {
                 if (custom.getVisibility() == View.VISIBLE) field.customText = field.input.getText().toString();
-                field.otherChosen = index == choices.length - 1;
-                changed(field, field.otherChosen ? field.customText : choices[index], true);
+                field.otherChosen = index == otherIndex;
+                if (index > otherIndex) {
+                    field.draft.inherit();
+                    refresh(field);
+                } else changed(field, field.otherChosen ? field.customText : choices[index], true);
                 dialog.dismiss();
                 if (field.otherChosen) field.input.requestFocus();
             }).setNegativeButton("취소", null).show();

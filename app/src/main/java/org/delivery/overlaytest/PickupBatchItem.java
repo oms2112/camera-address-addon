@@ -7,6 +7,8 @@ import java.util.Set;
 import java.util.UUID;
 
 final class PickupBatchItem {
+    enum SenderSource { IMPORTED, DIRECT, COMMON }
+
     final String id = UUID.randomUUID().toString();
     private final Map<String, String> local = new LinkedHashMap<>();
     private final Map<String, String> sharedFields = new LinkedHashMap<>();
@@ -17,12 +19,19 @@ final class PickupBatchItem {
     boolean selected = true;
     boolean expanded;
     private boolean emptyDeliveryMessage;
+    private SenderSource senderSource = SenderSource.IMPORTED;
     String reviewedDuplicate;
     // UTF-16 bounds in the pasted original, not in a concatenated sender template.
     PickupRecipientList.Range sourceRange;
     String sourceText = "";
 
     PickupBatchItem() {}
+
+    static PickupBatchItem directDraft() {
+        var item = new PickupBatchItem();
+        item.senderSource = SenderSource.DIRECT;
+        return item;
+    }
 
     static PickupBatchItem recipient(Map<String, String> fields, Set<String> review) {
         var item = new PickupBatchItem();
@@ -46,6 +55,7 @@ final class PickupBatchItem {
         sourceRange = template.sourceRange;
         sourceText = template.sourceText;
         emptyDeliveryMessage = template.emptyDeliveryMessage;
+        senderSource = template.senderSource;
     }
 
     String local(String key) { return local.getOrDefault(key, ""); }
@@ -57,6 +67,9 @@ final class PickupBatchItem {
     boolean sharedUncertain(String key) { return sharedReview.contains(key); }
     boolean hasAnalysis() { return !local.isEmpty() || !sharedFields.isEmpty() || !uncertain.isEmpty(); }
     boolean hasEmptyDeliveryMessage() { return emptyDeliveryMessage; }
+    boolean choosesSender() { return senderSource != SenderSource.IMPORTED; }
+    boolean usesCommonSender() { return senderSource == SenderSource.COMMON; }
+    void useCommonSender(boolean enabled) { senderSource = enabled ? SenderSource.COMMON : SenderSource.DIRECT; }
     void emptyDeliveryMessage() { emptyDeliveryMessage = true; local.put("배송요청사항", ""); }
 
     void inheritImport(Map<String, String> common, Set<String> review) {

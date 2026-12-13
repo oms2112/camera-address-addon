@@ -17,6 +17,7 @@ public final class PickupUnifiedFixtures {
                 Files.readString(rulesPath.resolve("address_rules.json")));
         review();
         pictures(rules);
+        directEntry();
         System.out.println(checks + " unified pickup, per-field review and photo layout checks passed");
     }
 
@@ -121,6 +122,101 @@ public final class PickupUnifiedFixtures {
         put(words, 25, 362, "발송기한"); put(words, 200, 362, "테스트 발송 시간");
         java.util.Collections.reverse(words);
         return words;
+    }
+
+    private static void directEntry() {
+        String amount = "화물가액", request = "배송요청사항", defaultRequest = "배송 전 연락바랍니다.";
+        var batch = new PickupBatch();
+        var item = PickupBatchItem.directDraft();
+        item.edit("r이름", "검수 수신인");
+        item.edit("r전화번호1", "01000000421");
+        item.edit("r기본주소", "서울 중구 세종대로 110");
+        item.edit("상품명", "검증용 서류");
+        batch.add(List.of(item));
+        var amountDraft = batch.optionalCargoDraft(item, amount);
+        var requestDraft = batch.optionalCargoDraft(item, request);
+        check(amountDraft.inputValue().isEmpty() && amountDraft.inputHint().equals("400000"), "new amount is blank with default hint");
+        check(requestDraft.inputValue().isEmpty() && requestDraft.inputHint().equals(defaultRequest), "new request is blank with default hint");
+        batch.saveCargoDraft(item, amount, amountDraft);
+        batch.saveCargoDraft(item, request, requestDraft);
+        check(!item.explicit(amount) && !item.explicit(request), "no local override written for untouched blank fields");
+        check(batch.get(item, amount).equals("400000") && batch.origin(item, amount).equals("기본값"), "effective default amount has default origin");
+        check(batch.requestForForm(item).equals(defaultRequest) && batch.origin(item, request).equals("기본값"), "effective default request has default origin");
+        check(batch.optionalCargoDraft(item, amount).inputValue().isEmpty()
+                && batch.optionalCargoDraft(item, request).inputValue().isEmpty(), "defaults remain blank on reopening");
+
+        batch.setCommon(amount, "550000");
+        batch.setCommon(request, "문 앞에 놔주세요");
+        check(batch.optionalCargoDraft(item, amount).inputValue().isEmpty() && batch.optionalCargoDraft(item, amount).inputHint().equals("550000"),
+                "common amount is separate from the direct editor");
+        check(batch.optionalCargoDraft(item, request).inputValue().isEmpty() && batch.requestForForm(item).equals("문 앞에 놔주세요"),
+                "common request applies without filling editor");
+        amountDraft = batch.optionalCargoDraft(item, amount);
+        amountDraft.editInput("123456", false);
+        requestDraft = batch.optionalCargoDraft(item, request);
+        requestDraft.editInput("없음", true);
+        batch.saveCargoDraft(item, amount, amountDraft);
+        batch.saveCargoDraft(item, request, requestDraft);
+        check(batch.optionalCargoDraft(item, amount).inputValue().equals("123456")
+                && batch.origin(item, amount).contains("직접 수정"), "manual amount survives reopening");
+        check(batch.optionalCargoDraft(item, request).inputValue().equals("없음") && batch.requestForForm(item).equals("없음"),
+                "explicit none survives common and default settings");
+        requestDraft = batch.optionalCargoDraft(item, request);
+        requestDraft.editInput("별관에 맡겨주세요", true);
+        batch.saveCargoDraft(item, request, requestDraft);
+        check(batch.optionalCargoDraft(item, request).inputValue().equals("별관에 맡겨주세요")
+                && batch.requestForForm(item).equals("별관에 맡겨주세요"), "manual custom request survives reopening");
+        for (String invalid : List.of("9999", "0", "-400000", "40.5", "abc")) {
+            var bad = batch.optionalCargoDraft(item, amount);
+            bad.editInput(invalid, false);
+            check(bad.declaredValueIssue() != null && bad.inputValue().equals(invalid), "invalid explicit amount is not replaced");
+        }
+        var restored = batch.optionalCargoDraft(item, amount);
+        restored.editInput("", false);
+        batch.saveCargoDraft(item, amount, restored);
+        check(batch.get(item, amount).equals("550000") && batch.optionalCargoDraft(item, amount).inputValue().isEmpty(), "clearing direct amount reuses common");
+        requestDraft = batch.optionalCargoDraft(item, request);
+        requestDraft.inherit();
+        batch.saveCargoDraft(item, request, requestDraft);
+        check(batch.requestForForm(item).equals("문 앞에 놔주세요"), "clearing direct request reuses common");
+        batch.setCommon(amount, "");
+        batch.setCommon(request, "");
+        check(batch.requestForForm(item).equals(defaultRequest) && batch.get(item, amount).equals("400000"), "no common and no override restores defaults");
+        var photo = PickupBatchItem.recipient(Map.of(), Set.of());
+        photo.emptyDeliveryMessage();
+        check(batch.optionalCargoDraft(photo, request).inputHint().isEmpty() && batch.requestForForm(photo).equals("없음"), "blank photographed row keeps source semantics");
+
+        check(item.choosesSender() && !item.usesCommonSender() && batch.get(item, "s이름").isEmpty(), "new manual sender is direct with blank fields");
+        batch.setCommon("s이름", "검수 공통인");
+        batch.setCommon("s전화번호1", "01000000422");
+        batch.setCommon("s기본주소", "경기 시흥시 시청로 20");
+        check(batch.get(item, "s이름").isEmpty() && batch.selectedReady() == 0, "unchecked does not borrow a configured sender");
+        item.saveContact("s이름", "검수 개별인", false);
+        item.saveContact("s전화번호1", "01000000423", false);
+        item.saveContact("s기본주소", "대전 서구 둔산로 100", false);
+        item.saveContact("s상세주소", "2층 검수실", false);
+        check(batch.selectedReady() == 1 && batch.origin(item, "s이름").contains("직접 수정"), "direct sender is ready");
+        item.useCommonSender(true);
+        check(batch.get(item, "s이름").equals("검수 공통인") && batch.get(item, "s전화번호1").equals("01000000422")
+                && batch.get(item, "s상세주소").isEmpty(), "checked uses one complete source with no mixing");
+        check(batch.origin(item, "s이름").equals("공통값") && batch.selectedReady() == 1, "checked common sender is ready and marked");
+        batch.setCommon("s이름", "검수 변경인");
+        check(batch.get(item, "s이름").equals("검수 변경인"), "checked reflects later changes to common information");
+        item.useCommonSender(false);
+        check(batch.get(item, "s이름").equals("검수 개별인") && batch.get(item, "s전화번호1").equals("01000000423")
+                && batch.get(item, "s상세주소").equals("2층 검수실"), "unchecking restores the earlier individual sender");
+        item.useCommonSender(true);
+        batch.setCommon("s전화번호1", "");
+        check(PickupBatch.COMMON_SENDER_INCOMPLETE.equals(batch.commonSenderIssue()) && batch.selectedReady() == 0,
+                "partially configured sender cannot borrow the hidden phone number");
+        batch.setCommon("s이름", "");
+        batch.setCommon("s기본주소", "");
+        check(PickupBatch.COMMON_SENDER_MISSING.equals(batch.commonSenderIssue()) && batch.selectedReady() == 0,
+                "missing common sender is reported and cannot start");
+        check(batch.get(item, "s이름").isEmpty() && batch.get(item, "s전화번호1").isEmpty()
+                && item.local("s이름").equals("검수 개별인"), "missing common sender does not restore local values while checked");
+        item.useCommonSender(false);
+        check(batch.selectedReady() == 1 && batch.get(item, "s이름").equals("검수 개별인"), "unchecking restores readiness");
     }
 
     private static void put(List<PickupDeliveryTable.Word> words, int x, int y, String value) {
