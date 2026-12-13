@@ -17,6 +17,7 @@ public final class DeliveryProgressFixtures {
         extraction();
         crowdedDeliveryScreen();
         flatCardBandAndLoading();
+        cardDiagnostic();
         oneTapSweep();
         tracking();
         briefWindowTransitions();
@@ -24,6 +25,47 @@ public final class DeliveryProgressFixtures {
         reconciliation();
         preview(args);
         System.out.println(checks + " delivery progress checks passed");
+    }
+
+    private static void cardDiagnostic() {
+        var heading = text("배달완료",110,28,290,57);
+        var filter = text("구분",8,158,54,177);
+        var kind = text("구역",8,204,53,228);
+        var sort = text("일반정렬",318,203,398,231);
+        var source = root(heading,filter,kind,sort);
+        var band = DeliveryProgressReader.diagnosticBand(source,VIEW);
+        check(band != null && band.equals(box(0,57,410,158)), "diagnostic band stops before filters and customer rows");
+        check(DeliveryProgressReader.diagnosticBand(root(heading,kind,sort),VIEW) == null,
+                "without a verified lower boundary no raw field scan is allowed");
+        var trace = new DeliveryProgressReader.Trace();
+        var read = DeliveryProgressReader.read(source,VIEW,trace);
+        var audit = new DeliveryCardDiagnostic();
+        audit.node("가상 구역 A",null,true);
+        audit.node("08~10시",null,true);
+        audit.node("읽기용 안내","4",true);
+        audit.node(null,"가상 구역 B, 09~11시, 5",true);
+        audit.node(null,"11",false);
+        audit.node("가상고객 010-0000-0000 시험로 12",null,true);
+        audit.node("010-0000-0000","송장 1234-0000-0000",true);
+        var report = audit.report("test",true,trace,read,0,0,"묶인 카드 없음");
+        check(report.contains("텍스트 · 이름 후보 2 / 예정시간 1 / 수량 0")
+                && report.contains("내용 설명 · 이름 후보 1 / 예정시간 1 / 수량 3")
+                && report.contains("파서 입력 후보 · 이름 후보 3 / 예정시간 2 / 수량 1")
+                && report.contains("비가시 노드 후보 · 이름 후보 0 / 예정시간 0 / 수량 1"),
+                "report separates text, ignored descriptions and non-visible nodes");
+        check(report.contains("카드 묶기 미통과") && report.contains("읽은 수량 미확인")
+                && !report.contains("가상고객") && !report.contains("시험로") && !report.contains("010-")
+                && !report.contains("1234-") && !report.contains("가상 구역 A") && !report.contains("09~11시"),
+                "report distinguishes parsing failure without revealing any raw strings");
+        var known = root(heading,group(0,71,410,149,
+                narrowCard("진단 A",4,0,8),narrowCard("진단 B",5,1,106),
+                narrowCard("진단 C",1,2,204),narrowCard("진단 D",11,3,302)),filter,kind,sort);
+        trace = new DeliveryProgressReader.Trace();
+        read = DeliveryProgressReader.read(known,VIEW,trace);
+        report = audit.report("test",true,trace,read,read.cards().stream().mapToLong(DeliveryProgressReader.Card::remaining).sum(),
+                read.cards().size(),"현재 화면 집계 입력 통과");
+        check(report.contains("헤더 형제 카드 · 4개") && report.contains("보이는 4개 구역 · 남은 21건")
+                && !report.contains("진단 A"), "visible-only successful card and total counts are independently reported");
     }
 
     private static void oneTapSweep() {

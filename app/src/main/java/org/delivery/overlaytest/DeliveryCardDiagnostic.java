@@ -1,0 +1,57 @@
+package org.delivery.overlaytest;
+
+/** A one-shot, local report. Only counters leave the access-node visit. */
+final class DeliveryCardDiagnostic {
+    private final int[] text = new int[3], description = new int[3], input = new int[3], excluded = new int[3];
+    private int visits, emptyChildren, clipped;
+    private boolean limited;
+
+    void missingChild() { emptyChildren++; }
+    void clipped() { clipped++; }
+    void limited() { limited = true; }
+
+    void node(CharSequence originalText, CharSequence originalDescription, boolean visible) {
+        visits++;
+        int a = DeliveryProgressReader.diagnosticFields(originalText);
+        int b = DeliveryProgressReader.diagnosticFields(originalDescription);
+        increment(text,a);
+        increment(description,b);
+        if (visible) increment(input,originalText == null || originalText.length() == 0 ? b : a);
+        else increment(excluded,a | b);
+    }
+
+    private static void increment(int[] counts,int mask) {
+        for (int i=0;i<counts.length;i++) if ((mask & (1 << i)) != 0) counts[i]++;
+    }
+
+    private static String fields(int[] c) {
+        return "이름 후보 " + c[0] + " / 예정시간 " + c[1] + " / 수량 " + c[2];
+    }
+
+    String report(String build, boolean bandVerified, DeliveryProgressReader.Trace trace,
+                  DeliveryProgressReader.Reading reading, long sum, int accepted, String stage) {
+        var out = new StringBuilder("배송 카드 진단 · ").append(build);
+        out.append("\n① 배달완료 화면 감지 · ").append(bandVerified ? "카드 영역 경계 확인" : "카드 영역 경계 미확인");
+        if (bandVerified) {
+            out.append("\n② 접근성 노드 ").append(visits).append("개 · 원문 대신 필드 패턴 수");
+            out.append("\n텍스트 · ").append(fields(text));
+            out.append("\n내용 설명 · ").append(fields(description));
+            out.append("\n파서 입력 후보 · ").append(fields(input));
+            out.append("\n비가시 노드 후보 · ").append(fields(excluded));
+            out.append("\n노드 누락 ").append(emptyChildren).append(" · 경계 밖 ").append(clipped);
+            if (limited) out.append(" · 수집 한도 도달");
+        } else out.append("\n② 검증된 영역이 없어 원본 필드를 수집하지 않았어요.");
+        out.append("\n③ 카드 묶기 · 가로 ").append(trace.horizontalCandidates)
+                .append(" / 형제 ").append(trace.siblingCandidates)
+                .append(" / 위치 기반 시간 ").append(trace.spatialTimeCandidates)
+                .append(" / 위치 기반 묶음 ").append(trace.spatialMatched);
+        out.append("\n카드 필터 결과 · ").append(trace.path).append(" · ")
+                .append(reading.cards().size()).append("개");
+        if (trace.conflictingStrips != 0) out.append(" · 줄 충돌 ").append(trace.conflictingStrips);
+        out.append("\n④ 집계 · ").append(stage);
+        if (accepted > 0) out.append(" · 보이는 ").append(accepted).append("개 구역 · 남은 ").append(sum).append("건");
+        else out.append(" · 읽은 수량 미확인");
+        out.append("\n자동 스크롤·카드 선택·전송 없음");
+        return out.toString();
+    }
+}

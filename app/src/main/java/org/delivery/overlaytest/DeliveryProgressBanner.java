@@ -30,6 +30,7 @@ final class DeliveryProgressBanner {
     private TextView refresh;
     private final Runnable refreshAction;
     private final Runnable cancelAction;
+    private final Runnable diagnosticAction;
     private ImageView arrow;
     private Gauge gauge;
     private GradientDrawable background;
@@ -43,10 +44,11 @@ final class DeliveryProgressBanner {
     private boolean compactOnly;
     private boolean refreshing;
 
-    DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction) {
+    DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction, Runnable diagnosticAction) {
         this.context = context;
         this.refreshAction = refreshAction;
         this.cancelAction = cancelAction;
+        this.diagnosticAction = diagnosticAction;
         manager = context.getSystemService(WindowManager.class);
     }
 
@@ -106,6 +108,10 @@ final class DeliveryProgressBanner {
         refresh.setContentDescription("배송 현황 갱신");
         refresh.setTypeface(null, android.graphics.Typeface.BOLD);
         refresh.setOnClickListener(view -> refreshAction.run());
+        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) refresh.setOnLongClickListener(view -> {
+            diagnosticAction.run();
+            return true;
+        });
         header.addView(refresh, new LinearLayout.LayoutParams(dp(52), -1));
         arrow = new ImageView(context);
         arrow.setImageResource(R.drawable.ui_chevron);
@@ -171,6 +177,15 @@ final class DeliveryProgressBanner {
         detail.setPadding(0, dp(8), 0, 0);
         detail.setLineSpacing(dp(3), 1f);
         details.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+            var diagnostic = label(13, RED);
+            diagnostic.setText("카드 진단 복사");
+            diagnostic.setGravity(Gravity.CENTER_VERTICAL);
+            diagnostic.setMinHeight(dp(48));
+            diagnostic.setTypeface(null, android.graphics.Typeface.BOLD);
+            diagnostic.setOnClickListener(view -> diagnosticAction.run());
+            details.addView(diagnostic,new LinearLayout.LayoutParams(-1,-2));
+        }
         scroll.addView(details);
         window.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         params = new WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,

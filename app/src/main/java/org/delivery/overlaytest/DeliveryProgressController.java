@@ -1,8 +1,11 @@
 package org.delivery.overlaytest;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.graphics.Rect;
 import android.graphics.PixelFormat;
 import android.os.Build;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -11,6 +14,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Toast;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,6 +35,8 @@ final class DeliveryProgressController {
     private DeliveryZoneSweep.Result lastRefresh;
     private DeliveryZoneSweep.Frame pendingFrame;
     private long pendingSince, nextFrameAt, deadline, requestedUntil;
+    private int diagnosticWindow = -1;
+    private long diagnosticUntil;
     private String sweepSelection;
     private View touchGuard;
     private static final long SWEEP_LIMIT_MS = 32_000, EMPTY_LIMIT_MS = 2_800;
@@ -38,7 +44,7 @@ final class DeliveryProgressController {
 
     DeliveryProgressController(DeliveryService service) {
         this.service = service;
-        banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted);
+        banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted, this::requestCardDiagnostic);
         store = DeliveryProgressStore.get(service);
     }
 
@@ -52,6 +58,13 @@ final class DeliveryProgressController {
 
     void userInteracted() { if (sweep != null) finishSweep(false); }
 
+    private void requestCardDiagnostic() {
+        if (!"parser-staging".equals(BuildConfig.PARSER_RULES_REF) || !deliveryPage || sweep != null) return;
+        diagnosticWindow = currentWindow;
+        diagnosticUntil = SystemClock.elapsedRealtime() + 4_000;
+        service.requestDeliveryRead();
+    }
+
     void leave() {
         deliveryHidden();
         currentWindow = -1;
@@ -60,6 +73,7 @@ final class DeliveryProgressController {
     }
 
     private void deliveryHidden() {
+        diagnosticWindow = -1;
         finishSweep(false);
         watch.suspend();
         banner.leaveScreen();
@@ -129,19 +143,28 @@ final class DeliveryProgressController {
                 return;
             }
             deliveryPage = true;
-            var reading = DeliveryProgressReader.read(tree, viewport);
+            boolean diagnosing = diagnosticWindow == currentWindow && uptime <= diagnosticUntil;
+            var trace = diagnosing ? new DeliveryProgressReader.Trace() : null;
+            var reading = DeliveryProgressReader.read(tree, viewport, trace);
             var keys = new LinkedHashMap<String, DeliveryProgress.Zone>();
             String selectedKey = null, selectedName = "", schedule = "";
             int selections = 0;
             for (var card : reading.cards()) {
                 String key = store.token(today, card.name(), card.schedule());
                 if (key == null || keys.put(key, new DeliveryProgress.Zone(card.remaining(), card.initial())) != null) {
+                    if (diagnosing) copyCardDiagnostic(root,tree,viewport,trace,reading,0,0,
+                            key == null ? "구역 식별 키 사용 불가" : "동일 구역 키 충돌");
                     deliveryHidden();
                     return;
                 }
                 if (card.selected()) { selections++; selectedKey = key; selectedName = card.name(); schedule = card.schedule(); }
             }
             var sample = new DeliveryProgress.Sample(keys, reading.allZones() && !reader.missingNodes, reading.explicitZero());
+            if (diagnosing) {
+                long sum = keys.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum();
+                copyCardDiagnostic(root,tree,viewport,trace,reading,keys.size(),sum,
+                        keys.isEmpty() ? "묶인 카드 없음" : "현재 화면 집계 입력 통과");
+            }
             if (sweep == null && requestedUntil != 0) {
                 boolean requested = uptime <= requestedUntil;
                 requestedUntil = 0;
@@ -203,6 +226,53 @@ final class DeliveryProgressController {
             deliveryHidden();
             evidence = null;
         }
+    }
+
+    private void copyCardDiagnostic(AccessibilityNodeInfo root, DeliveryProgressReader.Node tree,
+                                    DeliveryProgressReader.Box viewport, DeliveryProgressReader.Trace trace,
+                                    DeliveryProgressReader.Reading reading, int accepted, long sum, String state) {
+        diagnosticWindow = -1;
+        var audit = new DeliveryCardDiagnostic();
+        var band = DeliveryProgressReader.diagnosticBand(tree,viewport);
+        try {
+            if (band != null) captureCardNodes(root,root.getWindowId(),band,0,new int[]{0},audit);
+            String commit = BuildConfig.SOURCE_COMMIT;
+            String build = BuildConfig.VERSION_NAME + " · " + commit.substring(0,Math.min(7,commit.length()));
+            var report = audit.report(build,band != null,trace,reading,sum,accepted,state);
+            var clip = ClipData.newPlainText("배송 카드 진단 요약",report);
+            var metadata = new PersistableBundle();
+            metadata.putBoolean("android.content.extra.IS_SENSITIVE",true);
+            clip.getDescription().setExtras(metadata);
+            service.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+            Toast.makeText(service,"개인정보 없는 카드 진단 요약을 복사했어요.",Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException unavailable) {
+            Toast.makeText(service,"카드 진단을 복사하지 못했어요. 다시 시도해 주세요.",Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static void captureCardNodes(AccessibilityNodeInfo node, int targetWindow,
+                                         DeliveryProgressReader.Box band, int depth, int[] budget,
+                                         DeliveryCardDiagnostic audit) {
+        if (++budget[0] > 1_200 || depth > 42) { audit.limited(); return; }
+        if (node.getWindowId() != targetWindow || node.getPackageName() == null
+                || !DeliveryService.MALPS.contentEquals(node.getPackageName())) return;
+        var rect = new Rect();
+        node.getBoundsInScreen(rect);
+        var bounds = new DeliveryProgressReader.Box(rect.left,rect.top,rect.right,rect.bottom);
+        if (bounds.width() > 0 && bounds.height() > 0 && !bounds.visibleIn(band)) return;
+        if (bounds.width() > 0 && bounds.height() > 0 && bounds.top() >= band.top()
+                && bounds.bottom() <= band.bottom() && !node.isPassword() && !node.isEditable()) {
+            if (bounds.left() >= band.left() && bounds.right() <= band.right())
+                audit.node(node.getText(),node.getContentDescription(),node.isVisibleToUser());
+            else audit.clipped();
+        }
+        for (int i=0; i<node.getChildCount() && budget[0]<=1_200; i++) {
+            var child = node.getChild(i);
+            if (child == null) { audit.missingChild(); continue; }
+            try { captureCardNodes(child,targetWindow,band,depth+1,budget,audit); }
+            finally { child.recycle(); }
+        }
+        if (budget[0] > 1_200) audit.limited();
     }
 
     private boolean guardTouches(DeliveryProgressReader.Box viewport) {

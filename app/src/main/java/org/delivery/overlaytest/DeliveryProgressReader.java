@@ -23,6 +23,10 @@ final class DeliveryProgressReader {
     record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int headerBottom, int controlsTop) {}
     record Reconciliation(Integer departed, Integer matchedWithoutDeparture) {}
     private record Cell(String text, Box box, boolean selected) {}
+    static final class Trace {
+        int horizontalCandidates, siblingCandidates, spatialTimeCandidates, spatialMatched, conflictingStrips;
+        String path = "미결정";
+    }
 
     private static final String CLOCK = "[0-9]{1,2}(?::[0-5][0-9]|\\h*시)?";
     private static final String TIME = "(" + CLOCK + ")\\h*[~～–−-]\\h*(" + CLOCK + ")";
@@ -48,23 +52,39 @@ final class DeliveryProgressReader {
             + "|(?:금일|당일)\\h*배송\\h*(?:집계|실적))$");
 
     static Reading read(Node root, Box viewport) {
+        return read(root,viewport,null);
+    }
+
+    static Reading read(Node root, Box viewport, Trace trace) {
         var strips = new ArrayList<Strip>();
-        findStrips(root, viewport, strips);
-        if (strips.isEmpty()) findHeaderCards(root, root, viewport, strips);
+        findStrips(root, viewport, strips,trace);
+        if (!strips.isEmpty() && trace != null) trace.path = "가로 카드 묶음";
         if (strips.isEmpty()) {
-            var spatial = spatialCards(root, viewport);
-            if (!spatial.isEmpty()) strips.add(new Strip(spatial, false));
+            findHeaderCards(root, root, viewport, strips,trace);
+            if (!strips.isEmpty() && trace != null) trace.path = "헤더 형제 카드";
+        }
+        if (strips.isEmpty()) {
+            var spatial = spatialCards(root, viewport,trace);
+            if (!spatial.isEmpty()) {
+                strips.add(new Strip(spatial,false));
+                if (trace != null) trace.path = "위치 기반 카드";
+            }
         }
         strips.sort(Comparator.comparingInt(s -> s.cards().get(0).box().top()));
         boolean explicitZero = containsAbove(root, ZERO, viewport.top() + viewport.height() / 3);
-        if (strips.isEmpty()) return unreadable(root, viewport, explicitZero);
+        if (strips.isEmpty()) {
+            if (trace != null) trace.path = "카드 묶기 미통과";
+            return unreadable(root, viewport, explicitZero);
+        }
         Strip strip = strips.get(0);
         var cards = strip.cards();
         int bottom = cards.stream().mapToInt(c -> c.box().bottom()).max().orElse(-1);
         // If two independent strips compete for the same position, neither owns the aggregate.
         if (strips.size() > 1 && strips.get(1).cards().get(0).box().top() <= bottom
-                && !cards.equals(strips.get(1).cards()))
+                && !cards.equals(strips.get(1).cards())) {
+            if (trace != null) { trace.conflictingStrips++; trace.path = "카드 줄 충돌로 제외"; }
             return unreadable(root, viewport, false);
+        }
         var controlKinds = new HashSet<Integer>();
         int top = controlsTop(root, null, bottom, viewport, controlKinds);
         int header = Math.max(bottom, headerBottom(root, bottom, viewport, null));
@@ -97,7 +117,7 @@ final class DeliveryProgressReader {
      * WebViews can publish all titles, times, and numbers as flat siblings or row groups.
      * Match columns only in the band bounded by the official heading and filter controls.
      */
-    private static List<Card> spatialCards(Node root, Box viewport) {
+    private static List<Card> spatialCards(Node root, Box viewport, Trace trace) {
         var signature = new HashSet<String>();
         int from = viewport.top() + viewport.height() / 9, to = viewport.top() + viewport.height() * 2 / 5;
         headerControls(root, viewport, from, to, signature);
@@ -112,6 +132,7 @@ final class DeliveryProgressReader {
         int tolerance = Math.max(7, viewport.width() / 15);
         var ordered = cells.stream().filter(c -> SCHEDULE.matcher(c.text()).matches())
                 .sorted(Comparator.comparingInt(c -> centerX(c.box()))).toList();
+        if (trace != null) trace.spatialTimeCandidates = ordered.size();
         var cards = new ArrayList<Card>();
         var used = new HashSet<Cell>();
         var identities = new HashSet<String>();
@@ -145,6 +166,7 @@ final class DeliveryProgressReader {
                             name.box().top(), Math.max(name.box().right(), Math.max(time.box().right(), count.box().right())),
                             count.box().bottom()), -1));
         }
+        if (trace != null) trace.spatialMatched = cards.size();
         return !cards.isEmpty() && aligned(cards) ? List.copyOf(cards) : List.of();
     }
 
@@ -197,7 +219,7 @@ final class DeliveryProgressReader {
     }
 
     /** Some WebViews expose sibling cards but omit the horizontal collection metadata. */
-    private static void findHeaderCards(Node node, Node root, Box viewport, List<Strip> strips) {
+    private static void findHeaderCards(Node node, Node root, Box viewport, List<Strip> strips, Trace trace) {
         int upperLimit = viewport.top() + viewport.height() / 3;
         if (node.box().top() >= upperLimit) return;
         var candidates = new ArrayList<Card>();
@@ -206,6 +228,7 @@ final class DeliveryProgressReader {
             Card candidate = card(child, child.selected(), child.column());
             if (candidate != null) candidates.add(candidate);
         }
+        if (trace != null) trace.siblingCandidates = Math.max(trace.siblingCandidates,candidates.size());
         if (candidates.size() >= 2 && aligned(candidates)) {
             var ids = new HashSet<String>();
             var controls = new HashSet<String>();
@@ -218,13 +241,14 @@ final class DeliveryProgressReader {
                 return;
             }
         }
-        for (Node child : node.children()) findHeaderCards(child, root, viewport, strips);
+        for (Node child : node.children()) findHeaderCards(child, root, viewport, strips,trace);
     }
 
-    private static void findStrips(Node node, Box viewport, List<Strip> strips) {
+    private static void findStrips(Node node, Box viewport, List<Strip> strips, Trace trace) {
         if (node.horizontal() && node.box().visibleIn(viewport)) {
             var candidates = new ArrayList<Card>();
             for (Node child : node.children()) findCards(child, viewport, candidates, false, -1);
+            if (trace != null) trace.horizontalCandidates = Math.max(trace.horizontalCandidates,candidates.size());
             if (!candidates.isEmpty() && aligned(candidates)) {
                 candidates.sort(Comparator.comparingInt(c -> c.box().left()));
                 Set<String> identities = new HashSet<>();
@@ -237,7 +261,35 @@ final class DeliveryProgressReader {
                 return;
             }
         }
-        for (Node child : node.children()) findStrips(child, viewport, strips);
+        for (Node child : node.children()) findStrips(child, viewport, strips,trace);
+    }
+
+    static Box diagnosticBand(Node root, Box viewport) {
+        int title = headingBottom(root,viewport.top() + viewport.height()/5);
+        int filter = filterTop(root,viewport.top() + viewport.height()/9,viewport.top() + viewport.height()*2/5);
+        return title >= viewport.top() && filter > title ? new Box(viewport.left(),title,viewport.right(),filter) : null;
+    }
+
+    /** Classify without retaining or returning text, numbers, zone labels, or other input strings. */
+    static int diagnosticFields(CharSequence raw) {
+        if (raw == null || raw.length() == 0 || raw.length() > 160) return 0;
+        String value = clean(raw.toString());
+        int direct = diagnosticPart(value);
+        if (direct == 2 || direct == 4 || direct == 7) return direct;
+        int bits = 0;
+        for (String part : value.split("\\R|\\h*[/|·]\\h*")) bits |= diagnosticPart(part.strip());
+        return bits;
+    }
+
+    private static int diagnosticPart(String value) {
+        if (value.isBlank()) return 0;
+        if (SCHEDULE.matcher(value).matches()) return 2;
+        if (REMAINING.matcher(value).matches()) return 4;
+        if (ONE_LINE.matcher(value).matches()) return 7;
+        return !value.matches(".*[0-9]{2,4}[- .][0-9]{3,4}[- .][0-9]{3,4}.*")
+                && !value.matches(".*(?:로|길|동)\\s*[0-9]+(?:번지|호)?.*")
+                && !HEADER_CONTROL.matcher(value.replaceAll("\\s+", "")).matches()
+                && validName(value) ? 1 : 0;
     }
 
     private static boolean aligned(List<Card> cards) {
