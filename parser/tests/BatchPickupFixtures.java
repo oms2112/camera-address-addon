@@ -22,6 +22,7 @@ public final class BatchPickupFixtures {
         verifyFreightLabels(rules, parser);
         verifyUnlabeledFive(rules, parser);
         verifyNaturalCommon(rules, parser);
+        verifyNaturalProducts(rules, parser);
         verifyPositionAndBoundaries(rules, parser);
         for (int count : new int[]{2, 20, 21}) {
             var shared = parser.parse(group(count, true, false), false);
@@ -502,6 +503,79 @@ public final class BatchPickupFixtures {
         var notSender = parser.parse("발송인은 전부 동일합니다.\n" + rows, false);
         check(notSender.items().size() == 5 && !notSender.common().containsKey("s이름") && !notSender.errors().isEmpty(),
                 "a generic same-sender reference does not consume a recipient without a separator");
+    }
+
+    private static void verifyNaturalProducts(PickupRules rules, BatchPickupParser parser) {
+        String[][] cases = {
+                {"전부 옷이고 5건입니다.", "옷", "5", "", ""},
+                {"5건 전부 옷입니다.", "옷", "5", "", ""},
+                {"모두 의류이고 3건이에요.", "의류", "3", "", ""},
+                {"전부 생활용품이고 선불입니다.", "생활용품", "0", "선불", ""},
+                {"상품은 신발이고 택배비는 4천원입니다.", "신발", "0", "", "4000"},
+                {"모두 작업용 장갑입니다.", "작업용 장갑", "0", "", ""},
+                {"전부 절임배추이고 착불입니다.", "절임배추", "0", "착불", ""},
+                {"상품은 낚시용품이고 총 10건입니다.", "낚시용품", "10", "", ""},
+                {"모두 옷이고 보내는 사람은 가상홍길동입니다.", "옷", "0", "", ""},
+                {"상품은 겨울 작업용 장갑 2세트입니다.", "겨울 작업용 장갑 2세트", "0", "", ""},
+                {"상품은 XG-20 (v2) 2개이고요, 화물가액은 5만원입니다.", "XG-20 (v2) 2개", "0", "", ""},
+                {"상품은 라벨 (선불 테스트) 3세트이며 배송요청사항은 문 앞에 놔주세요.", "라벨 (선불 테스트) 3세트", "0", "", ""},
+                {"상품은 3건 모형 (A-2)이며 총 5건입니다.", "3건 모형 (A-2)", "5", "", ""},
+                {"모두 퀵이고 실내 모델 X-2입니다.", "퀵이고 실내 모델 X-2", "0", "", ""},
+                {"전부 펌프 (A이고 B)이며 착불 4500원입니다.", "펌프 (A이고 B)", "0", "착불", "4500"},
+                {"상품은 신발이며 운임구분은 착불이고 택배비는 4천원이에요.", "신발", "0", "착불", "4000"},
+                {"* 전부 샘플 RF-3이고요. 그리고 총 2건입니다.", "샘플 RF-3", "2", "", ""},
+                {"상품명: (신형) 작업용 장갑 2세트입니다.", "(신형) 작업용 장갑 2세트", "0", "", ""}
+        };
+        String contact = "가상고객 님\n010-0000-9381\n서울 중구 예시로 151 201호";
+        for (String[] item : cases) {
+            String text = item[0], expected = item[1];
+            for (String input : List.of(text, text + "\n" + contact, PickupImportText.normalized(text) + "\n" + contact)) {
+                var direct = PickupText.parse(input, rules);
+                check(expected.equals(direct.fields().get("상품명")), "natural product range " + text + ": " + direct.fields().get("상품명"));
+                check(direct.spans().stream().anyMatch(span -> span.field().equals("상품명")
+                                && input.substring(span.start(), span.end()).equals(expected)), "product source span " + text);
+                check(!direct.fields().containsKey("박스 수량"), "order count and included units are not box count");
+                if (!item[3].isEmpty()) check(item[3].equals(direct.fields().get("운임구분")), "separate natural payment " + text);
+                if (!item[4].isEmpty()) check(item[4].equals(direct.fields().get("운임")), "separate natural freight " + text);
+            }
+            var shared = parser.parse(text + "\n---\n" + contact, false);
+            check(expected.equals(shared.common().get("상품명")) && shared.expectedCount() == Integer.parseInt(item[2]),
+                    "same common name and independent order count " + text + ": " + shared.common());
+            check(!shared.common().containsKey("박스 수량"), "no fabricated common quantity");
+        }
+        var shipment = PickupText.parse(cases[10][0] + "\n" + contact, rules);
+        check("50000".equals(shipment.fields().get("화물가액")) && !shipment.fields().containsKey("운임"), "separate declared value");
+        var request = PickupText.parse(cases[11][0] + "\n" + contact, rules);
+        check("문 앞에 놔주세요.".equals(request.fields().get("배송요청사항")), "delivery request is separate and unaltered");
+        var noSplit = PickupText.parse("상품명: A-1 (착불 메모)이고 신형", rules);
+        check("A-1 (착불 메모)이고 신형".equals(noSplit.fields().get("상품명")), "no boundary without independently recognized metadata");
+        var sender = PickupText.parse(cases[8][0] + "\n010-0000-9800\n경기 시흥시 예시로 20", rules);
+        check("가상홍길동".equals(sender.fields().get("s이름")) && "01000009800".equals(sender.fields().get("s전화번호1")),
+                "sender suffix and original contact parser preserved");
+
+        var rows = new java.util.ArrayList<String>();
+        for (int i = 0; i < 5; i++) rows.add("가상수하" + NAMES.charAt(i) + " 님\n" + phone(630 + i)
+                + "\n서울 중구 예시로 " + (301 + i) + " 201호");
+        var parsed = parser.parse(String.join("\n", rows) + "\n보내는 사람은 가상최민수입니다.\n010-0000-9800\n경기 시흥시 예시로 20\n"
+                + cases[0][0], false);
+        var batch = new PickupBatch();
+        check(parsed.items().size() == 5 && parsed.expectedCount() == 5 && parsed.errors().isEmpty()
+                && batch.add(parsed.items()) && batch.selectedReady() == 5, "trailing common product exact five");
+        int total = 0;
+        for (var item : batch.items()) {
+            check(batch.get(item, "s이름").equals("가상최민수") && batch.get(item, "상품명").equals("옷")
+                    && batch.get(item, "박스 수량").equals("1") && batch.get(item, "운임").equals("4000"), "common name and prior defaults");
+            total += Integer.parseInt(batch.get(item, "운임"));
+        }
+        check(total == 20_000, "exact default freight total");
+        var individual = parser.parse(rows.get(0) + "\n상품은 작업복 X-5 (A형) 2세트입니다.\n---\n" + rows.get(1), false);
+        check(individual.items().size() == 2 && individual.common().isEmpty()
+                && individual.items().get(0).local("상품명").equals("작업복 X-5 (A형) 2세트")
+                && individual.items().get(1).local("상품명").isEmpty(), "local natural product does not leak to another order");
+        var manual = batch.items().get(0);
+        manual.edit("상품명", "수정한 상품");
+        batch.setCommon("상품명", "변경된 공통 이름");
+        check(batch.get(manual, "상품명").equals("수정한 상품"), "manual product still wins");
     }
 
     private static void verifyPositionAndBoundaries(PickupRules rules, BatchPickupParser parser) {

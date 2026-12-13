@@ -76,6 +76,26 @@ final class PickupText {
     private static final Pattern PAYMENT_WORD = Pattern.compile(
             "(?:수취인\\s*부담|발송인\\s*부담|선결제|선불|현불|착불)(?:이요|입니다|으로|로|요)?");
     private static final Pattern ITEM_CANDIDATE = Pattern.compile("[가-힣A-Za-z][가-힣A-Za-z0-9 ]{0,19}");
+    static final String ORDER_NUMBER = "(?:[0-9]{1,3}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)?|스무)";
+    static final String COMMON_QUANTIFIER = "(?:모두|전부|전체(?:에)?|공통(?:으로)?|건당|각각|각)";
+    private static final String SHARED_PREFIX = COMMON_QUANTIFIER + "(?:\\h+|(?=[,，]))";
+    private static final String COUNT_PHRASE = "(?:총\\h*)?" + ORDER_NUMBER + "\\h*건";
+    private static final Pattern PRODUCT_PREFIX = Pattern.compile("^(?:[■●•*]\\h*)?(?:(?<count>" + COUNT_PHRASE + ")\\h+)?"
+            + "(?:(?<scope>" + SHARED_PREFIX + ")\\h*[,，]?\\h*)?"
+            + "(?:(?:상품명|상품|품목|내용물)(?:(?<topic>[은는이가])\\h+|(?<label>\\h*[:：=]\\h*)))?"
+            + "(?:(?<innerScope>" + SHARED_PREFIX + ")\\h*)?");
+    private static final Pattern NATURAL_END = Pattern.compile("(?:입니다|이에요|예요|이고요)\\h*[.!。!?]*$");
+    private static final Pattern CLAUSE_LINK = Pattern.compile(
+            "(?:이고요|이고|이며)(?:\\h*[,，.!?。]\\h*|\\h+)(?:그리고\\h+)?");
+    private static final Pattern CLAUSE_SCOPE = Pattern.compile("^" + SHARED_PREFIX + "\\h*[,，]?\\h*");
+    private static final Pattern COUNT_CLAUSE = Pattern.compile("^" + COUNT_PHRASE
+            + "(?=$|\\h*(?:입니다|이에요|예요|이고요|이고|이며|접수(?:합니다|입니다|예요)?|[,.!?。])(?=$|\\h|[,.!?。]))");
+    private static final Pattern COUNT_TOKEN = Pattern.compile("^(?:총\\h*)?(" + ORDER_NUMBER + ")\\h*건");
+    private static final Pattern CLAUSE_LABEL = Pattern.compile("^(운임\\h*구분|결제\\h*방식|" + FEE_LABEL
+            + "|" + VALUE_LABEL + "|배송\\h*요청사항|배송\\h*메모)(?:\\h*[:：=]\\h*|[은는이가]\\h*|\\h+|$)");
+    private static final Pattern MODE_CLAUSE = Pattern.compile("^" + FEE_MODE + "(?=\\h|[:：=,.;!?。]|이요|입니다|이에요|예요|$)");
+    private static final Pattern PRODUCT_SHAPE = Pattern.compile(
+            "[\\p{L}\\p{N}(（\\[［「『“][\\p{L}\\p{N}\\h.·&'’()（）/+_\\[\\]［］「」『』“”#%\\-]{0,119}");
 
     static final String[] PARTY_FIELDS = {"이름", "전화번호1", "전화번호2", "기본주소", "상세주소"};
     static final String[] CARGO_FIELDS = {"상품명", "화물가액", "박스 수량", "운임구분", "배송요청사항"};
@@ -140,6 +160,99 @@ final class PickupText {
                   boolean inferredRecipient, boolean ambiguousParties, java.util.List<SourceSpan> spans,
                   java.util.List<String> diagnostics) {}
 
+    record NaturalProduct(Map<String, String> fields, Set<String> uncertain, int start, int end,
+                          int contactStart, boolean shared, java.util.List<String> orderCounts) {}
+
+    private record Clause(int from, int after, String type, int valueAt) {}
+
+    /** Recognize only a declared product sentence; don't guess from an ordinary contact line. */
+    NaturalProduct naturalProduct(String line) {
+        var prefix = PRODUCT_PREFIX.matcher(line);
+        if (!prefix.find() || prefix.end() == 0) return null;
+        boolean scope = prefix.group("scope") != null || prefix.group("innerScope") != null;
+        boolean labeled = prefix.group("topic") != null || prefix.group("label") != null;
+        if (!scope && !labeled) return null;
+        int start = prefix.end();
+        if (start >= line.length() || !labeled && clauseAt(line, start) != null) return null;
+        Clause link = nextClause(line, start);
+        if (!scope && prefix.group("topic") == null && link == null && !NATURAL_END.matcher(line).find()) return null;
+        int end = link == null ? line.length() : link.from();
+        String name = line.substring(start, end).strip();
+        if (link == null) name = narrativeValue(name);
+        if (!PRODUCT_SHAPE.matcher(name).matches()
+                || !name.matches(".*\\p{L}.*")
+                || !labeled && (addressText(name) || rules.pattern("PHONE").matcher(name).find()
+                || BOX_COUNT.matcher(name).matches() || weightPattern.matcher(name).matches()
+                || pricePattern.matcher(name).matches() || name.matches("신선식품|특화\\h*배송|일반\\h*배송")
+                || link == null && (BOX_COUNT.matcher(name).find() || weightPattern.matcher(name).find()
+                                    || pricePattern.matcher(name).find())
+                || name.matches(".*(?:동일|같은|보냅니다|주세요|바랍니다|부탁드립니다|있습니다)$"))) return null;
+        var values = new LinkedHashMap<String, String>();
+        var review = new HashSet<String>();
+        values.put("상품명", name);
+        var counts = new java.util.ArrayList<String>();
+        if (prefix.group("count") != null) addOrderCount(prefix.group("count"), counts);
+        while (link != null) {
+            if (link.type().equals("연락처"))
+                return new NaturalProduct(values, review, start, start + name.length(), link.after(),
+                        scope || !counts.isEmpty(), counts);
+            Clause next = nextClause(line, link.valueAt());
+            String raw = line.substring(link.valueAt(), next == null ? line.length() : next.from()).strip();
+            if (link.type().equals("건수")) addOrderCount(raw, counts);
+            else if (link.type().equals("운임표현")) {
+                String value = narrativeValue(raw);
+                String payment = paymentOf(value);
+                if (payment != null) add(values, review, "운임구분", payment);
+                readCargo(value, values, review);
+            } else readCargoValue(link.type(), link.type().matches("배송요청사항|배송메모") ? raw : narrativeValue(raw), values, review);
+            link = next;
+        }
+        return new NaturalProduct(values, review, start, start + name.length(), line.length(),
+                scope || !counts.isEmpty(), counts);
+    }
+
+    private static void addOrderCount(String value, java.util.List<String> counts) {
+        var count = COUNT_TOKEN.matcher(value);
+        if (count.lookingAt()) counts.add(count.group(1));
+    }
+
+    private static String narrativeValue(String value) {
+        return NATURAL_END.matcher(value).replaceFirst("").strip();
+    }
+
+    private Clause nextClause(String line, int start) {
+        var links = CLAUSE_LINK.matcher(line);
+        int scan = start, depth = 0;
+        links.region(start, line.length());
+        while (links.find()) {
+            while (scan < links.start()) {
+                int ch = line.charAt(scan++);
+                if ("([（［「『“".indexOf(ch) >= 0) depth++;
+                else if (")］）]」』”".indexOf(ch) >= 0 && depth > 0) depth--;
+            }
+            if (depth != 0) continue;
+            Clause candidate = clauseAt(line, links.end());
+            if (candidate != null)
+                return new Clause(links.start(), candidate.after(), candidate.type(), candidate.valueAt());
+        }
+        return null;
+    }
+
+    private Clause clauseAt(String line, int start) {
+        var scope = CLAUSE_SCOPE.matcher(line).region(start, line.length());
+        int at = scope.lookingAt() ? scope.end() : start;
+        if (COUNT_CLAUSE.matcher(line).region(at, line.length()).lookingAt())
+            return new Clause(at, at, "건수", at);
+        if (sections.matcher(line).region(at, line.length()).lookingAt())
+            return new Clause(at, at, "연락처", at);
+        var label = CLAUSE_LABEL.matcher(line).region(at, line.length());
+        if (label.lookingAt())
+            return new Clause(at, at, label.group(1).replaceAll("\\h+", ""), label.end());
+        if (MODE_CLAUSE.matcher(line).region(at, line.length()).lookingAt())
+            return new Clause(at, at, "운임표현", at);
+        return null;
+    }
+
     static String resolve(Result result, String key, String current, boolean manuallyEdited, String fallback) {
         if (manuallyEdited) return current;
         if (result.uncertain().contains(key)) return result.fields().getOrDefault(key, "");
@@ -147,6 +260,43 @@ final class PickupText {
     }
 
     private Result parse(String source) {
+        var natural = new java.util.ArrayList<NaturalProduct>();
+        var productSpans = new java.util.ArrayList<SourceSpan>();
+        char[] remaining = null;
+        var breaks = LINE_BREAK.matcher(source);
+        int offset = 0;
+        while (offset < source.length()) {
+            boolean more = breaks.find();
+            int end = more ? breaks.start() : source.length();
+            String raw = source.substring(offset, end), line = raw.strip();
+            if (line.length() <= 700) {
+                NaturalProduct product = naturalProduct(line);
+                if (product != null) {
+                    if (remaining == null) remaining = source.toCharArray();
+                    int base = offset + raw.indexOf(line);
+                    java.util.Arrays.fill(remaining, base, base + product.contactStart(), ' ');
+                    productSpans.add(new SourceSpan(base + product.start(), base + product.end(), "상품명"));
+                    natural.add(product);
+                }
+            }
+            offset = more ? breaks.end() : source.length();
+        }
+        var result = parseFields(remaining == null ? source : new String(remaining));
+        if (natural.isEmpty()) return result;
+        var values = new LinkedHashMap<>(result.fields());
+        var review = new HashSet<>(result.uncertain());
+        for (NaturalProduct product : natural) {
+            product.uncertain().forEach(key -> mark(key, values, review));
+            product.fields().forEach((key, value) -> {
+                if (!result.changes().containsKey(key)) add(values, review, key, value);
+            });
+        }
+        productSpans.addAll(result.spans());
+        return new Result(values, review, result.changes(), result.inferredRecipient(), result.ambiguousParties(),
+                java.util.List.copyOf(productSpans), result.diagnostics());
+    }
+
+    private Result parseFields(String source) {
         Map<String, String> values = new LinkedHashMap<>();
         Set<String> uncertain = new HashSet<>();
         var changes = new LinkedHashMap<String, Change>();
@@ -400,6 +550,9 @@ final class PickupText {
         if (text.isEmpty() || isTableHeader(text))
             return new RecipientLine("", "", "", "", "", false, false, false, true, "", false);
         String cargo = BULLET.matcher(text).replaceFirst("");
+        var narrative = cargo.length() <= 700 ? naturalProduct(cargo) : null;
+        if (narrative != null && narrative.contactStart() == cargo.length())
+            return new RecipientLine("", "", "", "", "", false, false, false, false, cargo, false);
         var label = fields.matcher(cargo);
         if (label.lookingAt() && isCargoLabel(label.group()))
             return new RecipientLine("", "", "", "", "", false, false, false, false, cargo, false);

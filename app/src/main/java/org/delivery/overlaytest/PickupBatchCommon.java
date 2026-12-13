@@ -12,9 +12,9 @@ import java.util.regex.Pattern;
 /** Scope and provenance of a batch import. PickupText still interprets every field value. */
 final class PickupBatchCommon {
     private static final Pattern BREAKS = Pattern.compile("\\R");
-    private static final String QUANTIFIER = "(?:모두|전부|전체(?:에)?|공통(?:으로)?|건당|각각|각)";
+    private static final String QUANTIFIER = PickupText.COMMON_QUANTIFIER;
     private static final Pattern SCOPE = Pattern.compile("(?<![\\p{L}\\p{N}])" + QUANTIFIER + "(?!\\p{L})");
-    private static final String COUNTER = "(?:[0-9]{1,3}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)?|스무)";
+    private static final String COUNTER = PickupText.ORDER_NUMBER;
     private static final Pattern TOTAL = Pattern.compile("(?:^|(?<=\\h))(?<total>총\\h*)?(" + COUNTER
             + ")\\h*건(?=$|\\h|[은는이가,.;:：])");
     private static final Pattern HEADER = Pattern.compile("^(?:[■●•*]\\h*)?공통\\h*(?:정보|화물\\h*정보|송하인\\h*정보)\\h*[:：]?$");
@@ -79,19 +79,27 @@ final class PickupBatchCommon {
         char[] recipientText = source.toCharArray();
         int plainSender = unpairedSender(lines);
         boolean header = false;
+        boolean contactInSection = false;
         for (int i = 0; i < lines.size(); i++) {
             Line line = lines.get(i);
             String text = line.raw().strip();
-            if (separator.matcher(text).matches()) { header = false; continue; }
+            if (separator.matcher(text).matches()) {
+                header = false;
+                contactInSection = false;
+                continue;
+            }
             if (text.isEmpty() || text.length() > 700) continue;
             if (HEADER.matcher(text).matches()) {
                 header = scoped = true;
                 mask(line, recipientText);
                 continue;
             }
-            boolean quantifier = SCOPE.matcher(text).find();
+            var narrative = engine.naturalProduct(text);
+            boolean quantifier = narrative == null ? SCOPE.matcher(text).find() : narrative.shared();
+            if (narrative != null)
+                narrative.orderCounts().forEach(token -> counts.add(count(token)));
             var count = TOTAL.matcher(text);
-            boolean hasCount = count.find() && (count.group("total") != null || quantifier
+            boolean hasCount = narrative == null && count.find() && (count.group("total") != null || quantifier
                     || count.start() == 0 && text.substring(count.end()).strip()
                             .matches("(?:[은이는]?\\h*(?:접수|보냅|보내겠|입니다|예요).*)?|[.!。]+"));
             if (hasCount) counts.add(count(count.group(2)));
@@ -101,17 +109,19 @@ final class PickupBatchCommon {
             }
 
             var role = sender.matcher(text);
+            if (narrative != null) role.region(narrative.contactStart(), text.length());
             boolean senderFound = role.find();
             if (senderFound && SENDER_POINTER.matcher(text.substring(role.end()).strip()).matches()) {
                 scoped = senderReference = true;
                 mask(line, recipientText);
                 continue;
             }
-            if (senderFound && (header || quantifier || i == plainSender
+            if (senderFound && (header || quantifier || i == plainSender || narrative != null && narrative.shared()
                     || REFERENCE.matcher(stripSender(text.substring(role.end()))).matches())) {
                 scoped = true;
                 String before = text.substring(0, role.start()).strip();
-                if (!before.isEmpty() && !readCargo(before))
+                if (narrative != null) mergeCargo(narrative.fields(), narrative.uncertain());
+                else if (!before.isEmpty() && !readCargo(before))
                     warnings.add("보내는 사람 앞의 공통 화물 정보를 확인하세요.");
                 String payload = stripSender(text.substring(role.end()));
                 boolean reference = payload.isEmpty() || REFERENCE.matcher(payload).matches();
@@ -132,10 +142,22 @@ final class PickupBatchCommon {
                 else i = readSender(lines, i, recipientText, "", true);
                 continue;
             }
+            if (narrative != null && (narrative.shared() || header || !contactInSection)) {
+                scoped = true;
+                mergeCargo(narrative.fields(), narrative.uncertain());
+                int first = line.from() + line.raw().indexOf(text);
+                Arrays.fill(recipientText, first, first + narrative.contactStart(), ' ');
+                contactInSection |= narrative.contactStart() < text.length();
+                continue;
+            }
             if (quantifier || header) {
                 // Contact rows remain original. Never consume a recipient to obtain a default.
                 var evidence = engine.recipientLine(text);
-                if (partyStart.matcher(text).find() || evidence.hardAnchor()) { header = false; continue; }
+                if (partyStart.matcher(text).find() || evidence.hardAnchor()) {
+                    header = false;
+                    contactInSection = true;
+                    continue;
+                }
                 boolean recognized = false;
                 for (String clause : SPLIT_CLAUSES.split(text)) recognized |= readCargo(clause);
                 if (recognized) {
@@ -145,6 +167,8 @@ final class PickupBatchCommon {
                     if (quantifier) warnings.add("공통 정보로 쓰인 문장이 명확하지 않습니다. 원문과 적용값을 확인하세요.");
                     header = false;
                 }
+            } else if (!contactInSection) {
+                contactInSection = partyStart.matcher(text).find() || engine.recipientLine(text).hardAnchor();
             }
         }
         if (senderReference && values.keySet().stream().noneMatch(key -> key.startsWith("s")))
@@ -319,17 +343,26 @@ final class PickupBatchCommon {
     }
 
     private boolean mergeCargo(PickupText.Result parsed) {
+        return mergeCargo(parsed.fields(), parsed.uncertain());
+    }
+
+    private boolean mergeCargo(Map<String, String> fields, Set<String> review) {
+        boolean found = false;
         for (String key : PickupBatch.CARGO) {
-            String value = parsed.fields().get(key);
-            if (parsed.uncertain().contains(key)) conflict(key);
+            String value = fields.get(key);
+            if (review.contains(key)) {
+                conflict(key);
+                found = true;
+            }
             else if (value != null && !value.isBlank()) {
+                found = true;
                 if (key.equals("화물가액") && !PickupFare.validDeclaredValue(value)
                         || key.equals("박스 규격") && !value.matches("(?:5kg 110cm|15kg 130cm|25kg 160cm) 이하"))
                     conflict(key);
                 else add(key, value);
             }
         }
-        return containsCargo(parsed);
+        return found;
     }
 
     private static String stripSender(String payload) {
