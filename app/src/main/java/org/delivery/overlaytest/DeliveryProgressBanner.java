@@ -180,7 +180,8 @@ final class DeliveryProgressBanner {
         compact.setText(title);
         compact.setTextColor(color);
         compact.setPadding(showGauge ? dp(8) : 0, 0, dp(6), 0);
-        header.setContentDescription(data.compact() + (showDetails ? " · 배너 접기" : " · 배너 펼치기"));
+        header.setContentDescription(showDetails ? title + " · " + data.compact() + " · 배너 접기"
+                : data.compact() + " · 배너 펼치기");
         arrow.setColorFilter(color);
         arrow.setRotation(showDetails ? 180 : 0);
         gauge.value = data.gauge();
@@ -193,7 +194,7 @@ final class DeliveryProgressBanner {
         schedule.setVisibility(data.schedule().isEmpty() ? View.GONE : View.VISIBLE);
         zoneProgress.update(data.zoneProgress(), data.progressLabel());
         detail.setPadding(0, data.state() == DeliveryProgressText.State.WAITING ? 0 : dp(8), 0, 0);
-        detail.setText(String.join("\n", data.details()));
+        detail.setText(String.join("\n", data.expandedDetails()));
         details.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         int height = Math.min(headerHeight, safe.height());

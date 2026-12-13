@@ -85,7 +85,7 @@ public final class DeliveryProgressActivity extends Activity {
         root.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), 0);
         var header = row(root);
         icon(header, R.drawable.ui_back, "뒤로", this::finish);
-        TextView title = text(header, "배송 현황", 22, INK);
+        TextView title = text(header, DeliveryProgressText.TITLE, 22, INK);
         title.setTypeface(null, Typeface.BOLD);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         title.setPadding(ui.dp(6), 0, 0, 0);

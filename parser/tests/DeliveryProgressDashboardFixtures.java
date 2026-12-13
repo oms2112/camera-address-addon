@@ -37,8 +37,8 @@ public final class DeliveryProgressDashboardFixtures {
         var zero = new DeliveryProgress.Sample(Map.of(A,new DeliveryProgress.Zone(0,null)),false,false);
         var zeroBanner = DeliveryProgressText.banner(placeholder,zero,null,"","",now);
         check(zeroBanner.state() == DeliveryProgressText.State.WAITING
-                && zeroBanner.compact().equals("배송 감지 대기") && zeroBanner.expandedTitle().equals("배송 감지 대기")
-                && zeroBanner.details().equals(List.of("첫 배송이 확인되면 기록을 시작해요")) && zeroBanner.zoneLine().isEmpty(),
+                && zeroBanner.compact().equals("배송 감지 대기") && zeroBanner.expandedTitle().equals("배송 현황")
+                && zeroBanner.expandedDetails().equals(List.of("첫 배송이 확인되면 기록을 시작해요")) && zeroBanner.zoneLine().isEmpty(),
                 "generic zero card shows only standby and a single expanded hint");
         check(DeliveryProgressText.checking(new DeliveryProgress.Day(TODAY),zero,now).equals(zeroBanner),
                 "zero-only transient samples do not flash count or checking labels");
@@ -76,10 +76,12 @@ public final class DeliveryProgressDashboardFixtures {
         var restSample = new DeliveryProgress.Sample(Map.of(A,new DeliveryProgress.Zone(113,198)),true,false);
         var restBanner = DeliveryProgressText.banner(active,restSample,active.zone(A),"가상 구역(1)","12~14시",now);
         check(restBanner.state() == DeliveryProgressText.State.PAUSED && restBanner.compact().startsWith("일시정지")
+                && restBanner.expandedTitle().equals("배송 현황") && restBanner.expandedDetails().get(0).equals(restBanner.compact())
                 && restBanner.details().stream().noneMatch(it -> it.contains("마감")), "pause stays distinct and no ETA during rest");
         var movingBanner = DeliveryProgressText.banner(activeCopy(active, now),restSample,active.zone(A),"가상 구역(1)","12~14시",now);
         check(movingBanner.state() == DeliveryProgressText.State.ACTIVE && movingBanner.gauge() > 0
-                && movingBanner.expandedTitle().equals("배송 진행"), "active route preserves gauge and counts");
+                && movingBanner.compact().equals("남은 113건") && movingBanner.expandedTitle().equals("배송 현황"),
+                "active route keeps its compact count and shares the expanded title");
 
         var finished = completed(TODAY.minusDays(1), 122, 45, 4*H);
         finished.reconcile(120,null);
@@ -87,6 +89,7 @@ public final class DeliveryProgressDashboardFixtures {
         var completeSample = new DeliveryProgress.Sample(Map.of(A,new DeliveryProgress.Zone(0,122)),true,false);
         var completeBanner = DeliveryProgressText.banner(finished,completeSample,finished.zone(A),"가상 구역(1)","12~14시",now);
         check(completeBanner.state() == DeliveryProgressText.State.COMPLETE && completeBanner.compact().equals("배송 완료")
+                && completeBanner.expandedTitle().equals("배송 현황") && completeBanner.expandedDetails().get(0).equals("배송 완료")
                 && completeBanner.details().contains("전체 남은 0건 · 100%"), "confirmed full zero after reductions is explicitly complete");
         var allZero = new DeliveryProgress.Day(TODAY);
         observe(allZero,new DeliveryProgress.Watch(),0,0,now,true);
@@ -176,7 +179,7 @@ public final class DeliveryProgressDashboardFixtures {
 
     private static JSONObject banner(DeliveryProgressText.Banner banner) throws Exception {
         return new JSONObject().put("state",banner.state().name()).put("title",banner.expandedTitle())
-                .put("compact",banner.compact()).put("details",banner.details())
+                .put("compact",banner.compact()).put("details",banner.expandedDetails())
                 .put("gauge",banner.gauge()).put("zone",banner.zoneLine()).put("schedule",banner.schedule())
                 .put("progress",banner.progressLabel()).put("fraction",banner.zoneProgress());
     }

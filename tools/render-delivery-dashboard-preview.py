@@ -197,7 +197,7 @@ class Preview:
         self.rect(16,y,W-32,186,WHITE,OUTLINE)
         self.text(28,y+12,W-56,"배송 관리",18,True)
         cell = (W-68)//3
-        for i,label in enumerate(("주소 등록","배송 메모","오류 내역","택배 접수","오늘 배송")):
+        for i,label in enumerate(("주소 등록","배송 메모","오류 내역","택배 접수","배송 현황")):
             x = 28 + i%3*(cell+6)
             yy = y+46 + i//3*63
             mid = x+cell/2
@@ -207,7 +207,7 @@ class Preview:
         y += 198
         self.rect(16,y,W-32,242,WHITE,OUTLINE)
         self.text(28,y+12,W-56,"기능 설정",18,True)
-        for i,(label,state) in enumerate((("배송 진행 배너","켜짐"),("카메라와 주소 안내","일부 켜짐"),
+        for i,(label,state) in enumerate((("배송 현황 표시","켜짐"),("카메라와 주소 안내","일부 켜짐"),
                                          ("집배달예정 스캔","꺼짐"),("주소 사진 저장","꺼짐"))):
             row = y+44+45*i
             if i: self.rule(28,row-2,W-56)

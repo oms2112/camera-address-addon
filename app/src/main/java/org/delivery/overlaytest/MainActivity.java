@@ -167,17 +167,18 @@ public final class MainActivity extends Activity {
         managementAction(progressGrid, "택배 접수", R.drawable.ui_box_add, ui.info, getColor(R.color.dashboard_memo_tile),
                 () -> startActivity(new Intent(this, BatchPickupActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
-        managementAction(progressGrid, "오늘 배송", R.drawable.ui_progress_gauge, ui.info, getColor(R.color.dashboard_memo_tile),
+        managementAction(progressGrid, DeliveryProgressText.TITLE, R.drawable.ui_progress_gauge, ui.info, getColor(R.color.dashboard_memo_tile),
                 () -> startActivity(new Intent(this, DeliveryProgressActivity.class)));
         View blankColumn = new View(this);
         blankColumn.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         progressGrid.addView(blankColumn, managementCell(progressGrid));
 
         LinearLayout features = section(body, "기능 설정");
-        LinearLayout progressOptions = collapsibleSection(features, "배송 진행 배너", "배달완료 화면 · 배송 기록",
+        LinearLayout progressOptions = collapsibleSection(features, "배송 현황 표시",
+                "스마일마스터 배달완료 화면에서 남은 건수와 예상 마감을 보여줘요.",
                 R.drawable.ui_progress_gauge, ui.info, 1, () -> enabledCount(DeliveryProgressStore.bannerEnabled(settings)));
         android.widget.CheckBox showProgress = new android.widget.CheckBox(this);
-        showProgress.setText("배송 진행 배너 표시");
+        showProgress.setText("배달완료 화면에 표시");
         showProgress.setTextColor(ui.ink);
         showProgress.setMinHeight(dp(48));
         showProgress.setChecked(DeliveryProgressStore.bannerEnabled(settings));

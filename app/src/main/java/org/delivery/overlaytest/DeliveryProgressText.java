@@ -10,13 +10,21 @@ import java.util.Locale;
 final class DeliveryProgressText {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT).withZone(DeliveryProgress.ZONE);
     private static final DateTimeFormatter NEXT = DateTimeFormatter.ofPattern("M/d HH:mm", Locale.ROOT).withZone(DeliveryProgress.ZONE);
+    static final String TITLE = "배송 현황";
     static final String WAITING = "배송 감지 대기";
     static final String FIRST_DELIVERY_HINT = "첫 배송이 확인되면 기록을 시작해요";
     enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
 
     record Banner(State state, String compact, List<String> details, Double gauge, String zoneLine, String schedule,
                   String progressLabel, Double zoneProgress) {
-        String expandedTitle() { return state == State.ACTIVE ? "배송 진행" : compact; }
+        String expandedTitle() { return TITLE; }
+        List<String> expandedDetails() {
+            if (state != State.PAUSED && state != State.COMPLETE) return details;
+            var lines = new ArrayList<String>(details.size() + 1);
+            lines.add(compact);
+            lines.addAll(details);
+            return List.copyOf(lines);
+        }
     }
 
     private static Banner waiting() {
