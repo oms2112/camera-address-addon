@@ -30,8 +30,10 @@ final class DeliveryProgressText {
                 && sample.zones().values().stream().noneMatch(zone -> zone.remaining() > 0)) {
             return banner(day, sample, null, "", "", now);
         }
+        Long previous = day.lastConfirmedRemaining(sample);
+        String compact = previous == null ? "수량 확인 중" : "마지막 확인 " + orders(previous);
         return new Banner(day.paused() ? State.PAUSED : State.ACTIVE,
-                day.paused() ? "일시정지 · 수량 확인 중" : "수량 확인 중",
+                day.paused() ? "일시정지 · " + compact : compact,
                 List.of("구역 카드의 남은 수량을 확인하고 있어요."), null, "", "", "", null);
     }
 

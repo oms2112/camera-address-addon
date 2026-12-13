@@ -85,6 +85,7 @@ public final class DeliveryService extends AccessibilityService {
                 }
                 if (AddonState.ENABLED.equals(key) || Activation.CODE.equals(key)) syncEnabled();
                 if (DeliveryProgressStore.ENABLED.equals(key)) {
+                    syncEventSubscriptions();
                     if (!preferences.getBoolean(key, false)) leaveDeliveryProgress();
                     else if (this.enabled) handler.post(refresh);
                 }
@@ -217,12 +218,7 @@ public final class DeliveryService extends AccessibilityService {
         lastPhotoScreenAt = -1;
         handler.removeCallbacks(refresh);
         clearSession();
-        AccessibilityServiceInfo info = getServiceInfo();
-        info.packageNames = new String[]{MALPS, SAMSUNG_CAMERA};
-        info.eventTypes = desired ? AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                | AccessibilityEvent.TYPE_WINDOWS_CHANGED | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-                | AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_VIEW_SCROLLED : 0;
-        setServiceInfo(info);
+        syncEventSubscriptions();
         syncStandbyBanner();
         if (enabled) {
             handler.post(this::prepareAddressSpeech);
@@ -230,6 +226,20 @@ public final class DeliveryService extends AccessibilityService {
         } else {
             addressSpeech.close();
         }
+    }
+
+    private void syncEventSubscriptions() {
+        if (settings == null) return;
+        AccessibilityServiceInfo info = getServiceInfo();
+        if (info == null) return;
+        // The platform filters all event types by this list. Window-transition metadata
+        // must reach the delivery watcher even during a brief launcher or system window visit.
+        info.packageNames = enabled && DeliveryProgressStore.bannerEnabled(settings)
+                ? null : new String[]{MALPS, SAMSUNG_CAMERA};
+        info.eventTypes = enabled ? AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                | AccessibilityEvent.TYPE_WINDOWS_CHANGED | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                | AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_VIEW_SCROLLED : 0;
+        setServiceInfo(info);
     }
 
     private boolean screenUsable() {
@@ -258,6 +268,26 @@ public final class DeliveryService extends AccessibilityService {
     }
 
 @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        CharSequence owner = event.getPackageName();
+        int type = event.getEventType();
+        boolean malpsEvent = owner != null && MALPS.contentEquals(owner);
+        boolean cameraEvent = owner != null && SAMSUNG_CAMERA.contentEquals(owner);
+        if (enabled && deliveryProgress != null && type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            checkDeliveryWindowCoverage();
+        }
+        if (!malpsEvent && !cameraEvent) {
+            if (enabled && deliveryProgress != null && DeliveryProgressStore.bannerEnabled(settings)) {
+                // Ignore foreign app content, clicks and scrolls. Only use window metadata.
+                if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && owner != null
+                        && !getPackageName().contentEquals(owner) && !isTemporarySystemWindow(owner)
+                        && event.getWindowId() >= 0 && event.getContentChangeTypes() == 0) {
+                    leaveDeliveryProgress();
+                } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                    checkDeliveryWindowCoverage();
+                }
+            }
+            return;
+        }
         if (PickupFlow.active()) {
             leaveDeliveryProgress();
             PickupFlow.onEvent(event);
@@ -269,10 +299,8 @@ public final class DeliveryService extends AccessibilityService {
             return;
         }
         PickupSingleReceipt.onEvent(event);
-        boolean cameraEvent = enabled && event.getPackageName() != null
-                && SAMSUNG_CAMERA.contentEquals(event.getPackageName());
-        if (cameraEvent) leaveDeliveryProgress();
-        if (cameraEvent && showPreparedCameraBanner(event)) return;
+        if (cameraEvent && enabled) leaveDeliveryProgress();
+        if (cameraEvent && enabled && showPreparedCameraBanner(event)) return;
         handleAccessibilityEvent(event);
     }
 
@@ -1216,6 +1244,11 @@ public final class DeliveryService extends AccessibilityService {
 
     private void leaveDeliveryProgress() {
         if (deliveryProgress != null) deliveryProgress.leave();
+    }
+
+    private void checkDeliveryWindowCoverage() {
+        try { deliveryProgress.checkWindowCoverage(); }
+        catch (RuntimeException unavailable) { leaveDeliveryProgress(); }
     }
 
     @Override public void onInterrupt() {

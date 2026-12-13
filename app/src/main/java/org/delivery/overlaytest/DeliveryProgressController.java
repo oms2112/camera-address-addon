@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -37,8 +38,44 @@ final class DeliveryProgressController {
 
     private void deliveryHidden() {
         watch.suspend();
-        banner.hide();
+        banner.leaveScreen();
         deliveryPage = false;
+    }
+
+    void checkWindowCoverage() {
+        if (deliveryPage && coveredByActiveWindow()) leave();
+    }
+
+    /** A system shade can take focus before Android switches the reported active root.
+     * Read window geometry and focus only, never the covering window's accessibility content. */
+    private boolean coveredByActiveWindow() {
+        var windows = service.getWindows();
+        try {
+            AccessibilityWindowInfo route = null;
+            for (var window : windows) {
+                if (window.getId() == currentWindow) { route = window; break; }
+            }
+            if (route == null) return !windows.isEmpty();
+            var bounds = windowBounds(route);
+            for (var window : windows) {
+                if (window.getLayer() <= route.getLayer()) continue;
+                int type = window.getType();
+                // The shade can grow over the route before taking focus. Small status/navigation
+                // bars fail the geometric overlap test, as do our accessibility overlays by type.
+                boolean canCover = type == AccessibilityWindowInfo.TYPE_SYSTEM
+                        || type == AccessibilityWindowInfo.TYPE_APPLICATION && (window.isActive() || window.isFocused());
+                if (canCover && DeliveryProgressPlacement.coversDelivery(bounds, windowBounds(window))) return true;
+            }
+            return false;
+        } finally {
+            for (var window : windows) window.recycle();
+        }
+    }
+
+    private static DeliveryProgressReader.Box windowBounds(AccessibilityWindowInfo window) {
+        var bounds = new Rect();
+        window.getBoundsInScreen(bounds);
+        return new DeliveryProgressReader.Box(bounds.left, bounds.top, bounds.right, bounds.bottom);
     }
 
     void observe(AccessibilityNodeInfo root, boolean definitelyNotDelivery) {
@@ -53,6 +90,7 @@ final class DeliveryProgressController {
         if (sampledAt >= 0 && uptime - sampledAt < 300) return;
         sampledAt = uptime;
         try {
+            if (coveredByActiveWindow()) { leave(); return; }
             var viewport = viewport();
             var reader = new Tree(viewport);
             var tree = reader.read(root, 0);

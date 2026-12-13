@@ -16,10 +16,75 @@ public final class DeliveryProgressFixtures {
     public static void main(String[] args) throws Exception {
         extraction();
         tracking();
+        briefWindowTransitions();
         pauseAndHistory();
         reconciliation();
         preview(args);
         System.out.println(checks + " delivery progress checks passed");
+    }
+
+    private static void briefWindowTransitions() throws Exception {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var banner = new DeliveryProgressPlacement.Expansion();
+        stable(watch,day,route(30,30),0);
+        stable(watch,day,route(26,30),1);
+        var first = day.metrics(START+M,true).first();
+        check(first == START+M && day.zone(A).remaining() == 26, "route already in progress");
+        int remaining = 26;
+        int minute = 2;
+        for (String surface : List.of("home", "KakaoTalk", "notification shade")) {
+            banner.toggle();
+            check(banner.shownExpanded(), "expanded before " + surface);
+            String saved = day.json().toString();
+            var before = day.metrics(START+minute*M,true);
+            watch.suspend();
+            banner.leaveScreen();
+            check(saved.equals(day.json().toString()) && day.zone(A).remaining() == remaining
+                    && !day.paused() && !banner.shownExpanded(), "hide changes only observation and presentation: " + surface);
+
+            long back = START + (minute+1)*M;
+            var visible = route(remaining-1,30);
+            var transientReturn = watch.observe(day,visible,back,back);
+            check(!transientReturn.stable() && day.zone(A).remaining() == remaining
+                    && DeliveryProgressText.checking(day,visible,back).compact().equals("마지막 확인 " + remaining + "건"),
+                    "retains confirmed remaining while return sample settles: " + surface);
+            var accepted = watch.observe(day,visible,back,back+400);
+            var after = day.metrics(back,true);
+            remaining--;
+            check(accepted.stable() && day.zone(A).remaining() == remaining && !banner.shownExpanded()
+                    && after.first() == first && after.last() == before.last() && after.completed() == 4,
+                    "rebaseline without guessing missed work or resetting the session: " + surface);
+            check(after.breakMs() == 0 && after.workMs()-before.workMs() == M,
+                    "elapsed time away is not a manual break: " + surface);
+            minute += 2;
+        }
+        check(day.partial(), "missed decreases cannot be used to claim a fully observed route");
+        stable(watch,day,route(--remaining,30),minute);
+        check(day.metrics(START+minute*M,true).completed() == 5 && day.metrics(START+minute*M,true).first() == first,
+                "only the next observed decrease is added");
+
+        long pause = START + (++minute)*M;
+        check(day.pause(pause), "explicit pause starts the break");
+        watch.suspend();
+        banner.leaveScreen();
+        var restored = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        stable(watch,restored,route(--remaining,30),minute+2);
+        var resting = restored.metrics(pause+2*M,true);
+        check(restored.paused() && resting.breakMs() == 2*M && resting.completed() == 5
+                && resting.first() == first && restored.zone(A).remaining() == remaining, "manual pause and counters survive leaving and restoring");
+        stable(watch,restored,route(--remaining,30),minute+3);
+        var pausedDelivery = restored.metrics(pause+3*M,true);
+        check(pausedDelivery.completed() == 6 && pausedDelivery.workingCompleted() == 5
+                && pausedDelivery.breakMs() == 3*M, "confirmed completions during explicit rest still exclude speed");
+        check(restored.resume(pause+4*M) && restored.metrics(pause+5*M,true).breakMs() == 4*M,
+                "only explicit resume closes the manual break");
+
+        check(DeliveryProgressPlacement.coversDelivery(VIEW,box(0,20,410,800)), "full launcher or chat covers the route");
+        check(DeliveryProgressPlacement.coversDelivery(VIEW,box(0,0,410,610)), "expanded notification shade covers route despite old root");
+        check(!DeliveryProgressPlacement.coversDelivery(VIEW,box(0,0,410,55))
+                && !DeliveryProgressPlacement.coversDelivery(VIEW,box(250,355,409,490)),
+                "status strip and small floating panel do not cover the route");
     }
 
     private static void extraction() {

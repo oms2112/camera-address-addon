@@ -35,7 +35,7 @@ final class DeliveryProgressBanner {
     private DeliveryProgressReader.Box safe, position;
     private DeliveryProgressText.Banner data;
     private Integer x, y;
-    private boolean expanded;
+    private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
     private boolean installed;
 
     DeliveryProgressBanner(Context context) {
@@ -64,6 +64,11 @@ final class DeliveryProgressBanner {
         }
     }
 
+    void leaveScreen() {
+        expansion.leaveScreen();
+        hide();
+    }
+
     private void makeView() {
         window = new LinearLayout(context);
         window.setOrientation(LinearLayout.VERTICAL);
@@ -89,7 +94,7 @@ final class DeliveryProgressBanner {
         arrow.setColorFilter(INK);
         header.addView(arrow, new LinearLayout.LayoutParams(dp(18), dp(18)));
         header.setOnClickListener(view -> {
-            expanded = !expanded;
+            expansion.toggle();
             apply();
         });
         header.setOnTouchListener(new View.OnTouchListener() {
@@ -158,7 +163,7 @@ final class DeliveryProgressBanner {
     private void apply() {
         if (window == null || safe == null || data == null) return;
         int headerHeight = Math.max(dp(48), (int) Math.ceil(compact.getPaint().getFontSpacing()) + dp(12));
-        boolean showDetails = expanded && safe.height() >= headerHeight + dp(30);
+        boolean showDetails = expansion.shownExpanded() && safe.height() >= headerHeight + dp(30);
         int color = switch (data.state()) {
             case WAITING -> WAITING;
             case PAUSED -> PAUSED;

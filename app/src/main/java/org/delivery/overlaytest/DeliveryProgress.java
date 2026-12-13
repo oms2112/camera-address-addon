@@ -54,6 +54,7 @@ final class DeliveryProgress {
         private long pendingAt;
         private boolean connected;
 
+        // Drop only volatile evidence. A Day owns all saved totals, timestamps and manual breaks.
         void suspend() { pending = accepted = null; connected = false; }
 
         Observation observe(Day day, Sample raw, long now, long uptime) {
@@ -195,6 +196,17 @@ final class DeliveryProgress {
         }
 
         Zone zone(String key) { return zones.get(key); }
+
+        Long lastConfirmedRemaining(Sample visible) {
+            if (visible.zones().isEmpty()) return null;
+            long remaining = 0;
+            for (String key : visible.zones().keySet()) {
+                Zone confirmed = zones.get(key);
+                if (confirmed == null) return null;
+                remaining += confirmed.remaining();
+            }
+            return remaining;
+        }
 
         Metrics metrics(long now, boolean live) {
             if (changes.isEmpty()) return new Metrics(0, 0, 0, 0, 0, 0);
