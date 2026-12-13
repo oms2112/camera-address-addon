@@ -187,7 +187,7 @@ public final class PickupActivity extends Activity {
         fareParams.bottomMargin = gap;
         cargo.addView(cargoTile(PickupFare.FIELD, fareFill, fareBorder, 18), fareParams);
         field(cargoEditor, PickupFare.FIELD, PickupFare.FIELD);
-        set(PickupFare.FIELD, PickupFare.DEFAULT);
+        set(PickupFare.FIELD, "");
 
         LinearLayout dimensions = column();
         dimensions.setPadding(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(8));
@@ -726,6 +726,19 @@ public final class PickupActivity extends Activity {
         if (!cargoWeight.equals(detectedWeight) || weightUncertain != unclearWeight) packageConfirmed = false;
         cargoWeight = detectedWeight;
         weightUncertain = unclearWeight;
+        String declaredSize = result.fields().get("박스 규격");
+        if (!manual.contains("박스 규격") && declaredSize != null && !PickupFare.minimum(declaredSize).isEmpty()) {
+            packageSize = declaredSize;
+            packageConfirmed = true;
+        }
+        if (!manual.contains("신선식품") && result.fields().containsKey("신선식품"))
+            freshFood.setChecked("예".equals(result.fields().get("신선식품")));
+        if (!manual.contains("배송 유형") && result.fields().containsKey("배송 유형"))
+            specialService.setChecked("특화".equals(result.fields().get("배송 유형")));
+        for (String key : java.util.List.of("박스 규격", "신선식품", "배송 유형")) {
+            if (result.uncertain().contains(key)) review.add(key);
+            else if (result.fields().containsKey(key)) review.remove(key);
+        }
         pinnedSenderPreserved = pinnedSender && hasParty(result, "s");
         analyzed = true;
         for (String key : inputs.keySet()) {
@@ -800,7 +813,7 @@ public final class PickupActivity extends Activity {
         for (var item : inputs.entrySet()) {
             String key = item.getKey();
             String issue = uncertain.contains(key) && !manual.contains(key) ? "내용을 확인해 주세요."
-                    : fieldIssue(key, get(key));
+                    : fieldIssue(key, key.equals(PickupFare.FIELD) ? cargoValue(key) : get(key));
             item.getValue().setError(issue);
             valid &= issue == null;
         }
@@ -808,8 +821,9 @@ public final class PickupActivity extends Activity {
     }
 
     private String fieldIssue(String key, String value) {
-        if (key.equals(PickupFare.FIELD) && PickupFare.digits(value).isEmpty()) return "0 이상의 원 단위 정수를 입력하세요.";
+        if (key.equals(PickupFare.FIELD)) return PickupFare.issue(value, packageSize);
         if (value.isEmpty()) return required(key) ? "필수 입력 항목입니다." : null;
+        if (key.matches("[sr]이름") && !PickupText.usableName(value)) return "이름과 원문을 확인하세요.";
         if (key.contains("전화번호") && PickupText.normalizedPhone(value).isEmpty()) return "전화번호 형식을 확인하세요.";
         if (key.equals("운임구분") && !value.matches("선불|현불|착불")) return "선불 또는 착불을 입력하세요.";
         if (key.equals("박스 수량") && !value.matches("[1-9][0-9]{0,3}")) return "1~9999 사이의 수량을 입력하세요.";
@@ -825,7 +839,7 @@ public final class PickupActivity extends Activity {
         String saved = presets.getString("cargo_" + key, "");
         if (!saved.isEmpty()) return saved;
         return switch (key) {
-            case PickupFare.FIELD -> PickupFare.DEFAULT;
+            case PickupFare.FIELD -> PickupFare.defaultFor(packageSize);
             case "화물가액" -> PickupCargoTest.DEFAULT_AMOUNT;
             case "배송요청사항" -> PickupCargoTest.DEFAULT_REQUEST;
             case "박스 수량" -> "1";
@@ -1014,7 +1028,9 @@ public final class PickupActivity extends Activity {
     }
 
     private boolean needsSizeReview() {
-        return (!cargoWeight.isEmpty() || weightUncertain) && !packageConfirmed;
+        return PickupFare.weightConflict(packageSize, cargoWeight)
+                || !manual.contains("박스 규격") && uncertainFields.contains("박스 규격")
+                || !cargoWeight.isEmpty() && !packageConfirmed;
     }
 
     private LinearLayout cargoTile(String key, int fill, int border, int valueSize) {
@@ -1073,7 +1089,10 @@ public final class PickupActivity extends Activity {
                 editor.error(key, problem);
                 return;
             }
-            commitCargoItem(key, value);
+            if (key.equals(PickupFare.FIELD) && editor.isInherited(key)) {
+                restoreDefaultFare();
+                refreshSummary();
+            } else commitCargoItem(key, value);
             sheet.dismiss();
         }, key.equals(PickupCargoEditor.QUANTITY) || key.equals(PickupCargoEditor.REQUEST) ? null : input, payment);
     }
@@ -1094,7 +1113,8 @@ public final class PickupActivity extends Activity {
                 String normalized = PickupFare.digits(value);
                 if (!normalized.isEmpty()) value = normalized;
             }
-            return new PickupCargoDraft(value, state, "", "");
+            return key.equals(PickupFare.FIELD) ? new PickupCargoDraft(value, state, PickupFare.defaultFor(packageSize), "기본값")
+                    : new PickupCargoDraft(value, state, "", "");
         }, cargoWeight, needsSizeReview());
     }
 
@@ -1105,17 +1125,18 @@ public final class PickupActivity extends Activity {
         formDialog = sheet;
         sheet.setOnDismissListener(dialog -> formDialog = null);
         sheet.open(() -> {
-            if (PickupFare.digits(editor.value(PickupFare.FIELD)).isEmpty()) {
-                editor.error(PickupFare.FIELD, "0 이상의 원 단위 정수를 입력하세요.");
-                return;
-            }
+            if (!editor.validateFare()) return;
             editor.changes((key, field) -> {
                 String value = field.value();
                 switch (key) {
-                    case PickupCargoEditor.SIZE -> packageSize = value;
-                    case PickupCargoEditor.FRESH -> freshFood.setChecked(value.equals("예"));
-                    case PickupCargoEditor.SERVICE -> specialService.setChecked(value.equals("특화"));
+                    case PickupCargoEditor.SIZE -> { packageSize = value; manual.add(key); }
+                    case PickupCargoEditor.FRESH -> { freshFood.setChecked(value.equals("예")); manual.add(key); }
+                    case PickupCargoEditor.SERVICE -> { specialService.setChecked(value.equals("특화")); manual.add(key); }
                     default -> {
+                        if (key.equals(PickupFare.FIELD) && field.mode() == PickupCargoDraft.Mode.INHERIT) {
+                            restoreDefaultFare();
+                            return;
+                        }
                         set(key, value);
                         manual.add(key);
                     }
@@ -1128,6 +1149,16 @@ public final class PickupActivity extends Activity {
             refreshSummary();
         }, editor::dirty);
         if (errorKey != null) editor.error(errorKey, error);
+    }
+
+    private void restoreDefaultFare() {
+        set(PickupFare.FIELD, "");
+        manual.remove(PickupFare.FIELD);
+        supplied.remove(PickupFare.FIELD);
+        changes.remove(PickupFare.FIELD);
+        var review = new java.util.HashSet<>(uncertainFields);
+        review.remove(PickupFare.FIELD);
+        uncertainFields = review;
     }
 
     private void commitCargoItem(String key, String value) {

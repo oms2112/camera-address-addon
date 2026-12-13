@@ -10,6 +10,7 @@ final class PickupCargoDraft {
     final String fallbackSource;
     private Mode mode = Mode.ORIGINAL;
     private String override = "";
+    private String derivedDefault;
 
     PickupCargoDraft(String initial, String originalSource, String fallback, String fallbackSource) {
         this.initial = initial;
@@ -20,16 +21,18 @@ final class PickupCargoDraft {
 
     String value() {
         return switch (mode) {
-            case ORIGINAL -> initial;
+            case ORIGINAL -> derivedDefault != null && originalSource.equals("기본값") ? derivedDefault : initial;
             case OVERRIDE -> override;
-            case INHERIT -> fallback;
+            case INHERIT -> derivedDefault != null && fallbackSource.equals("기본값") ? derivedDefault : fallback;
         };
     }
 
     Mode mode() { return mode; }
+    void useDerivedDefault(String value) { derivedDefault = value; }
 
     void edit(String value, boolean pin) {
-        if (!pin && value.equals(initial) && mode != Mode.INHERIT) {
+        String effectiveInitial = derivedDefault != null && originalSource.equals("기본값") ? derivedDefault : initial;
+        if (!pin && value.equals(effectiveInitial) && mode != Mode.INHERIT) {
             mode = Mode.ORIGINAL;
         } else {
             override = value;

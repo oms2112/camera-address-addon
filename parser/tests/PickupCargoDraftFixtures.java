@@ -14,6 +14,14 @@ public final class PickupCargoDraftFixtures {
         String fare = PickupFare.FIELD;
         var defaultFare = new PickupCargoDraft(batch.get(item, fare), batch.origin(item, fare), "4000", "기본값");
         check(defaultFare.value().equals("4000"), "initial effective default");
+        defaultFare.useDerivedDefault("5000");
+        check(defaultFare.value().equals("5000") && defaultFare.mode() == PickupCargoDraft.Mode.ORIGINAL, "changing size refreshes an unpinned default");
+        defaultFare.edit("5001", true);
+        defaultFare.useDerivedDefault("6000");
+        check(defaultFare.value().equals("5001"), "derived default never overwrites explicit fare");
+        defaultFare.inherit();
+        check(defaultFare.value().equals("6000"), "restore previews current size default");
+        defaultFare = new PickupCargoDraft(batch.get(item, fare), batch.origin(item, fare), "4000", "기본값");
         check(defaultFare.mode() == PickupCargoDraft.Mode.ORIGINAL && batch.common(fare).isEmpty(), "display is not an override");
         defaultFare.edit("5251", false);
         check(defaultFare.mode() == PickupCargoDraft.Mode.OVERRIDE && batch.get(item, fare).equals("4000"), "unapplied edit stays local to draft");

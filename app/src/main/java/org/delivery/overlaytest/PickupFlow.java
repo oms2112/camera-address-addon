@@ -77,6 +77,7 @@ final class PickupFlow {
 
     private static boolean startInternal(Activity activity, Draft input, boolean optionsOnly) {
         if (active() || !PickupFare.validDeclaredValue(input.amount())
+                || !optionsOnly && PickupFare.issue(input.fare(), input.size()) != null
                 || DeliveryService.current == null || !DeliveryService.current.isRunning()) return false;
         var launch = activity == null ? null : activity.getPackageManager().getLaunchIntentForPackage(DeliveryService.MALPS);
         if (activity != null && !optionsOnly && launch == null) return false;

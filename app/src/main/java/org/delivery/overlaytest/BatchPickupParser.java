@@ -20,17 +20,26 @@ final class BatchPickupParser {
     PickupBatchResult parse(String source, boolean single) {
         var items = new ArrayList<PickupBatchItem>();
         var errors = new ArrayList<String>();
+        var excluded = new ArrayList<PickupRecipientList.Range>();
         if (source.isBlank()) return new PickupBatchResult(List.of(), List.of("문자를 입력하세요."), false);
         if (source.length() > 240_000)
             return new PickupBatchResult(List.of(), List.of("원문이 너무 깁니다. 일부를 선택해 따로 분석해 주세요."), true);
         var shared = single ? new PickupBatchCommon.Result(source, Map.of(), Set.of(), List.of(), 0, false)
                 : new PickupBatchCommon(rules, SEPARATOR).split(source);
         errors.addAll(shared.warnings());
-        String[] blocks = SEPARATOR.split(shared.recipients());
-        boolean separated = SEPARATOR.matcher(shared.recipients()).find();
+        var blocks = new ArrayList<PickupRecipientList.Range>();
+        var separator = SEPARATOR.matcher(shared.recipients());
+        int next = 0;
+        while (separator.find()) {
+            blocks.add(new PickupRecipientList.Range(next, separator.start()));
+            next = separator.end();
+        }
+        blocks.add(new PickupRecipientList.Range(next, shared.recipients().length()));
+        boolean separated = blocks.size() > 1;
         boolean recipientList = false;
         boolean boundaryReview = false;
-        for (String block : blocks) {
+        for (var range : blocks) {
+            String block = shared.recipients().substring(range.start(), range.end());
             if (block.isBlank()) continue;
             var marks = roleBoundaries(block);
             if (!single && marks.isEmpty()) {
@@ -38,6 +47,9 @@ final class BatchPickupParser {
                 if (!recipients.items().isEmpty() || recipients.boundaryReview()) {
                     recipientList = true;
                     items.addAll(recipients.items());
+                    for (var lost : recipients.excluded())
+                        excluded.add(new PickupRecipientList.Range(range.start() + lost.start(), range.start() + lost.end()));
+                    if (recipients.boundaryReview() && recipients.excluded().isEmpty()) excluded.add(range);
                     boundaryReview |= recipients.boundaryReview();
                     if (recipients.needsReview() && !recipients.boundaryReview())
                         errors.add("확인이 필요한 수하인 정보가 있습니다. 원문과 접수 건을 확인하세요.");
@@ -45,7 +57,10 @@ final class BatchPickupParser {
                 }
             }
             var segments = split(block, single, separated, marks);
-            if (segments.isEmpty()) boundaryReview = true;
+            if (segments.isEmpty()) {
+                boundaryReview = true;
+                excluded.add(range);
+            }
             for (Segment segment : segments) {
                 if (segment.text().length() > 8_000) {
                     errors.add("한 건의 문자가 8,000자를 초과합니다. 원문에서 범위를 확인하세요.");
@@ -53,7 +68,10 @@ final class BatchPickupParser {
                 }
                 var result = PickupText.parse(segment.text(), rules);
                 var item = new PickupBatchItem(result, segment.sharedSender());
-                if (result.ambiguousParties() || !item.hasAnalysis()) errors.add("송수하인 또는 접수 건을 구분할 수 없습니다. 원문을 확인하세요.");
+                if (result.ambiguousParties() || !item.hasAnalysis()) {
+                    errors.add("송수하인 또는 접수 건을 구분할 수 없습니다. 원문을 확인하세요.");
+                    excluded.add(range);
+                }
                 else if (!single && result.fields().keySet().stream().anyMatch(key -> key.startsWith("s"))
                         && result.fields().keySet().stream().noneMatch(key -> key.startsWith("r"))) {
                     errors.add("수하인 없이 보내는 사람만 있는 영역은 별도 접수 건으로 만들지 않았습니다. 공통 정보인지 원문을 확인하세요.");
@@ -69,7 +87,8 @@ final class BatchPickupParser {
         if (single && items.size() != 1) errors.add("개별 추가에는 접수 문자 한 건만 넣어 주세요.");
         if (items.isEmpty() && errors.isEmpty()) errors.add("분석할 접수 정보가 없습니다.");
         return new PickupBatchResult(List.copyOf(items), List.copyOf(new java.util.LinkedHashSet<>(errors)),
-                !single || !errors.isEmpty(), recipientList, shared.values(), shared.expected(), shared.scoped(), boundaryReview);
+                !single || !errors.isEmpty(), recipientList, shared.values(), shared.expected(), shared.scoped(), boundaryReview,
+                List.copyOf(new java.util.LinkedHashSet<>(excluded)));
     }
 
     private record Boundary(int offset, boolean sender) {}
@@ -91,7 +110,7 @@ final class BatchPickupParser {
         long senders = marks.stream().filter(Boundary::sender).count();
         long receivers = marks.size() - senders;
         if (senders <= 1 && receivers <= 1) {
-            if (!single && !separated && marks.size() < 2 && receivers == 0) return List.of();
+            if (!single && !separated && marks.isEmpty()) return List.of();
             return List.of(new Segment(block, false));
         }
         if (single) return List.of();
@@ -107,6 +126,21 @@ final class BatchPickupParser {
             for (int i = 1; i < marks.size(); i++)
                 segments.add(new Segment(sender + "\n" + block.substring(marks.get(i).offset(),
                         i + 1 < marks.size() ? marks.get(i + 1).offset() : block.length()), true));
+            return segments;
+        }
+        if (senders > receivers && marks.get(0).sender()) {
+            int beginning = 0, inside = 0;
+            for (int i = 1; i < marks.size(); i++) {
+                Boundary next = marks.get(i);
+                if (!next.sender()) {
+                    if (++inside > 1) return List.of();
+                } else {
+                    segments.add(new Segment(block.substring(beginning, next.offset()), false));
+                    beginning = next.offset();
+                    inside = 0;
+                }
+            }
+            segments.add(new Segment(block.substring(beginning), false));
             return segments;
         }
         if (senders != receivers) return List.of();

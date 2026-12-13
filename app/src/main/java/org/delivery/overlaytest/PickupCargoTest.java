@@ -12,8 +12,8 @@ import org.delivery.overlaytest.PickupInputTest.Node;
 import static android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.*;
 
 final class PickupCargoTest {
-    static final String SIZE = "5kg 110cm 이하";
-    static final String[] SIZES = {SIZE, "15kg 130cm 이하", "25kg 160cm 이하"};
+    static final String SIZE = PickupFare.SIZE;
+    static final String[] SIZES = PickupFare.SIZES;
     static final String DEFAULT_AMOUNT = "400000";
     static final String DEFAULT_REQUEST = "배송 전 연락바랍니다.";
     static final String OTHER = "기타";
@@ -60,7 +60,7 @@ final class PickupCargoTest {
             if (requestKey(option).equals(key)) return option;
         }
         var rules = PickupRuleStore.rules();
-        return rules == null ? null : rules.context.requestAliases().get(PickupRules.requestKey(input));
+        return PickupText.deliveryOption(input, rules);
     }
 
     private static String requestKey(String value) {

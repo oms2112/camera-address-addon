@@ -17,6 +17,9 @@ final class PickupBatchCommon {
     private static final String COUNTER = PickupText.ORDER_NUMBER;
     private static final Pattern TOTAL = Pattern.compile("(?:^|(?<=\\h))(?<total>총\\h*)?(" + COUNTER
             + ")\\h*건(?=$|\\h|[은는이가,.;:：])");
+    private static final Pattern ORDER_TOTAL_CONTEXT = Pattern.compile("^(?:이상|총)\\h*|^(?:(?:오늘|내일|이번)\\h*)?택배\\h+");
+    private static final Pattern ORDER_TOTAL_NOTE = Pattern.compile("^(?:(?:오늘|내일|이번)\\h*)?택배\\h+"
+            + COUNTER + "\\h*건\\h*(?:부탁드립니다|접수\\h*부탁드립니다|입니다|이에요|예요)[.!。]*$");
     private static final Pattern HEADER = Pattern.compile("^(?:[■●•*]\\h*)?공통\\h*(?:정보|화물\\h*정보|송하인\\h*정보)\\h*[:：]?$");
     private static final Pattern SAME_ADDRESS = Pattern.compile("(?:같은\\h*주소|주소(?:는|가)?\\h*(?:같|동일))");
     private static final Pattern LOCATED_ADDRESS = Pattern.compile(
@@ -100,9 +103,14 @@ final class PickupBatchCommon {
                 narrative.orderCounts().forEach(token -> counts.add(count(token)));
             var count = TOTAL.matcher(text);
             boolean hasCount = narrative == null && count.find() && (count.group("total") != null || quantifier
+                    || ORDER_TOTAL_CONTEXT.matcher(text).find()
                     || count.start() == 0 && text.substring(count.end()).strip()
                             .matches("(?:[은이는]?\\h*(?:접수|보냅|보내겠|입니다|예요).*)?|[.!。]+"));
             if (hasCount) counts.add(count(count.group(2)));
+            if (PickupText.metadataLine(text) || hasCount && ORDER_TOTAL_NOTE.matcher(text).matches()) {
+                mask(line, recipientText);
+                continue;
+            }
             if (hasCount && count.start() == 0 && text.substring(count.end()).strip().matches("[.!。]*")) {
                 mask(line, recipientText);
                 continue;
@@ -129,8 +137,10 @@ final class PickupBatchCommon {
                 mask(line, recipientText);
                 // A generic "the senders are the same" statement does not make the next
                 // unlabeled recipient a sender. A direction such as "아래 정보" does.
-                if (!reference || header || payload.startsWith("아래") || payload.startsWith("다음"))
+                if (!reference || header || payload.startsWith("아래") || payload.startsWith("다음")) {
                     i = readSender(lines, i, recipientText, reference ? "" : payload, false);
+                    header = true;
+                }
                 continue;
             }
             if (quantifier && (SAME_ADDRESS.matcher(text).find() || LOCATED_ADDRESS.matcher(text).find())
@@ -150,10 +160,19 @@ final class PickupBatchCommon {
                 contactInSection |= narrative.contactStart() < text.length();
                 continue;
             }
+            var directive = narrative == null && (header || !contactInSection || quantifier)
+                    ? engine.cargoDirective(text) : null;
+            if (directive != null && (header || quantifier || introOnly(lines, i, recipientText))) {
+                scoped = true;
+                mergeCargo(directive.fields(), directive.uncertain());
+                mask(line, recipientText);
+                continue;
+            }
             if (quantifier || header) {
                 // Contact rows remain original. Never consume a recipient to obtain a default.
                 var evidence = engine.recipientLine(text);
-                if (partyStart.matcher(text).find() || evidence.hardAnchor()) {
+                if (partyStart.matcher(text).find() || evidence.hardAnchor()
+                        || !quantifier && evidence.bareName() && nextContactAfter(lines, i)) {
                     header = false;
                     contactInSection = true;
                     continue;
@@ -182,6 +201,35 @@ final class PickupBatchCommon {
         int expected = counts.size() == 1 ? counts.iterator().next() : 0;
         return new Result(new String(recipientText), Map.copyOf(values), Set.copyOf(uncertain),
                 List.copyOf(warnings), expected, scoped);
+    }
+
+    private boolean introOnly(List<Line> lines, int index, char[] buffer) {
+        // An unqualified product label immediately following one contact is local.
+        // A label separated from all contact data on both sides can be common.
+        for (int i = index - 1; i >= 0 && i >= index - 96; i--) {
+            var line = lines.get(i);
+            String previous = new String(buffer, line.from(), line.to() - line.from()).strip();
+            if (separator.matcher(previous).matches()) {
+                for (int j = index + 1; j < lines.size() && j <= index + 96; j++) {
+                    String following = lines.get(j).raw().strip();
+                    if (separator.matcher(following).matches()) return true;
+                    if (partyStart.matcher(following).find() || engine.recipientLine(following).hardAnchor()) return false;
+                }
+                return index + 96 >= lines.size() - 1;
+            }
+            if (!previous.isEmpty() && (partyStart.matcher(previous).find() || engine.recipientLine(previous).hardAnchor()))
+                return false;
+        }
+        return index <= 96;
+    }
+
+    private boolean nextContactAfter(List<Line> lines, int index) {
+        for (int i = index + 1; i < lines.size() && i < index + 5; i++) {
+            String following = lines.get(i).raw().strip();
+            if (!following.isBlank() && !PickupText.metadataLine(following))
+                return engine.recipientLine(following).hardAnchor();
+        }
+        return false;
     }
 
     private int unpairedSender(List<Line> lines) {
@@ -247,6 +295,8 @@ final class PickupBatchCommon {
         StringBuilder fragment = new StringBuilder("보내는 사람은 ").append(payload).append('\n');
         var initial = engine.recipientLine(payload);
         boolean hasName = !payload.isBlank(), hasPhone = !initial.phone().isEmpty(), hasAddress = initial.address();
+        boolean hasSecondary = !initial.phone2().isEmpty();
+        int lastPhoneLine = hasPhone ? last : -2;
         int consumed = last;
         for (int next = last + 1; next < lines.size() && next <= last + 8; next++) {
             var line = lines.get(next);
@@ -259,7 +309,10 @@ final class PickupBatchCommon {
             if (onlyAddress && (!part.phone().isEmpty() || !part.name().isEmpty()
                     || !part.address() && (!hasAddress || part.detail().isEmpty()))) break;
             if (onlyAddress && part.address() && !isolatedAddress(lines, next)) break;
-            if (part.address() && hasAddress || !part.phone().isEmpty() && hasPhone || !part.name().isEmpty() && hasName)
+            boolean secondary = hasPhone && !hasSecondary && !part.phone().isEmpty() && part.phone2().isEmpty()
+                    && (part.secondary() || !hasAddress && next == lastPhoneLine + 1 && !part.address() && part.name().isEmpty());
+            if (part.address() && hasAddress || !part.phone().isEmpty() && hasPhone && !secondary
+                    || !part.name().isEmpty() && hasName)
                 break;
             if (!part.hardAnchor() && !part.named() && (part.name().isEmpty() || hasName)
                     && (!hasAddress || part.detail().isEmpty())) break;
@@ -269,7 +322,9 @@ final class PickupBatchCommon {
             mask(line, remaining);
             consumed = next;
             hasName |= !part.name().isEmpty();
+            if (!part.phone().isEmpty()) lastPhoneLine = next;
             hasPhone |= !part.phone().isEmpty();
+            hasSecondary |= secondary || part.secondary() || !part.phone2().isEmpty();
             hasAddress |= part.address();
         }
         var parsed = PickupText.parse(fragment.toString(), rules);

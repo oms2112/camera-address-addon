@@ -81,6 +81,7 @@ final class PickupCargoEditor {
             default -> text(field);
         }
         refresh(field);
+        if (key.equals(SIZE) || key.equals(PickupFare.FIELD)) refreshDerivedFare();
         return field.input;
     }
 
@@ -97,6 +98,7 @@ final class PickupCargoEditor {
     }
 
     String value(String key) { return fields.get(key).draft.value(); }
+    boolean isInherited(String key) { return fields.get(key).draft.mode() == PickupCargoDraft.Mode.INHERIT; }
     EditText input(String key) { Field field = fields.get(key); return field == null ? null : field.input; }
     boolean sizeSelected() { return sizeSelected; }
     boolean dirty() {
@@ -110,6 +112,7 @@ final class PickupCargoEditor {
     }
 
     boolean validateBatch() {
+        if (!validateFare()) return false;
         for (Field field : fields.values()) {
             if (field.draft.mode() != PickupCargoDraft.Mode.OVERRIDE) continue;
             String value = field.draft.value();
@@ -131,6 +134,23 @@ final class PickupCargoEditor {
         return true;
     }
 
+    boolean validateFare() {
+        if (!fields.containsKey(PickupFare.FIELD)) return true;
+        String size = fields.containsKey(SIZE) ? value(SIZE) : "";
+        String problem = PickupFare.issue(value(PickupFare.FIELD), size);
+        if (problem == null) return true;
+        error(PickupFare.FIELD, problem);
+        return false;
+    }
+
+    private void refreshDerivedFare() {
+        var fare = fields.get(PickupFare.FIELD);
+        var size = fields.get(SIZE);
+        if (fare == null || size == null) return;
+        fare.draft.useDerivedDefault(PickupFare.defaultFor(size.draft.value()));
+        refresh(fare);
+    }
+
     void error(String key, String problem) {
         EditText input = input(key);
         if (input == null || problem == null) return;
@@ -146,7 +166,8 @@ final class PickupCargoEditor {
         String inherit = draft.fallbackSource.equals("미입력") ? "개별값 해제 · 미입력"
                 : draft.fallbackSource + " 적용";
         if (!item) inherit = draft.fallbackSource.equals("미입력") ? "공통값 해제" : "공통값 해제 · 기본값 사용";
-        String edit = item ? "현재 값을 개별값으로 지정" : "현재 값을 공통값으로 지정";
+        String edit = item ? "현재 값을 개별값으로 지정" : scope == Scope.SINGLE ? "현재 값을 직접 지정" : "현재 값을 공통값으로 지정";
+        if (scope == Scope.SINGLE) inherit = "규격 기본 운임 복원";
         boolean inherited = draft.mode() == PickupCargoDraft.Mode.INHERIT
                 || draft.mode() == PickupCargoDraft.Mode.ORIGINAL
                 && (draft.originalSource.equals(draft.fallbackSource) || draft.originalSource.equals("공통 · 문자 분석"));
@@ -167,6 +188,7 @@ final class PickupCargoEditor {
                         draft.edit("", true);
                     }
                     refresh(field);
+                    if (field.key.equals(SIZE)) refreshDerivedFare();
                     dialog.dismiss();
                     if (choice == 0 && field.input != null && field.input.isShown()) field.input.requestFocus();
                 }).setNegativeButton("취소", null).show();
@@ -176,6 +198,7 @@ final class PickupCargoEditor {
         if (binding) return;
         field.draft.edit(value, scope != Scope.SINGLE && deliberate);
         refresh(field);
+        if (field.key.equals(SIZE)) refreshDerivedFare();
     }
 
     private void refresh(Field field) {
@@ -201,6 +224,11 @@ final class PickupCargoEditor {
         boolean money = money(field.key);
         EditText input = sheet.input(field.group, field.key, InputType.TYPE_CLASS_TEXT, 1);
         field.input = input;
+        if (scope == Scope.SINGLE && field.key.equals(PickupFare.FIELD))
+            field.group.addView(sheet.button("규격 기본 운임 복원", ui.info, ui.tonal, () -> {
+                field.draft.inherit();
+                refresh(field);
+            }));
         if (money) {
             input.setRawInputType(InputType.TYPE_CLASS_NUMBER);
             sheet.suffix(input, "원");

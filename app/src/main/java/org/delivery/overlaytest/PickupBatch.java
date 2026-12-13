@@ -29,6 +29,11 @@ final class PickupBatch {
         return true;
     }
     void remove(PickupBatchItem item) { items.remove(item); }
+    int removeSelected() {
+        int previous = items.size();
+        items.removeIf(item -> item.selected);
+        return previous - items.size();
+    }
     void move(PickupBatchItem item, int delta) {
         int index = items.indexOf(item);
         int target = index + delta;
@@ -46,7 +51,8 @@ final class PickupBatch {
         if (common.containsKey(key)) return common.get(key);
         if (item.sharedUncertain(key)) return "";
         String shared = item.shared(key);
-        return shared.isEmpty() ? DEFAULTS.getOrDefault(key, "") : shared;
+        if (!shared.isEmpty()) return shared;
+        return key.equals(PickupFare.FIELD) ? PickupFare.defaultFor(get(item, "박스 규격")) : DEFAULTS.getOrDefault(key, "");
     }
     String origin(PickupBatchItem item, String key) {
         if (item.uncertain(key)) return "확인 필요";
@@ -78,6 +84,7 @@ final class PickupBatch {
                 boolean required = field.equals("이름") || field.equals("전화번호1") || field.equals("기본주소");
                 PickupAddress.Key address = field.equals("기본주소") ? PickupAddress.parse(value) : null;
                 if (needsReview(item, key) || required && value.isBlank()
+                        || field.equals("이름") && !PickupText.usableName(value)
                         || field.equals("기본주소") && (address == null || address.province().isEmpty())
                         || field.startsWith("전화번호") && !value.isEmpty() && PickupText.normalizedPhone(value).isEmpty())
                     issues.add(prefix + field);
@@ -89,14 +96,19 @@ final class PickupBatch {
         if (!PickupFare.validDeclaredValue(get(item, "화물가액"))) issues.add("화물가액");
         if (!get(item, "박스 수량").matches("[1-9][0-9]{0,3}")) issues.add("박스 수량");
         if (!get(item, "운임구분").matches("선불|현불|착불")) issues.add("운임구분");
-        if (PickupFare.digits(get(item, PickupFare.FIELD)).isEmpty()) issues.add(PickupFare.FIELD);
-        if (!get(item, "박스 규격").contains("kg")) issues.add("박스 규격");
+        String size = get(item, "박스 규격");
+        if (PickupFare.issue(get(item, PickupFare.FIELD), size) != null) issues.add(PickupFare.FIELD);
+        if (PickupFare.minimum(size).isEmpty() || PickupFare.weightConflict(size, get(item, "화물중량"))) issues.add("박스 규격");
         if (item.explicit("배송요청사항") && get(item, "배송요청사항").isEmpty()) issues.add("배송요청사항");
         if (!get(item, "신선식품").matches("예|아니오")) issues.add("신선식품");
         if (!get(item, "배송 유형").matches("일반|특화")) issues.add("배송 유형");
-        if (!get(item, "화물중량").matches("(?:[0-9]{1,6}(?:\\.[0-9]{1,6})?)?")) issues.add("화물중량");
         if (!duplicate(item).isEmpty()) issues.add("중복 후보");
         return List.copyOf(new java.util.LinkedHashSet<>(issues));
+    }
+    boolean missing(PickupBatchItem item, String issue) {
+        String key = issue.startsWith("송하인 ") ? "s" + issue.substring(4)
+                : issue.startsWith("수하인 ") ? "r" + issue.substring(4) : issue;
+        return get(item, key).isBlank() && !needsReview(item, key) && !issue.equals("중복 후보");
     }
     private boolean needsReview(PickupBatchItem item, String key) {
         return item.uncertain(key) || !item.explicit(key) && !common.containsKey(key) && item.sharedUncertain(key);

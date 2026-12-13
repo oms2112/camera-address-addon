@@ -13,6 +13,12 @@ final class PickupAddress {
         "제주특별자치도|제주도|제주"
     };
     private static final Pattern NUMBER = Pattern.compile("(?:산\\s*)?[0-9]{1,6}(?:\\s*-\\s*[0-9]{1,6})?");
+    // Verified city/county names from the Gyeonggi regional administration table.
+    // Do not infer from a district alone or from aliases also used for a metropolitan city.
+    private static final java.util.Set<String> GYEONGGI_LOCALITIES = java.util.Set.of(
+            "수원시", "성남시", "의정부시", "안양시", "부천시", "광명시", "평택시", "동두천시", "안산시", "고양시", "과천시",
+            "구리시", "남양주시", "오산시", "시흥시", "군포시", "의왕시", "하남시", "용인시", "파주시", "이천시",
+            "안성시", "김포시", "화성시", "양주시", "포천시", "여주시", "연천군", "가평군", "양평군");
     private static final Pattern ADDRESS = Pattern.compile(
             "^((?:[가-힣]+[시군구]\\s+){1,3})([가-힣0-9·. -]+?(?:대로|번길|로|길|읍|면|리|동|가))\\s*((?:산\\s*)?[0-9]{1,6}(?:\\s*-\\s*[0-9]{1,6})?)$");
     private static final Pattern UNIT = Pattern.compile("([A-Za-z가-힣]?[0-9]+)(동|층|호)");
@@ -49,8 +55,15 @@ final class PickupAddress {
                 .replace('–', '-').replace('−', '-').replaceAll("\\s+", " ").trim();
     }
 
+    static String provinceQualified(String raw) {
+        String value = plain(raw);
+        int space = value.indexOf(' ');
+        if (space > 0 && GYEONGGI_LOCALITIES.contains(value.substring(0, space))) return "경기 " + value;
+        return value;
+    }
+
     static Key parse(String value) {
-        String address = plain(value);
+        String address = provinceQualified(value).replaceFirst("(?<=\\d)번지$", "");
         String province = "";
         for (String aliases : PROVINCES) {
             String[] parts = aliases.split("\\|");

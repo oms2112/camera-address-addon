@@ -6,7 +6,13 @@ import java.util.regex.Pattern;
 
 /** Finds boundaries only. The original substring for each row is analyzed by PickupText. */
 final class PickupRecipientList {
-    record Parsed(List<PickupBatchItem> items, boolean needsReview, boolean boundaryReview) {}
+    record Range(int start, int end) {}
+    record Parsed(List<PickupBatchItem> items, boolean needsReview, boolean boundaryReview,
+                  List<Range> ranges, List<Range> excluded) {
+        Parsed(List<PickupBatchItem> items, boolean needsReview, boolean boundaryReview) {
+            this(items, needsReview, boundaryReview, List.of(), List.of());
+        }
+    }
     private record Located(int offset, boolean blankBefore, PickupText.RecipientLine evidence) {}
     private record Edge(int end, int score, boolean contact) {}
     private static final Pattern LINE_BREAK = Pattern.compile("\\R");
@@ -53,21 +59,31 @@ final class PickupRecipientList {
             }
         }
         var items = new ArrayList<PickupBatchItem>();
+        var ranges = new ArrayList<Range>();
+        var excluded = new ArrayList<Range>();
         boolean review = false, boundaryReview = false;
         int from = 0, active = 0;
         for (int end = 1; end <= size; end++) {
             active += crossing[end];
             if (active != 0) continue;
             final int last = end, first = from;
+            int start = from == 0 ? 0 : lines.get(from).offset();
+            int finish = end == size ? block.length() : lines.get(end).offset();
             var edge = graph.get(first).stream().filter(e -> e.end() == last && e.contact()
                     && e.score() + best[last] == best[first]).findFirst();
-            if (edge.isPresent() && graph.get(from).stream().filter(e -> e.score() + best[e.end()] == best[first]).count() == 1)
-                review |= append(block, rules, lines, from, end, items);
-            else if (lines.subList(from, end).stream().anyMatch(line -> line.evidence().contact()))
+            if (edge.isPresent() && graph.get(from).stream().filter(e -> e.score() + best[e.end()] == best[first]).count() == 1) {
+                int count = items.size();
+                review |= append(block, rules, start, finish, items);
+                if (items.size() > count) ranges.add(new Range(start, finish));
+                else excluded.add(new Range(start, finish));
+            }
+            else if (lines.subList(from, end).stream().anyMatch(line -> line.evidence().contact())) {
                 boundaryReview = true;
+                excluded.add(new Range(start, finish));
+            }
             from = end;
         }
-        return new Parsed(List.copyOf(items), review || boundaryReview, boundaryReview);
+        return new Parsed(List.copyOf(items), review || boundaryReview, boundaryReview, List.copyOf(ranges), List.copyOf(excluded));
     }
 
     private static List<Edge> candidates(List<Located> lines, int from, PickupText engine) {
@@ -75,6 +91,7 @@ final class PickupRecipientList {
         edges.add(new Edge(from + 1, 0, false));
         boolean address = false, phone = false, name = false;
         boolean strongName = false;
+        int phoneCount = 0, phoneAt = -2;
         int nearby = 0;
         for (int i = from; i < lines.size() && i < from + MAX_ROW_LINES; i++) {
             var part = lines.get(i).evidence();
@@ -84,7 +101,15 @@ final class PickupRecipientList {
                 newName = false;
                 nearby += 3;
             }
-            if (part.address() && address || newPhone && phone || newName && name) break;
+            boolean paired = newPhone && phone && phoneCount == 1 && part.phone2().isEmpty()
+                    && (part.secondary() || i == phoneAt + 1 && !part.address() && !newName
+                        && !lines.get(i).blankBefore() && !lines.get(phoneAt).evidence().address());
+            if (part.address() && address || newPhone && phone && !paired || newName && name) break;
+            if (newPhone) {
+                phoneAt = i;
+                phoneCount += part.phone2().isEmpty() ? 1 : 2;
+                if (paired) nearby += 2;
+            }
             if (!part.contact()) {
                 if (!part.detail().isEmpty()) nearby += address ? 3 : -2;
                 if (!part.cargo().isEmpty()) nearby += address || phone || name ? 2 : -1;
@@ -100,15 +125,13 @@ final class PickupRecipientList {
             int signals = (address ? 1 : 0) + (phone ? 1 : 0) + (name ? 1 : 0);
             int score = (signals == 3 ? 100 : signals == 2 ? 30 : 5) + nearby;
             if (from > 0 && lines.get(from).blankBefore() && signals > 1) score++;
-            edges.add(new Edge(i + 1, score, true));
+            // A single phone alone is evidence, not an independent shipment.
+            if (signals > 1 || address) edges.add(new Edge(i + 1, score, true));
         }
         return edges;
     }
 
-    private static boolean append(String block, PickupRules rules, List<Located> lines, int from, int to,
-                                  List<PickupBatchItem> items) {
-        int start = from == 0 ? 0 : lines.get(from).offset();
-        int end = to == lines.size() ? block.length() : lines.get(to).offset();
+    private static boolean append(String block, PickupRules rules, int start, int end, List<PickupBatchItem> items) {
         if (end - start > 8_000) return true;
         var result = PickupText.parse(block.substring(start, end), rules);
         var fields = result.fields();
