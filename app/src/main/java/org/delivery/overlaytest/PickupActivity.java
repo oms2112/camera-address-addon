@@ -23,6 +23,7 @@ public final class PickupActivity extends Activity {
     private final Map<String, TextView> inputStatus = new LinkedHashMap<>();
     private final Map<String, LinearLayout> editors = new LinkedHashMap<>();
     private final java.util.Set<String> manual = new java.util.HashSet<>();
+    private final java.util.Set<String> confirmedPartyFields = new java.util.HashSet<>();
     private final Map<String, PickupText.Change> changes = new LinkedHashMap<>();
     private String reportedFareTotal = "";
     private final java.util.Set<String> supplied = new java.util.HashSet<>();
@@ -455,15 +456,6 @@ public final class PickupActivity extends Activity {
                 return;
             }
         }
-        if (!optionsOnly) {
-            for (String key : new String[]{"s기본주소", "r기본주소"}) {
-                var address = PickupAddress.parse(get(key));
-                if (address == null || address.province().isEmpty()) {
-                    flowError(key, "시·도와 시·군·구를 포함한 기본주소를 확인하세요.");
-                    return;
-                }
-            }
-        }
         String name = get("상품명");
         String amount = cargoValue("화물가액").replace(",", "").replaceFirst("원$", "").trim();
         String request = cargoValue("배송요청사항");
@@ -599,11 +591,10 @@ public final class PickupActivity extends Activity {
             fields.put(name, input);
         }
         sheet.open(() -> {
-            String side = sender ? "s" : "r";
             for (var entry : fields.entrySet()) {
                 String value = entry.getValue().getText().toString().trim();
-                String issue = entry.getKey().equals("기본주소") && value.isEmpty()
-                        ? null : fieldIssue(side + entry.getKey(), value);
+                String issue = entry.getKey().equals("기본주소") ? null
+                        : PickupPartyEdit.valueIssue(entry.getKey(), value);
                 if (issue != null) {
                     entry.getValue().setError(issue);
                     entry.getValue().requestFocus();
@@ -764,12 +755,14 @@ public final class PickupActivity extends Activity {
             if (senderField && pinnedSender) continue;
             if (replaceRecipient && receiverField || replaceSender && senderField) {
                 manual.remove(key);
+                confirmedPartyFields.remove(key);
                 supplied.remove(key);
                 changes.remove(key);
                 review.remove(key);
                 if (!received) set(key, "");
             }
-            if (result.uncertain().contains(key)) review.add(key);
+            if ((receiverField || senderField) && manual.contains(key)) review.remove(key);
+            else if (result.uncertain().contains(key)) review.add(key);
             else if (received) review.remove(key);
             if (received && (!manual.contains(key) || get(key).equals(result.fields().get(key)))) {
                 if (receiverField) recipientExtracted++;
@@ -829,7 +822,8 @@ public final class PickupActivity extends Activity {
         boolean valid = true;
         for (var item : inputs.entrySet()) {
             String key = item.getKey();
-            String issue = uncertain.contains(key) && !manual.contains(key) ? "내용을 확인해 주세요."
+            String issue = isPartyField(key) ? partyFieldIssue(key, get(key))
+                    : uncertain.contains(key) && !manual.contains(key) ? "내용을 확인해 주세요."
                     : key.equals(PickupFare.FIELD) && !manual.contains(key) && uncertain.contains(PickupFare.TOTAL)
                     ? "총 운임을 확인하세요."
                     : key.equals(PickupFare.FIELD) && PickupFare.quantityIssue(cargoValue("박스 수량")) == null
@@ -843,8 +837,6 @@ public final class PickupActivity extends Activity {
     private String fieldIssue(String key, String value) {
         if (key.equals(PickupFare.FIELD)) return PickupFare.issue(value, packageSize);
         if (value.isEmpty()) return required(key) ? "필수 입력 항목입니다." : null;
-        if (key.matches("[sr]이름") && !PickupText.usableName(value)) return "이름과 원문을 확인하세요.";
-        if (key.contains("전화번호") && PickupText.normalizedPhone(value).isEmpty()) return "전화번호 형식을 확인하세요.";
         if (key.equals("운임구분") && !value.matches("선불|현불|착불")) return "선불 또는 착불을 입력하세요.";
         if (key.equals("박스 수량")) return PickupFare.quantityIssue(value);
         if (key.equals("화물가액") && !PickupFare.validDeclaredValue(value)) return "화물가액을 10,000원 이상 입력하세요.";
@@ -852,7 +844,19 @@ public final class PickupActivity extends Activity {
     }
 
     private boolean required(String key) {
-        return key.matches("[sr](이름|전화번호1|기본주소)|상품명");
+        return isPartyField(key) ? PickupPartyEdit.required(key.substring(1)) : key.equals("상품명");
+    }
+
+    private static boolean isPartyField(String key) {
+        return key.startsWith("s") || key.startsWith("r");
+    }
+
+    private boolean partyAnalysisReview(String key) {
+        return uncertainFields.contains(key) && !manual.contains(key);
+    }
+
+    private String partyFieldIssue(String key, String value) {
+        return PickupPartyEdit.issue(key.substring(1), value, partyAnalysisReview(key));
     }
 
     private String cargoDefault(String key) {
@@ -886,6 +890,7 @@ public final class PickupActivity extends Activity {
 
     void set(String key, String value) {
         EditText field = inputs.get(key);
+        if (confirmedPartyFields.contains(key) && !get(key).equals(value)) confirmedPartyFields.remove(key);
         binding = true;
         try {
             field.setText(value);
@@ -905,6 +910,7 @@ public final class PickupActivity extends Activity {
             cargoWeight = "";
             weightUncertain = pinnedSender = pinnedSenderPreserved = false;
             manual.clear();
+            confirmedPartyFields.clear();
             reportedFareTotal = "";
             for (String key : inputs.keySet()) {
                 set(key, values.getOrDefault(key, ""));
@@ -942,6 +948,7 @@ public final class PickupActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 if (binding) return;
                 manual.add(key);
+                confirmedPartyFields.remove(key);
                 field.setError(null);
                 refreshSummary();
             }
@@ -1048,10 +1055,12 @@ public final class PickupActivity extends Activity {
         stopFlow.setVisibility(running ? android.view.View.VISIBLE : android.view.View.GONE);
         flowReport.setText(running ? PickupFlow.status() : "이전 자동 입력 기록");
         String missingFields = missingFields();
-        startHint.setText(missing ? missingFields + " 입력 필요" : needsSizeReview()
+        startHint.setText(partyReview ? "원문에서 보내는 사람과 받는 사람을 구분해 주세요."
+                : missing ? missingFields + " 입력 필요" : needsSizeReview()
                 ? "중량과 박스 크기를 확인해 규격을 직접 선택해 주세요."
                 : review ? "확인 필요한 항목을 검토해 주세요." : "");
-        startHint.setVisibility(!running && (missing || review || needsSizeReview()) ? android.view.View.VISIBLE : android.view.View.GONE);
+        startHint.setVisibility(!running && (missing || review || partyReview || needsSizeReview())
+                ? android.view.View.VISIBLE : android.view.View.GONE);
         startFlow.setText(running ? "자동 입력 진행 중" : "스마일 마스터 자동 입력 시작");
         startFlow.setEnabled(!missing && !running && !partyReview);
         startFlow.setAlpha(startFlow.isEnabled() ? 1f : .48f);
@@ -1216,20 +1225,21 @@ public final class PickupActivity extends Activity {
     }
 
     private void updatePartyState(String prefix, TextView output) {
-        var fields = new java.util.ArrayList<String>();
-        for (String name : new String[]{"이름", "전화번호1", "기본주소"}) {
-            if (get(prefix + name).isEmpty()) fields.add(name);
-        }
-        boolean review = false;
+        var issues = new java.util.ArrayList<String>();
+        var missing = new java.util.ArrayList<String>();
         for (String name : PickupText.PARTY_FIELDS) {
             String key = prefix + name;
             String value = get(key);
-            review |= uncertainFields.contains(key) && !manual.contains(key)
-                    || name.startsWith("전화번호") && !value.isEmpty() && PickupText.normalizedPhone(value).isEmpty();
+            if (value.isEmpty() && PickupPartyEdit.required(name)) {
+                missing.add(name);
+                continue;
+            }
+            String issue = partyFieldIssue(key, value);
+            if (issue != null) issues.add(name + " · " + issue);
         }
-        boolean complete = fields.isEmpty() && !review;
-        output.setText(complete ? "필수 정보 입력 완료" : fields.isEmpty()
-                ? "필수 정보 확인 필요" : String.join(" · ", fields) + " 입력 필요");
+        if (!missing.isEmpty()) issues.add(0, String.join(" · ", missing) + " 미입력");
+        boolean complete = issues.isEmpty();
+        output.setText(complete ? "필수 정보 입력 완료" : String.join("\n", issues));
         output.setTextColor(complete ? (ui.surface == android.graphics.Color.WHITE ? 0xFF15803D : 0xFF86EFAC) : ui.warning);
     }
 
@@ -1267,14 +1277,25 @@ public final class PickupActivity extends Activity {
         formDialog = sheet;
         sheet.setOnDismissListener(dialog -> formDialog = null);
         sheet.open(() -> {
+            var review = new java.util.HashSet<>(uncertainFields);
             for (var entry : draft.entrySet()) {
                 String key = entry.getKey();
                 String value = draftValue(key, entry.getValue());
-                if (!value.equals(get(key)) || key.equals(errorKey) && !value.isEmpty()) {
+                String field = key.substring(1);
+                var decision = PickupPartyEdit.decision(field, get(key), value, partyAnalysisReview(key));
+                if (decision == PickupPartyEdit.Decision.KEEP) continue;
+                if (decision == PickupPartyEdit.Decision.EDIT) {
                     set(key, value);
-                    manual.add(key);
+                    confirmedPartyFields.remove(key);
+                } else {
+                    confirmedPartyFields.add(key);
                 }
+                manual.add(key);
+                review.remove(key);
+                changes.remove(key);
             }
+            uncertainFields = review;
+            validateFields(uncertainFields);
             sheet.dismiss();
             refreshSummary();
         }, () -> {
@@ -1286,7 +1307,7 @@ public final class PickupActivity extends Activity {
         EditText invalid = draft.get(errorKey);
         if (invalid != null) {
             sheet.outline(invalid, true);
-            invalid.setError(error);
+            if (!java.util.Objects.equals(error, partyFieldIssue(errorKey, draftValue(errorKey, invalid)))) invalid.setError(error);
             invalid.requestFocus();
             invalid.post(() -> invalid.requestRectangleOnScreen(
                     new android.graphics.Rect(0, 0, invalid.getWidth(), invalid.getHeight())));
@@ -1307,14 +1328,27 @@ public final class PickupActivity extends Activity {
         var group = sheet.group(parent);
         TextView state = sheet.caption(group, title, required(key), provenance(key).split(" · ", 2)[0]);
         EditText input = sheet.input(group, title, type, lines);
+        TextView hint = sheet.text("", 12);
+        hint.setTextColor(ui.warning);
+        hint.setPadding(0, ui.dp(4), 0, 0);
+        group.addView(hint);
         input.setText(get(key));
         draft.put(key, input);
+        Runnable showIssue = () -> {
+            String value = draftValue(key, input);
+            boolean unchanged = value.equals(get(key));
+            String issue = PickupPartyEdit.issue(title, value, unchanged && partyAnalysisReview(key));
+            state.setText(unchanged ? provenance(key).split(" · ", 2)[0] : "직접 수정");
+            hint.setText(issue);
+            hint.setVisibility(issue == null ? android.view.View.GONE : android.view.View.VISIBLE);
+            sheet.outline(input, issue != null);
+        };
+        showIssue.run();
         input.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                String value = draftValue(key, input);
-                state.setText(value.equals(get(key)) ? provenance(key).split(" · ", 2)[0] : "직접 수정");
-                sheet.outline(input, false);
+                input.setError(null);
+                showIssue.run();
             }
             @Override public void afterTextChanged(android.text.Editable text) { }
         });
@@ -1390,26 +1424,24 @@ public final class PickupActivity extends Activity {
         if (!number.isEmpty()) text.append(text.length() == 0 ? "" : " · ").append(displayPhone(number));
         if (!second.isEmpty()) text.append(" / ").append(displayPhone(second));
         if (!address.isEmpty() || !detail.isEmpty()) text.append(text.length() == 0 ? "" : "\n").append((address + " " + detail).trim());
-        boolean missing = name.isEmpty() || number.isEmpty() || address.isEmpty();
-        boolean review = false;
         for (String field : PickupText.PARTY_FIELDS) {
             String state = provenance(prefix + field);
-            review |= state.equals("확인 필요");
             if (state.startsWith("고객 정정")) text.append("\n").append(field).append(" · ").append(state);
         }
         boolean empty = text.length() == 0;
         if (empty) text.append("등록된 정보가 없습니다.");
-        else if (analyzed && (missing || review)) text.append("\n").append(missing ? "필수 정보 입력 필요" : "입력값 확인 필요");
         summary.setText(text.toString());
         summary.setTextColor(empty ? muted : ink);
     }
 
     private String provenance(String key) {
         String value = get(key);
+        if (isPartyField(key) && !value.isEmpty() && partyFieldIssue(key, value) != null) return "확인 필요";
         if (!manual.contains(key) && (uncertainFields.contains(key)
                 || key.equals(PickupFare.FIELD) && uncertainFields.contains(PickupFare.TOTAL))) return "확인 필요";
         if (key.equals(PickupFare.FIELD) && !manual.contains(key) && !reportedFareTotal.isEmpty()) return "고객 제공";
         if (value.isEmpty()) return cargoDefault(key).isEmpty() ? "" : "기본값";
+        if (confirmedPartyFields.contains(key)) return "사용자 확인";
         if (manual.contains(key)) return "직접 수정";
         var change = changes.get(key);
         if (change != null) return "고객 정정 · " + (change.before().isEmpty() ? change.after() : change.before() + " → " + change.after());
