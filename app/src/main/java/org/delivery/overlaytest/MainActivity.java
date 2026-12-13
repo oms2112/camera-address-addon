@@ -74,13 +74,13 @@ public final class MainActivity extends Activity {
         hero.setPadding(0, 0, 0, 0);
 
         body.addView(hero);
-        ImageView camera = new ImageView(this);
-        camera.setImageResource(R.drawable.ui_camera);
-        camera.setColorFilter(ui.accent);
+        ImageView brand = new ImageView(this);
+        brand.setImageResource(R.drawable.ic_brand_badge);
+        brand.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout heroRow = new LinearLayout(this);
         heroRow.setGravity(Gravity.CENTER_VERTICAL);
         hero.addView(heroRow);
-        heroRow.addView(camera, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        heroRow.addView(brand, new LinearLayout.LayoutParams(dp(40), dp(40)));
         TextView title = label(getString(R.string.app_name), 22, ui.ink, true);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         LinearLayout heading = column();
@@ -387,7 +387,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showAppInfo() {
-        new AlertDialog.Builder(this).setTitle(R.string.app_name)
+        new AlertDialog.Builder(this).setTitle(R.string.app_name).setIcon(R.drawable.ic_brand_badge)
                 .setMessage(getString(R.string.app_name_en) + "\n" + getString(R.string.app_description)
                         + "\n\n" + getString(R.string.app_unofficial) + "\n\n버전 " + BuildConfig.VERSION_NAME
                         + " (" + BuildConfig.VERSION_CODE + ")")

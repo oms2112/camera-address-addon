@@ -117,6 +117,7 @@ final class GitHubUpdates {
         String filename = availableAsset;
         availableVersion = null;
         new AlertDialog.Builder(activity).setTitle(activity.getString(R.string.app_name) + " 새 버전 " + tag)
+                .setIcon(R.drawable.ic_brand_badge)
                 .setMessage("GitHub에서 업데이트를 내려받고 설치를 확인하세요.")
                 .setNegativeButton("나중에", null)
                 .setPositiveButton("업데이트", (dialog, which) -> download(tag, filename))

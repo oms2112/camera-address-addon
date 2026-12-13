@@ -162,7 +162,7 @@ final class ServiceRecovery {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         try {
             manager.notify(NOTICE, new Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(R.drawable.ic_camera_status).setContentTitle("애드온 서비스 확인 필요")
+                    .setSmallIcon(R.drawable.ic_brand_symbol).setContentTitle("애드온 서비스 확인 필요")
                     .setContentText(permission ? "접근성 설정에서 롯데택배 플러스을 켜 주세요."
                             : "서비스 연결 또는 배터리 최적화 상태를 확인해 주세요.")
                     .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).build());

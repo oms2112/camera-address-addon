@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="900" android:viewportHeight="900">
+    <!-- One transparent mark for the launcher, in-app badge, and system status icons. -->
+    <group android:translateX="-200" android:translateY="-210">
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+            android:strokeWidth="44" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M283,477 L586,300 L881,476 L881,639 M283,477 L283,787 L579,962 L690,896 M283,477 L580,639 L881,476 M580,639 L579,962 M441,385 L724,551"/>
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+            android:strokeWidth="29"
+            android:pathData="M857,649 A180,180 0,1 1,857,1009 A180,180 0,1 1,857,649 Z"/>
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+            android:strokeWidth="48" android:strokeLineCap="round"
+            android:pathData="M776,829 H938 M857,752 V906"/>
+    </group>
+</vector>

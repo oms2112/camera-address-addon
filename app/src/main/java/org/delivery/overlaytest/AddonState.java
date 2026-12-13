@@ -51,7 +51,7 @@ final class AddonState {
         PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(context, CHANNEL)
-                .setSmallIcon(R.drawable.ic_camera_status)
+                .setSmallIcon(R.drawable.ic_brand_symbol)
                 .setContentTitle(context.getString(R.string.app_running))
                 .setContentText("스마일 마스터 촬영 시 선택한 배송지 주소를 표시합니다.")
                 .setContentIntent(open)
