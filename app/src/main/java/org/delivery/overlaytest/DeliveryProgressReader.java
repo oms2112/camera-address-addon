@@ -60,7 +60,7 @@ final class DeliveryProgressReader {
                 && !cards.equals(strips.get(1).cards()))
             return new Reading(List.of(), false, false, -1, -1);
         var controlKinds = new HashSet<Integer>();
-        int top = controlsTop(root, bottom, viewport, controlKinds);
+        int top = controlsTop(root, null, bottom, viewport, controlKinds);
         int header = Math.max(bottom, headerBottom(root, bottom, viewport, null));
         return new Reading(cards, strip.entire(), explicitZero, header, controlKinds.size() == 3 ? top : -1);
     }
@@ -215,7 +215,7 @@ final class DeliveryProgressReader {
         return result;
     }
 
-    private static int controlsTop(Node node, int after, Box viewport, Set<Integer> kinds) {
+    private static int controlsTop(Node node, Box parent, int after, Box viewport, Set<Integer> kinds) {
         String label = node.text().replaceAll("\\s+", "");
         int kind = label.matches("사진(?:촬영)?[/·]?서명|사진촬영") ? 1 : label.matches("(?:바코드)?스캔") ? 2
                 : label.matches("전송(?:\\(?[0-9]+(?:건)?\\)?)?|배달완료전송") ? 3 : 0;
@@ -224,8 +224,16 @@ final class DeliveryProgressReader {
                 && node.box().visibleIn(viewport)) {
             kinds.add(kind);
             result = node.box().top();
+            if (parent != null && parent.height() <= viewport.height() / 8 && parent.top() > after
+                    && parent.top() <= result && parent.bottom() >= node.box().bottom()
+                    && parent.top() >= viewport.top() + viewport.height() / 2) {
+                result = parent.top();
+            } else if (node.box().height() < viewport.height() / 30) {
+                // Some views expose only the caption below the icon. Reserve the icon space.
+                result = Math.max(after + 1, result - viewport.height() / 18);
+            }
         }
-        for (Node child : node.children()) result = Math.min(result, controlsTop(child, after, viewport, kinds));
+        for (Node child : node.children()) result = Math.min(result, controlsTop(child, node.box(), after, viewport, kinds));
         return result;
     }
 

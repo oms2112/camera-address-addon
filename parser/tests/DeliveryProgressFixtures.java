@@ -25,7 +25,7 @@ public final class DeliveryProgressFixtures {
     private static void extraction() {
         var c1 = card("가상 2단지(1)", "12~14시", "1", true, 0, 15);
         var c2 = card("가상 2단지(2)", "13~15시", "24", false, 1, 145);
-        var c3 = card("가상 2단지(3)", "14~16시", "26건", false, 2, 275);
+        var c3 = card("가상 2단지(3)", "14~16시", "26", false, 2, 275);
         var footer1 = text("사진/서명", 8,730,132,784);
         var footer2 = text("스캔", 145,729,266,783);
         var footer3 = text("전송 99건", 280,734,400,784);
@@ -45,6 +45,10 @@ public final class DeliveryProgressFixtures {
         var visuallyAligned = DeliveryProgressReader.read(matchingHeader, VIEW);
         check(visuallyAligned.cards().size() == 3 && !visuallyAligned.allZones(), "same-row cards with verified controls are only partial");
         check(visuallyAligned.headerBottom() == 293 && visuallyAligned.controlsTop() == 729, "filter, date, sort rows protected, list excluded");
+        var iconsAndLabels = new DeliveryProgressReader.Node("", box(3,708,407,787), false,false,-1,-1,List.of(
+                text("사진/서명",20,763,133,780),text("스캔",154,763,260,780),text("전송",286,763,398,780)));
+        check(DeliveryProgressReader.read(root(strip(3,c1,c2,c3),iconsAndLabels), VIEW).controlsTop() == 708,
+                "drag protects the full icon toolbar, not just its captions");
         check(DeliveryProgressReader.read(root(strip(3,c1,c2,c3), footer1,footer2), VIEW).allZones(), "all distinct indexed columns");
         var duplicateIndex = card("가상 2단지(3)", "14~16시", "26건", false, 1, 275);
         check(!DeliveryProgressReader.read(root(strip(3,c1,c2,duplicateIndex)), VIEW).allZones(), "duplicate index is partial");
