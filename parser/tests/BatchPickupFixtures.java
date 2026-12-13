@@ -19,6 +19,7 @@ public final class BatchPickupFixtures {
         verifyPhotoText(rules, parser);
         verifyNames(rules, parser);
         verifyMoneyBoundaries(rules, parser);
+        verifyFreightLabels(rules, parser);
         for (int count : new int[]{2, 20, 21}) {
             var shared = parser.parse(group(count, true, false), false);
             check(shared.errors().isEmpty() && shared.items().size() == count && shared.confirmationRequired(), "shared " + count);
@@ -241,6 +242,91 @@ public final class BatchPickupFixtures {
         check(recipients.items().size() == 2 && !recipients.items().get(0).explicit("화물가액")
                 && "750000".equals(recipients.items().get(1).local("화물가액"))
                 && "5250".equals(recipients.items().get(1).local("운임")), "bulk recipient values remain with correct row");
+    }
+
+    private static void verifyFreightLabels(PickupRules rules, BatchPickupParser parser) {
+        String[][] cases = {
+                {"운임: 선불 4,000원", "4000", "선불"}, {"운임: 착불 5,250원", "5250", "착불"},
+                {"운임: 선불 4,321원", "4321", "선불"}, {"운임: 착불 6,700원", "6700", "착불"},
+                {"운임: 선불 4,500원", "4500", "선불"}, {"운임: 4000원 선불", "4000", "선불"},
+                {"택배비: 착불 5000원", "5000", "착불"}, {"배송비: 5천원 착불", "5000", "착불"},
+                {"선불 4천원", "4000", "선불"}, {"착불 5천원", "5000", "착불"},
+                {"운임구분: 착불", null, "착불"}, {"운임: 5250원", "5250", null},
+                {"운임：착불5,251원", "5251", "착불"}, {"배송비: 4,321원착불", "4321", "착불"},
+                {"운임: 현불, 4321", "4321", "선불"}, {"운임구분: 착불\n운임: 5251", "5251", "착불"},
+                {"배송비: 수취인 부담 5천원", "5000", "착불"}
+        };
+        for (String[] row : cases) {
+            String text = "받는 사람: 가상수하 귀하 010-0000-0006\n"
+                    + "전북 전주시 완산구 가상동 849-75 만주부동산 (가상로 84)\n" + row[0];
+            for (String source : List.of(text, PickupImportText.normalized(text))) {
+                var single = PickupText.parse(source, rules);
+                check(java.util.Objects.equals(single.fields().get("운임"), row[1])
+                        && java.util.Objects.equals(single.fields().get("운임구분"), row[2])
+                        && !single.uncertain().contains("운임") && !single.uncertain().contains("운임구분")
+                        && !single.fields().containsKey("화물가액"), "single freight fields " + row[0]);
+                var item = parser.parse(source, true).items().get(0);
+                var batch = new PickupBatch();
+                check(batch.get(item, "운임").equals(row[1] == null ? "4000" : row[1])
+                        && batch.get(item, "운임구분").equals(row[2] == null ? "선불" : row[2]),
+                        "individual batch freight fields " + row[0]);
+            }
+        }
+
+        var inline = PickupText.parse("김치10kg 5만원 택배비 착불 5000원", rules);
+        check("김치".equals(inline.fields().get("상품명")) && "50000".equals(inline.fields().get("화물가액"))
+                && "5000".equals(inline.fields().get("운임")) && "착불".equals(inline.fields().get("운임구분")),
+                "cargo, declared value and inline freight stay separate");
+        var invalid = PickupText.parse("운임: 착불 5,25원", rules);
+        check("착불".equals(invalid.fields().get("운임구분")) && invalid.uncertain().contains("운임")
+                && !invalid.fields().containsKey("화물가액"), "bad amount retains independent payment mode");
+        var conflicting = PickupText.parse("운임: 선불 5,250원 착불", rules);
+        check("5250".equals(conflicting.fields().get("운임")) && conflicting.uncertain().contains("운임구분"),
+                "conflicting payment modes never silently default to prepaid");
+        var conflictingRows = PickupText.parse("운임: 착불 5,250원\n운임: 착불 5,251원", rules);
+        check(conflictingRows.uncertain().contains("운임") && "착불".equals(conflictingRows.fields().get("운임구분")),
+                "conflicting amounts stay uncertain");
+        for (String badAmount : List.of("운임: -5250원 착불", "운임: 5.25원 착불",
+                "운임: (12345) 착불", "운임: 010-0000-1234 착불")) {
+            var reviewed = PickupText.parse(badAmount, rules);
+            check(!reviewed.fields().containsKey("운임") && reviewed.uncertain().contains("운임"),
+                    "unvalidated number cannot become freight");
+        }
+
+        StringBuilder body = new StringBuilder();
+        for (int i = 0; i < 5; i++) {
+            body.append("가상수하").append(NAMES.charAt(i)).append(" 님 (01234) 서울 중구 가상로 ")
+                    .append(101 + i).append(" 102동 201호 ").append(phone(i + 5)).append('\n')
+                    .append("상품명: 가상검증서류0").append(i + 1).append('\n');
+            if (i < 4) body.append("화물가액: ").append((i + 1) * 5).append("만원\n");
+            if (i == 3) body.append("• ");
+            body.append(cases[i][0]).append('\n');
+            if (i % 2 == 1) body.append("---\n");
+        }
+        var parsed = parser.parse(body.toString(), false);
+        check(parsed.errors().isEmpty() && parsed.items().size() == 5, "five role-free freight cases remain separate");
+        var batch = new PickupBatch();
+        batch.add(parsed.items());
+        batch.setCommon("s이름", "가상송하");
+        batch.setCommon("s전화번호1", phone(0));
+        batch.setCommon("s기본주소", "경기 시흥시 가상로 20");
+        batch.setCommon("운임구분", "선불");
+        batch.setCommon("운임", "9999");
+        int total = 0;
+        for (int i = 0; i < 5; i++) {
+            var item = batch.items().get(i);
+            check(batch.get(item, "운임").equals(cases[i][1]) && batch.get(item, "운임구분").equals(cases[i][2])
+                    && batch.get(item, "화물가액").equals(i == 4 ? "400000" : Integer.toString((i + 1) * 50_000)),
+                    "batch fare, COD, and declared amount not overwritten row " + i);
+            total += Integer.parseInt(batch.get(item, "운임"));
+        }
+        check(total == 24_771 && batch.selectedReady() == 5, "five ready items, exact total fare");
+        var edited = batch.items().get(1);
+        edited.edit("운임", "5261");
+        batch.setCommon("운임", "4000");
+        check(batch.get(edited, "운임").equals("5261"), "manually edited fare beats common fare");
+        check(PickupText.resolve(PickupText.parse(cases[1][0], rules), "운임", "5261", true, "4000").equals("5261"),
+                "reanalysis preserves manual single fare");
     }
 
     private static void verifyFareAndAddress() {

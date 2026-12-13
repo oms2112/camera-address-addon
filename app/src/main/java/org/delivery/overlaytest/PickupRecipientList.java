@@ -5,7 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.regex.Pattern;
 
-/** Conservative recovery for role-free contact lists. It never assigns sender or cargo fields. */
+/** Conservative recovery for role-free contacts and each recipient's explicitly listed cargo. */
 final class PickupRecipientList {
     record Parsed(List<PickupBatchItem> items, boolean needsReview) {}
     private static final Pattern POSTAL = Pattern.compile("[（(]\\h*[0-9０-９]{5}\\h*[）)]");
@@ -17,9 +17,11 @@ final class PickupRecipientList {
     private static final Pattern ADDRESS_LABEL = Pattern.compile("^(?:기본\\h*)?주소\\h*[:：=]\\h*");
     private static final Pattern PHONE_LABEL = Pattern.compile("^(?:전화번호[12]?|연락처[12]?|휴대폰)\\h*[:：=]\\h*");
     private static final Pattern DETAIL_LABEL = Pattern.compile("^(?:상세\\h*주소|나머지\\h*주소)\\h*[:：=]\\h*");
+    private static final Pattern BULLET = Pattern.compile("^[■●•*·]\\h*");
     private static final Pattern CARGO_LABEL = Pattern.compile(
-            "^(?:(?:상품명|품목|상품가액|상품가격|물품가액|물품가격|물건값|화물가액|박스\\h*수량|운임\\h*구분|운임|택배비|배송비|배송\\h*요청사항)"
-                    + "(?=\\h|[:：=])|(?:선불|현불|착불)\\h+(?:[:：=]\\h*)?[0-9일이삼사오육칠팔구십백천])");
+            "^(?:(?:상품명|품목|" + PickupText.VALUE_LABEL + "|" + PickupText.FEE_LABEL
+                    + "|박스\\h*수량|운임\\h*구분|결제\\h*방식|배송\\h*요청사항)(?=\\h|[:：=])"
+                    + "|(?:선불|현불|착불)\\h+(?:[:：=]\\h*)?[0-9일이삼사오육칠팔구십백천])");
     private static final Pattern DETAIL = Pattern.compile(
             "(?i).*(?:[0-9]\\h*[동호층]|지하|아파트|원룸|빌라|오피스텔|상가|빌딩|건물|\\().*");
     private static final Pattern STREET_NUMBER = Pattern.compile("(대로|번길|로|길|읍|면|리|동|가)(?=[0-9]|산[0-9])");
@@ -136,8 +138,9 @@ final class PickupRecipientList {
             return new Line("", "", "", "", "", false, false, false, true, "");
         if (DETAIL_LABEL.matcher(text).find())
             return new Line("", "", "", DETAIL_LABEL.matcher(text).replaceFirst(""), "", false, false, false, false, "");
-        if (CARGO_LABEL.matcher(text).find())
-            return new Line("", "", "", "", "", false, false, false, false, text);
+        String cargo = BULLET.matcher(text).replaceFirst("");
+        if (CARGO_LABEL.matcher(cargo).find())
+            return new Line("", "", "", "", "", false, false, false, false, cargo);
         if (text.matches("^(?:[■●•*]\\h*)?화물\\h*정보\\h*[:：]?$"))
             return new Line("", "", "", "", "", false, false, false, true, "");
         boolean named = NAME_LABEL.matcher(text).find();

@@ -50,8 +50,14 @@ final class PickupText {
     private static final String WON_AMOUNT = "(?<![0-9.,-])(?:" + AMOUNT_NUMBER
             + "\\h*만(?:\\h*" + AMOUNT_NUMBER + "\\h*천)?(?:\\h*원)?|" + AMOUNT_NUMBER
             + "\\h*(?:천\\h*)?원)(?=$|[^\\p{L}\\p{N}]|(?:이요|입니다|이에요|예요)(?![\\p{L}\\p{N}]))";
-    private static final String FEE_LABEL = "(?:운임(?!\\h*구분)|배송비|택배비)";
-    private static final String VALUE_LABEL = "(?:화물가액|물품가액|상품가액|상품가격|물품가격|물건값)";
+    static final String FEE_LABEL = "(?:운임(?!\\h*구분)|배송비|택배비)";
+    static final String VALUE_LABEL = "(?:화물가액|물품가액|상품가액|상품가격|물품가격|물건값)";
+    private static final String BARE_WON = "(?:[0-9]{1,3}(?:,[0-9]{3}){1,2}|[0-9]{1,9})";
+    private static final String FEE_MODE = "(?:수취인\\h*부담|발송인\\h*부담|선결제|선불|현불|착불)";
+    private static final String MODE_ENDING = "(?:이요|입니다|이에요|예요|으로|로|요)?";
+    private static final String FEE_SEPARATOR = "\\h*(?:[,;:/：=·]\\h*)?";
+    private static final Pattern FEE_MODE_TOKEN = Pattern.compile(
+            "(?<![\\p{L}&&[^원만]])(" + FEE_MODE + ")" + MODE_ENDING + "(?!\\p{L})");
     private static final Pattern WEIGHT = Pattern.compile(
             "(?i)(?<![0-9.,])([0-9]{1,6}(?:\\.[0-9]{1,3})?)\\s*(킬로그램|킬로|키로|kg|그램|g)(?![A-Za-z가-힣])");
     private static final String BOX_NUMBER = "([1-9][0-9]{0,3}|다섯|여섯|일곱|여덟|아홉|한|두|세|네|열)";
@@ -59,7 +65,8 @@ final class PickupText {
             "(?i)(?<![0-9])" + BOX_NUMBER + "\\s*(?:박스|상자|box)(?![A-Za-z])"
                     + "|(?:박스(?:\\s*수량)?|수량)\\s*[:：=]?\\s*" + BOX_NUMBER + "(?:\\s*개)?(?![0-9])");
     private static final Pattern PAYMENT_ALIAS = Pattern.compile("수취인\\s*부담|발송인\\s*부담|선결제");
-    private static final Pattern LABELED_PAYMENT = Pattern.compile("^(?:운임\\s*구분|결제\\s*방식)(?=[ :：=]|$)");
+    private static final Pattern LABELED_FREIGHT = Pattern.compile(
+            "^(?:운임\\h*구분|결제\\h*방식|" + FEE_LABEL + ")(?=\\h|[:：=]|$)");
     private static final Pattern ADDRESS_FRAGMENT = Pattern.compile(
             "^(?:\\(?\\h*(?:산\\h*)?[0-9]{1,6}\\h*-\\h*[0-9]{1,6}(?=\\h|[),]|$)|[A-Za-z]?[0-9]{1,6}\\h*[동층호](?=\\h|[0-9A-Za-z),]|$))");
     private static final Pattern POSTAL_TOKEN = Pattern.compile("[（(]\\h*[0-9０-９]{5}\\h*[）)]");
@@ -101,9 +108,11 @@ final class PickupText {
         String units = literalOptions(rules.context.moneyUnits());
         String amount = WON_AMOUNT.replace("원", units);
         pricePattern = Pattern.compile(amount);
-        freightPattern = Pattern.compile("(?<![\\p{L}\\p{N}])(?:(?:" + FEE_LABEL
-                + ")\\h*(?:는|은|:|：|=)?\\h*(" + amount + "|[0-9][0-9,]{0,10}(?![\\p{L}\\p{N}]))"
-                + "|(선불|현불|착불)\\h+(?:[:：=]\\h*)?(" + amount + "))");
+        freightPattern = Pattern.compile("(?<![\\p{L}\\p{N}])(?:" + FEE_LABEL
+                + "\\h*(?:는|은|:|：|=)?\\h*(?<labeled>(?:" + FEE_MODE + MODE_ENDING + FEE_SEPARATOR + ")?"
+                + "(?:" + amount + "|" + BARE_WON + "(?![\\p{L}\\p{N}.,-]))"
+                + "(?:" + FEE_SEPARATOR + FEE_MODE + MODE_ENDING + "(?!\\p{L}))?)"
+                + "|(?<mode>선불|현불|착불)\\h+(?:[:：=]\\h*)?(?<fee>" + amount + "))");
         // Aliases are local, so a signed older rule bundle keeps working without a schema change.
         fields = Pattern.compile("(?:" + rules.pattern("FIELD").pattern() + "|(?<![가-힣])(?:"
                 + VALUE_LABEL + "|" + FEE_LABEL + ")(?=\\s|[:：=]|$)[ \\t:：=]*)");
@@ -168,7 +177,7 @@ final class PickupText {
                 edits.add(line);
                 continue;
             }
-            if (LABELED_PAYMENT.matcher(line).find()) {
+            if (LABELED_FREIGHT.matcher(line).find()) {
                 appendContactOrCargo(line, lineOffset, line.length(), false, blocks.get(role), cargo);
                 continue;
             }
@@ -718,9 +727,13 @@ final class PickupText {
         var fee = freightPattern.matcher(line);
         var remainder = new StringBuffer();
         while (fee.find()) {
-            String value = fee.group(1) != null ? fee.group(1) : fee.group(3);
-            add(values, uncertain, "운임", amountOf(value));
-            fee.appendReplacement(remainder, fee.group(2) == null ? " " : " " + fee.group(2) + " ");
+            if (fee.group("labeled") != null) {
+                readLabeledFare(fee.group("labeled"), values, uncertain);
+                fee.appendReplacement(remainder, " ");
+            } else {
+                add(values, uncertain, "운임", amountOf(fee.group("fee")));
+                fee.appendReplacement(remainder, " " + fee.group("mode") + " ");
+            }
         }
         fee.appendTail(remainder);
         String text = remainder.toString();
@@ -957,6 +970,10 @@ final class PickupText {
     }
 
     private void readCargoValue(String key, String raw, Map<String, String> values, Set<String> uncertain) {
+        if (key.matches(FEE_LABEL)) {
+            readLabeledFare(firstLine(raw.strip()), values, uncertain);
+            return;
+        }
         String line = raw.trim().replaceFirst("^[,;/\\s]+", "").replaceFirst("[,;/\\s]+$", "");
         if (!key.matches("결제방식|운임구분|배송요청사항|배송메모")) {
             var payment = Pattern.compile("(?:^|[,;\\r\\n]+)\\s*(선불|현불|착불)$").matcher(line);
@@ -966,12 +983,11 @@ final class PickupText {
             }
         }
         if (rules.companyLabel(key)) key = "이름";
-        if (key.matches(VALUE_LABEL + "|" + FEE_LABEL)) {
+        if (key.matches(VALUE_LABEL)) {
             String token = firstLine(line);
-            String amount = token.matches("[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2}") || pricePattern.matcher(token).matches()
+            String amount = token.matches(BARE_WON) || pricePattern.matcher(token).matches()
                     ? amountOf(token) : "";
-            if (key.matches(VALUE_LABEL) || !token.isBlank())
-                add(values, uncertain, key.matches(VALUE_LABEL) ? "화물가액" : "운임", amount);
+            add(values, uncertain, "화물가액", amount);
             return;
         }
         switch (key) {
@@ -992,6 +1008,26 @@ final class PickupText {
             var pay = rules.pattern("PAYMENT").matcher(line);
             while (pay.find()) add(values, uncertain, "운임구분", pay.group().replace("현불", "선불"));
         }
+    }
+
+    private void readLabeledFare(String raw, Map<String, String> values, Set<String> uncertain) {
+        // Only read a whole amount after removing payment tokens from this explicitly labeled field.
+        // Do not use a first-number scan, which can accept fragments of addresses, phones or malformed prices.
+        var modes = FEE_MODE_TOKEN.matcher(raw);
+        boolean startsWithMode = false, endsWithMode = false;
+        while (modes.find()) {
+            String mode = modes.group(1);
+            add(values, uncertain, "운임구분", mode.equals("착불") || mode.startsWith("수취인") ? "착불" : "선불");
+            startsWithMode |= modes.start() == 0;
+            endsWithMode |= modes.end() == raw.length();
+        }
+        String token = modes.replaceAll(" ").strip();
+        // A delimiter adjoining a payment word is not a separator inside the amount itself.
+        if (startsWithMode) token = token.replaceFirst("^[,;/:：=·]\\h*", "");
+        if (endsWithMode) token = token.replaceFirst("\\h*[,;/:：=·]$", "");
+        if (token.isBlank()) return;
+        String amount = token.matches(BARE_WON) || pricePattern.matcher(token).matches() ? amountOf(token) : "";
+        add(values, uncertain, "운임", amount);
     }
 
     private static String firstLine(String value) {
