@@ -16,12 +16,73 @@ public final class DeliveryProgressFixtures {
     public static void main(String[] args) throws Exception {
         extraction();
         crowdedDeliveryScreen();
+        flatCardBandAndLoading();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
         reconciliation();
         preview(args);
         System.out.println(checks + " delivery progress checks passed");
+    }
+
+    private static void flatCardBandAndLoading() {
+        var heading = text("배달완료",110,28,290,57);
+        var filter = text("구분",8,158,54,177);
+        var zone = text("구역",8,204,53,228);
+        var sort = text("일반정렬 ▼",318,203,398,231);
+        var footer = text("지도 문자 사진/서명 스캔 전송",0,722,410,794);
+        var names = group(0,78,410,100, text("가상 구역 A",10,80,90,99),
+                text("가상 구역 B",107,80,187,99),text("가상 구역 C",207,80,287,99),
+                text("가상 구역 D",306,80,386,99),text("오른쪽 잘림",400,80,470,99));
+        var times = group(0,105,410,125, text("０８～１０시",12,107,88,124),
+                text("08~10시",109,107,185,124),text("08~10시",209,107,285,124),
+                text("09~11시",308,107,384,124));
+        var counts = group(0,128,410,151, text("4",29,130,71,148),
+                text("5",127,130,169,148),text("1",226,130,268,148),text("11",323,130,369,148));
+        var loading = DeliveryProgressReader.read(root(heading,names,times,filter,zone,sort,
+                text("로딩",170,387,240,410),footer),VIEW);
+        check(loading.cards().isEmpty() && loading.headerBottom() >= 228,
+                "loading yields no accepted quantity but keeps delivery header");
+        var ready = root(heading,names,times,counts,filter,zone,sort,
+                text("가상 배송 목록",0,250,410,680),footer);
+        var parsed = DeliveryProgressReader.read(ready,VIEW);
+        check(parsed.cards().stream().map(DeliveryProgressReader.Card::name).toList()
+                .equals(List.of("가상 구역 A","가상 구역 B","가상 구역 C","가상 구역 D")),
+                "colocated card fields are read out of flat, row-grouped nodes");
+        check(parsed.cards().stream().map(DeliveryProgressReader.Card::schedule).toList()
+                .equals(List.of("8시~10시","8시~10시","8시~10시","9시~11시"))
+                && parsed.cards().stream().map(DeliveryProgressReader.Card::remaining).toList().equals(List.of(4,5,1,11)),
+                "each spatial name gets only its own time and count");
+        check(!parsed.allZones() && parsed.headerBottom() == 231 && parsed.controlsTop() == 722,
+                "visible cards do not claim unseen zones or change the protected overlay limits");
+        check(DeliveryProgressReader.read(root(names,times,counts,filter,zone,sort,footer),VIEW).cards().isEmpty(),
+                "no spatial extraction on a screen without the delivery heading");
+        var ambiguous = group(0,128,410,151,text("4",29,130,71,148),text("44",32,132,72,149),
+                text("5",127,130,169,148),text("1",226,130,268,148),text("11",323,130,369,148));
+        var isolated = DeliveryProgressReader.read(root(heading,names,times,ambiguous,filter,zone,sort,footer),VIEW);
+        check(isolated.cards().stream().map(DeliveryProgressReader.Card::remaining).toList().equals(List.of(5,1,11)),
+                "competing quantities exclude only their column");
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        watch.observe(day,sample(false,Map.of()),START,1);
+        var fresh = sample(false,Map.of(A,z(4,null),B,z(5,null),C,z(1,null),"d".repeat(64),z(11,null)));
+        check(!watch.observe(day,fresh,START+1,2).stable(), "first frame does not persist a change");
+        var immediate = DeliveryProgressText.checking(day,fresh,START+1);
+        check(immediate.compact().equals("확인 21건")
+                && immediate.details().equals(List.of("확인된 4개 구역 · 남은 21건","배송 속도 · 측정 전","예상 마감 · 측정 전"))
+                && !day.hasFirstDelivery(), "first readable snapshot replaces loading before the first delivery");
+        var result = watch.observe(day,fresh,START+1,403);
+        var confirmed = DeliveryProgressText.banner(day,result.sample(),day.zone(B),"가상 구역 B","8시~10시",START+1);
+        check(result.stable() && confirmed.compact().equals("확인 21건")
+                && confirmed.zoneLine().equals("가상 구역 B · 남은 5건") && confirmed.schedule().equals("8시~10시")
+                && day.metrics(START+1,true).completed() == 0,
+                "fresh nodes after loading reach the banner without inventing a completion");
+        check(DeliveryProgressText.checking(day,sample(true,Map.of(A,z(4,null))),START+2).compact().equals("남은 4건"),
+                "count coverage does not depend on the initial daily total");
+    }
+
+    private static DeliveryProgressReader.Node group(int a,int b,int c,int d,DeliveryProgressReader.Node... children) {
+        return new DeliveryProgressReader.Node("",box(a,b,c,d),false,false,-1,-1,List.of(children));
     }
 
     private static void crowdedDeliveryScreen() {
@@ -218,7 +279,7 @@ public final class DeliveryProgressFixtures {
         check(middle.partial() && view.compact().equals("확인 51건") && view.gauge() == null
                 && view.zoneProgress() == null && view.progressLabel().isEmpty()
                 && view.details().contains("확인된 3개 구역 · 남은 51건"), "mid-route scope, no invented progress");
-        check(view.details().contains("속도 측정 중") && view.details().contains("마감 계산 대기"), "unmeasured speed and ETA");
+        check(view.details().contains("배송 속도 · 측정 전") && view.details().contains("예상 마감 · 측정 전"), "unmeasured speed and ETA");
     }
 
     private static void pauseAndHistory() throws Exception {

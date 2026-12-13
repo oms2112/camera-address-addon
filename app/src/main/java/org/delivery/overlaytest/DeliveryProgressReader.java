@@ -22,6 +22,7 @@ final class DeliveryProgressReader {
     record Card(String name, String schedule, int remaining, Integer initial, boolean selected, Box box, int column) {}
     record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int headerBottom, int controlsTop) {}
     record Reconciliation(Integer departed, Integer matchedWithoutDeparture) {}
+    private record Cell(String text, Box box, boolean selected) {}
 
     private static final String CLOCK = "[0-9]{1,2}(?::[0-5][0-9]|\\h*시)?";
     private static final String TIME = "(" + CLOCK + ")\\h*[~～–−-]\\h*(" + CLOCK + ")";
@@ -49,6 +50,10 @@ final class DeliveryProgressReader {
         var strips = new ArrayList<Strip>();
         findStrips(root, viewport, strips);
         if (strips.isEmpty()) findHeaderCards(root, root, viewport, strips);
+        if (strips.isEmpty()) {
+            var spatial = spatialCards(root, viewport);
+            if (!spatial.isEmpty()) strips.add(new Strip(spatial, false));
+        }
         strips.sort(Comparator.comparingInt(s -> s.cards().get(0).box().top()));
         boolean explicitZero = containsAbove(root, ZERO, viewport.top() + viewport.height() / 3);
         if (strips.isEmpty()) return unreadable(root, viewport, explicitZero);
@@ -86,6 +91,109 @@ final class DeliveryProgressReader {
     }
 
     private record Strip(List<Card> cards, boolean entire) {}
+
+    /**
+     * WebViews can publish all titles, times, and numbers as flat siblings or row groups.
+     * Match columns only in the band bounded by the official heading and filter controls.
+     */
+    private static List<Card> spatialCards(Node root, Box viewport) {
+        var signature = new HashSet<String>();
+        int from = viewport.top() + viewport.height() / 9, to = viewport.top() + viewport.height() * 2 / 5;
+        headerControls(root, viewport, from, to, signature);
+        if (!signature.contains("구분") || !signature.contains("구역") || signature.size() < 3) return List.of();
+        int titleBottom = headingBottom(root, viewport.top() + viewport.height() / 5);
+        int filterTop = filterTop(root, from, to);
+        if (titleBottom < 0 || filterTop <= titleBottom) return List.of();
+        int maxHeight = Math.max(12, (filterTop - titleBottom) / 2);
+        var band = new Box(viewport.left(), titleBottom, viewport.right(), filterTop);
+        var cells = new ArrayList<Cell>();
+        gatherCells(root, band, maxHeight, false, cells);
+        int tolerance = Math.max(7, viewport.width() / 15);
+        var ordered = cells.stream().filter(c -> SCHEDULE.matcher(c.text()).matches())
+                .sorted(Comparator.comparingInt(c -> centerX(c.box()))).toList();
+        var cards = new ArrayList<Card>();
+        var used = new HashSet<Cell>();
+        var identities = new HashSet<String>();
+        for (Cell time : ordered) {
+            int x = centerX(time.box());
+            // Two competing time labels in one column are not safe to pair.
+            if (ordered.stream().filter(c -> Math.abs(centerX(c.box()) - x) <= tolerance).count() != 1) continue;
+            var names = cells.stream().filter(c -> Math.abs(centerX(c.box()) - x) <= tolerance
+                    && c.box().bottom() <= time.box().top()
+                    && time.box().top() - c.box().bottom() <= maxHeight
+                    && !HEADER_CONTROL.matcher(c.text().replaceAll("\\s+", "")).matches()
+                    && !SCHEDULE.matcher(c.text()).matches() && !REMAINING.matcher(c.text()).matches()
+                    && !INITIAL.matcher(c.text()).matches() && validName(c.text())).toList();
+            var counts = cells.stream().filter(c -> Math.abs(centerX(c.box()) - x) <= tolerance
+                    && c.box().top() >= time.box().bottom() && c.box().top() - time.box().bottom() <= maxHeight
+                    && REMAINING.matcher(c.text()).matches()).toList();
+            if (names.size() != 1 || counts.size() != 1) continue;
+            var name = names.get(0);
+            var count = counts.get(0);
+            var tm = SCHEDULE.matcher(time.text());
+            var qty = REMAINING.matcher(count.text());
+            if (!tm.matches() || !qty.matches()) continue;
+            String schedule = schedule(tm.group(1), tm.group(2));
+            if (schedule.isEmpty() || used.contains(name) || used.contains(count)
+                    || !identities.add(name.text() + "\n" + schedule)) continue;
+            used.add(name);
+            used.add(count);
+            cards.add(new Card(name.text(), schedule, quantity(qty.group(1)), null,
+                    name.selected() || time.selected() || count.selected(),
+                    new Box(Math.min(name.box().left(), Math.min(time.box().left(), count.box().left())),
+                            name.box().top(), Math.max(name.box().right(), Math.max(time.box().right(), count.box().right())),
+                            count.box().bottom()), -1));
+        }
+        return !cards.isEmpty() && aligned(cards) ? List.copyOf(cards) : List.of();
+    }
+
+    private static int centerX(Box box) { return box.left() + box.width() / 2; }
+
+    private static void gatherCells(Node node, Box band, int maxHeight, boolean inheritedSelection, List<Cell> cells) {
+        var box = node.box();
+        if (box.width() > 0 && box.height() > 0 && !box.visibleIn(band)) return;
+        boolean selected = node.selected() && box.width() <= band.width() / 3 || inheritedSelection;
+        if (!node.text().isBlank() && box.top() >= band.top() && box.bottom() <= band.bottom()
+                && box.left() >= band.left() && box.right() <= band.right() && box.width() <= band.width() / 2
+                && box.width() > 0 && box.height() > 0 && box.height() <= maxHeight) {
+            String label = clean(node.text());
+            var value = new Cell(label, box, selected);
+            int same = -1;
+            for (int i = 0; i < cells.size(); i++) {
+                var old = cells.get(i);
+                if (old.text().equals(label) && old.box().visibleIn(box)
+                        && Math.abs(centerX(old.box()) - centerX(box)) <= 5) { same = i; break; }
+            }
+            if (same < 0 && !label.isEmpty()) cells.add(value);
+            else if (same >= 0 && selected && !cells.get(same).selected()) {
+                var old = cells.get(same);
+                cells.set(same, new Cell(old.text(), old.box(), true));
+            }
+        }
+        for (Node child : node.children()) gatherCells(child, band, maxHeight, selected, cells);
+    }
+
+    private static String clean(String value) {
+        return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+                .replaceAll("\\p{Cf}", "").strip();
+    }
+
+    private static int headingBottom(Node node, int limit) {
+        int bottom = node.box().bottom() <= limit && clean(node.text()).replaceAll("\\s+", "").equals("배달완료")
+                ? node.box().bottom() : -1;
+        for (Node child : node.children()) bottom = Math.max(bottom, headingBottom(child, limit));
+        return bottom;
+    }
+
+    private static int filterTop(Node node, int minTop, int maxBottom) {
+        int top = node.box().top() >= minTop && node.box().bottom() <= maxBottom
+                && clean(node.text()).replaceAll("\\s+", "").equals("구분") ? node.box().top() : Integer.MAX_VALUE;
+        for (Node child : node.children()) {
+            int childTop = filterTop(child, minTop, maxBottom);
+            if (childTop >= 0) top = Math.min(top, childTop);
+        }
+        return top == Integer.MAX_VALUE ? -1 : top;
+    }
 
     /** Some WebViews expose sibling cards but omit the horizontal collection metadata. */
     private static void findHeaderCards(Node node, Node root, Box viewport, List<Strip> strips) {
@@ -159,7 +267,8 @@ final class DeliveryProgressReader {
         var times = new ArrayList<String>();
         var counts = new ArrayList<Integer>();
         Integer initial = null;
-        for (String label : labels) {
+        for (String source : labels) {
+            String label = clean(source);
             var pair = SCHEDULE.matcher(label);
             var count = REMAINING.matcher(label);
             var original = INITIAL.matcher(label);

@@ -33,7 +33,8 @@ final class DeliveryProgressText {
 
     static Banner unreadable(boolean paused) {
         return new Banner(paused ? State.PAUSED : State.ACTIVE, paused ? "일시정지 · 갱신 대기" : "갱신 대기",
-                List.of("구역 카드의 남은 수량을 확인하지 못했어요."), null, "", "", "", null);
+                List.of("배달완료 화면 확인 · 구역 카드 읽기 대기", "구역 목록이 바뀌면 다시 확인해요."),
+                null, "", "", "", null);
     }
 
     static Banner checking(DeliveryProgress.Day day, DeliveryProgress.Sample sample, long now) {
@@ -42,6 +43,18 @@ final class DeliveryProgressText {
         if (!day.paused() && day.hasFirstDelivery() && day.finished()
                 && sample.zones().values().stream().noneMatch(zone -> zone.remaining() > 0)) {
             return banner(day, sample, null, "", "", now);
+        }
+        if (!day.hasFirstDelivery() && !sample.zones().isEmpty()) {
+            // Display the current readable snapshot without registering a completion or
+            // changing the persisted baseline before the watcher confirms it.
+            long remaining = sample.zones().values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum();
+            String compact = countLabel(sample.allZones(), remaining);
+            var details = new ArrayList<String>();
+            details.add(coverageLabel(sample.allZones(), sample.zones().size(), remaining));
+            details.add("배송 속도 · 측정 전");
+            if (!day.paused()) details.add("예상 마감 · 측정 전");
+            return new Banner(day.paused() ? State.PAUSED : State.ACTIVE,
+                    day.paused() ? "일시정지 · " + compact : compact, List.copyOf(details), null, "", "", "", null);
         }
         Long previous = day.lastConfirmedRemaining(sample);
         String compact = previous == null ? "수량 확인 중" : "마지막 확인 " + orders(previous);
@@ -57,9 +70,9 @@ final class DeliveryProgressText {
         var metrics = day.metrics(now, true);
         State state = day.paused() ? State.PAUSED
                 : day.finished() && day.hasFirstDelivery() && scope.remaining() == 0 ? State.COMPLETE : State.ACTIVE;
-        String count = scope.entire() ? "남은 " + orders(scope.remaining())
-                : "확인 " + orders(scope.remaining());
-        String compact = day.paused() ? "일시정지 · " + (scope.entire() ? count : "남은 " + orders(scope.remaining()) + " (확인)")
+        boolean allCounts = sample.allZones();
+        String count = countLabel(allCounts, scope.remaining());
+        String compact = day.paused() ? "일시정지 · " + (allCounts ? count : "남은 " + orders(scope.remaining()) + " (확인)")
                 : state == State.COMPLETE ? "배송 완료" : count;
         var details = new ArrayList<String>();
         Double gauge = null;
@@ -80,17 +93,30 @@ final class DeliveryProgressText {
             String percent = initial > 0 ? " · " + Math.round(100.0 * (initial - scope.remaining()) / initial) + "%" : "";
             details.add("전체 남은 " + orders(scope.remaining()) + percent);
             if (gauge == null && initial > 0) gauge = (double)(initial - scope.remaining()) / initial;
-        } else details.add("확인된 " + scope.areaCount() + "개 구역 · 남은 " + orders(scope.remaining()));
-        details.add(day.speedReady(now) ? "시간당 평균 " + rate(metrics.rate()) : "속도 측정 중");
-        details.add("최근 60분 완료 " + orders(day.recent(now)));
-        details.add("첫 배송 " + time(metrics.first()));
-        if (!day.paused()) {
+        } else details.add(coverageLabel(allCounts, scope.areaCount(), scope.remaining()));
+        if (!day.hasFirstDelivery()) {
+            details.add("배송 속도 · 측정 전");
+            if (!day.paused()) details.add("예상 마감 · 측정 전");
+        } else {
+            details.add(day.speedReady(now) ? "시간당 평균 " + rate(metrics.rate()) : "속도 측정 중");
+            details.add("최근 60분 완료 " + orders(day.recent(now)));
+            details.add("첫 배송 " + time(metrics.first()));
+        }
+        if (!day.paused() && day.hasFirstDelivery()) {
             Long eta = day.eta(sample, now);
             if (eta != null) details.add((scope.entire() ? "전체 예상 마감 " : "확인 구역 예상 마감 ")
                     + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta))));
             else if (!day.finished()) details.add("마감 계산 대기");
         }
         return new Banner(state, compact, List.copyOf(details), gauge, zoneLine, selected == null ? "" : schedule, progressLabel, zoneProgress);
+    }
+
+    private static String countLabel(boolean all, long remaining) {
+        return (all ? "남은 " : "확인 ") + orders(remaining);
+    }
+
+    private static String coverageLabel(boolean all, int zones, long remaining) {
+        return (all ? "전체" : "확인된 " + zones + "개 구역") + " · 남은 " + orders(remaining);
     }
 
     static List<String> comparison(DeliveryProgress.Day day) {
