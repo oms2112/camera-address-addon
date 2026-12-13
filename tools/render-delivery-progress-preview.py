@@ -39,9 +39,15 @@ def draw_preview(data, expanded, regular, bold):
              "#8EB2D9" if not i else "#DDE3EA", 10)
         text(x + 9, 151, f"가상 2단지({i + 1})", 12, strong=True)
         text(x + 9, 174, schedule, 12, "#425563")
-        text(x + 9, 193, f"{remaining}건", 15, strong=True)
+        text(x + 9, 193, f"{remaining}", 15, strong=True)
+    for left, right, label in ((24, 70, "구분"), (75, 145, "전체"), (277, 328, "인수자"), (332, 390, "문 앞 +")):
+        rect((left, 228, right, 258), "#F1F4F7", "#E2E8EE", 4)
+        text((left + right) / 2, 237, label, 12, anchor="mt")
+    for left, right, label in ((24, 70, "구역"), (75, 120, "수동"), (132, 258, "2026.11.19"), (292, 390, "일반정렬")):
+        rect((left, 268, right, 299), "#F1F4F7", "#E2E8EE", 4)
+        text((left + right) / 2, 277, label, 12, anchor="mt")
     for i in range(8):
-        y = 244 + 59 * i
+        y = 332 + 50 * i
         line(((25, y + 43), (395, y + 43)), "#E8EEF2")
         rect((27, y + 6, 42, y + 21), "#FFFFFF", "#BDCAD4", 3)
         text(53, y + 4, f"가상 배송지 {i + 1:02d}", 13, "#4B6374", True)
@@ -53,8 +59,12 @@ def draw_preview(data, expanded, regular, bold):
         rect((x, 766, x + 117, 815), "#F1F4F7", "#DDE3EA", 8)
         text(x + 58, 783, label, 14, strong=True, anchor="mt")
     width = 326 if expanded else 146
-    height = 48 + (22 * len(data["details"]) + 12 if expanded else 0)
-    right, top = 393, 226
+    zone_line = data.get("zoneLine", "")
+    progress = data.get("zoneProgress")
+    schedule = data.get("schedule", "")
+    extra = (23 if zone_line else 0) + (30 if progress is not None else 0) + (20 if schedule else 0)
+    height = 48 + (22 * len(data["details"]) + 12 + extra if expanded else 0)
+    right, top = 393, 305
     left = right - width
     shadow = Image.new("RGBA", image.size)
     shadow_draw = ImageDraw.Draw(shadow)
@@ -62,16 +72,30 @@ def draw_preview(data, expanded, regular, bold):
     shadow_draw.rounded_rectangle(coords((left, top, right, top + height)), 16 * scale,
                                   fill=(255, 255, 255, 238), outline=(221, 227, 234, 255), width=scale)
     image.paste(shadow, (0, 0), shadow)
-    gauge = coords((left + 13, top + 15, left + 31, top + 33))
-    draw.ellipse(gauge, outline="#D6E0E6", width=2 * scale)
-    if data.get("gauge") is not None:
-        draw.arc(gauge, -90, -90 + 360 * data["gauge"], fill="#C8202C", width=2 * scale)
-    text(left + 39, top + 16, data["compact"], 14, strong=True)
+    if not expanded:
+        gauge = coords((left + 13, top + 15, left + 31, top + 33))
+        draw.ellipse(gauge, outline="#D6E0E6", width=2 * scale)
+        if data.get("gauge") is not None:
+            draw.arc(gauge, -90, -90 + 360 * data["gauge"], fill="#C8202C", width=2 * scale)
+    text(left + (12 if expanded else 39), top + 16, "배송 진행" if expanded else data["compact"], 14, strong=True)
     d = -1 if expanded else 1
     line(((right - 23, top + 23), (right - 18, top + 23 + d * 4), (right - 13, top + 23)), "#152634", 2)
     if expanded:
+        y = top + 48
+        if zone_line:
+            text(left + 14, y, zone_line, 15, strong=True)
+            y += 23
+        if progress is not None:
+            x0, x1 = left + 14, right - 14
+            rect((x0, y, x1, y + 24), "#E1E6EB", radius=6)
+            rect((x0, y, x0 + (x1 - x0) * progress, y + 24), "#C8202C", radius=6)
+            text(x0 + 7, y + 5, data["progressLabel"], 12, "#FFFFFF" if progress >= .65 else "#152634", True)
+            y += 30
+        if schedule:
+            text(left + 14, y, "배달예정 " + schedule, 12, "#425563")
+            y += 20
         for i, label in enumerate(data["details"]):
-            text(left + 14, top + 48 + i * 22, label, 13, "#425563")
+            text(left + 14, y + i * 22, label, 13, "#425563")
     return image
 
 

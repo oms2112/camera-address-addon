@@ -11,7 +11,12 @@ final class DeliveryProgressText {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT).withZone(DeliveryProgress.ZONE);
     private static final DateTimeFormatter NEXT = DateTimeFormatter.ofPattern("M/d HH:mm", Locale.ROOT).withZone(DeliveryProgress.ZONE);
 
-    record Banner(String compact, List<String> details, Double gauge) {}
+    record Banner(String compact, List<String> details, Double gauge, String zoneLine, String schedule,
+                  String progressLabel, Double zoneProgress) {
+        Banner(String compact, List<String> details, Double gauge) {
+            this(compact, details, gauge, "", "", "", null);
+        }
+    }
 
     static Banner banner(DeliveryProgress.Day day, DeliveryProgress.Sample sample,
                          DeliveryProgress.Zone selected, String name, String schedule, long now) {
@@ -23,16 +28,17 @@ final class DeliveryProgressText {
                 : count;
         var details = new ArrayList<String>();
         Double gauge = null;
+        Double zoneProgress = null;
+        String zoneLine = "", progressLabel = "";
         if (selected != null) {
-            String title = name + (schedule.isEmpty() ? "" : " · 배달예정 " + schedule);
-            details.add(title);
+            zoneLine = name + " · 남은 " + orders(selected.remaining());
             if (selected.initial() != null && selected.initial() > 0) {
                 int completed = selected.initial() - selected.remaining();
                 double fraction = (double)completed / selected.initial();
-                details.add(completed + " / " + orders(selected.initial()) + " 완료 · "
-                        + "남은 " + orders(selected.remaining()) + " · " + Math.round(100 * fraction) + "%");
+                progressLabel = completed + " / " + orders(selected.initial()) + " 완료 · " + Math.round(100 * fraction) + "%";
+                zoneProgress = fraction;
                 gauge = fraction;
-            } else details.add("현재 구역 남은 " + orders(selected.remaining()) + " · 초기 수량 확인 불가");
+            } else details.add("현재 구역 초기 수량 확인 불가");
         } else details.add("선택 구역 확인 불가");
         if (scope.entire()) {
             long initial = scope.initial();
@@ -49,7 +55,7 @@ final class DeliveryProgressText {
                     + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta))));
             else if (!day.finished()) details.add("마감 계산 대기");
         }
-        return new Banner(compact, List.copyOf(details), gauge);
+        return new Banner(compact, List.copyOf(details), gauge, zoneLine, selected == null ? "" : schedule, progressLabel, zoneProgress);
     }
 
     static List<String> comparison(DeliveryProgress.Day day) {

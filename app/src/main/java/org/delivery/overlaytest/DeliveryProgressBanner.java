@@ -3,6 +3,7 @@ package org.delivery.overlaytest;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -21,11 +22,12 @@ final class DeliveryProgressBanner {
     private static final int INK = 0xFF152634, MUTED = 0xFF425563, RED = 0xFFC8202C;
     private final Context context;
     private final WindowManager manager;
-    private LinearLayout window, header;
+    private LinearLayout window, header, details;
     private ScrollView scroll;
-    private TextView compact, detail;
+    private TextView compact, detail, zoneTitle, schedule;
     private ImageView arrow;
     private Gauge gauge;
+    private ProgressBar zoneProgress;
     private WindowManager.LayoutParams params;
     private DeliveryProgressReader.Box safe, position;
     private DeliveryProgressText.Banner data;
@@ -38,8 +40,8 @@ final class DeliveryProgressBanner {
         manager = context.getSystemService(WindowManager.class);
     }
 
-    void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int cardBottom, int controlsTop) {
-        safe = DeliveryProgressPlacement.safe(viewport, cardBottom, controlsTop, dp(6));
+    void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop) {
+        safe = DeliveryProgressPlacement.safe(viewport, headerBottom, controlsTop, dp(6));
         if (safe == null || safe.height() < dp(48) || safe.width() < dp(130)) { hide(); return; }
         this.data = data;
         if (window == null) makeView();
@@ -122,10 +124,24 @@ final class DeliveryProgressBanner {
         });
         scroll = new ScrollView(context);
         scroll.setFillViewport(false);
+        details = new LinearLayout(context);
+        details.setOrientation(LinearLayout.VERTICAL);
+        details.setPadding(dp(14), 0, dp(14), dp(12));
+        zoneTitle = label(15, INK);
+        zoneTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        details.addView(zoneTitle, new LinearLayout.LayoutParams(-1, -2));
+        zoneProgress = new ProgressBar();
+        var bar = new LinearLayout.LayoutParams(-1, Math.max(dp(24), (int)Math.ceil(zoneProgress.textSize() * 1.55)));
+        bar.topMargin = dp(6);
+        details.addView(zoneProgress, bar);
+        schedule = label(12, MUTED);
+        schedule.setPadding(0, dp(5), 0, 0);
+        details.addView(schedule, new LinearLayout.LayoutParams(-1, -2));
         detail = label(13, MUTED);
-        detail.setPadding(dp(14), 0, dp(14), dp(12));
+        detail.setPadding(0, dp(8), 0, 0);
         detail.setLineSpacing(dp(3), 1f);
-        scroll.addView(detail);
+        details.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+        scroll.addView(details);
         window.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         params = new WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -141,18 +157,25 @@ final class DeliveryProgressBanner {
         if (window == null || safe == null || data == null) return;
         int width = Math.min(safe.width(), dp(expanded ? 326 : data.compact().contains("일시정지") ? 218 : 146));
         boolean showDetails = expanded && safe.height() >= dp(78);
-        compact.setText(data.compact());
-        header.setContentDescription(data.compact() + (showDetails ? " · 배너 접기" : " · 배너 펼치기"));
+        compact.setText(showDetails ? data.compact().startsWith("일시정지") ? data.compact() : "배송 진행" : data.compact());
+        header.setContentDescription((showDetails ? "배송 진행 · " : "") + data.compact()
+                + (showDetails ? " · 배너 접기" : " · 배너 펼치기"));
         arrow.setRotation(showDetails ? 180 : 0);
         gauge.value = data.gauge();
         gauge.invalidate();
+        gauge.setVisibility(showDetails ? View.GONE : View.VISIBLE);
         scroll.setVisibility(showDetails ? View.VISIBLE : View.GONE);
+        zoneTitle.setText(data.zoneLine());
+        zoneTitle.setVisibility(data.zoneLine().isEmpty() ? View.GONE : View.VISIBLE);
+        schedule.setText("배달예정 " + data.schedule());
+        schedule.setVisibility(data.schedule().isEmpty() ? View.GONE : View.VISIBLE);
+        zoneProgress.update(data.zoneProgress(), data.progressLabel());
         detail.setText(String.join("\n", data.details()));
-        detail.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+        details.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         int height = dp(48);
         if (showDetails) {
-            int visible = Math.min(detail.getMeasuredHeight(), safe.height() - height);
+            int visible = Math.min(details.getMeasuredHeight(), safe.height() - height);
             scroll.getLayoutParams().height = visible;
             height += visible;
         }
@@ -194,6 +217,52 @@ final class DeliveryProgressBanner {
             paint.setColor(RED);
             canvas.drawArc(inset, inset, getWidth() - inset, getHeight() - inset, -90,
                     (float)(360 * Math.max(0, Math.min(1, value))), false, paint);
+        }
+    }
+
+    private final class ProgressBar extends View {
+        private final android.text.TextPaint paint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private Double value;
+        private String label = "";
+        ProgressBar() {
+            super(context);
+            setVisibility(View.GONE);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            paint.setTextSize(textSize());
+            paint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        }
+        float textSize() {
+            return android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 12,
+                    context.getResources().getDisplayMetrics());
+        }
+        void update(Double progress, String text) {
+            if (java.util.Objects.equals(value, progress) && label.equals(text)) return;
+            value = progress;
+            label = text;
+            setContentDescription(text);
+            setVisibility(progress == null ? View.GONE : View.VISIBLE);
+            invalidate();
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            if (value == null) return;
+            int width = getWidth(), height = getHeight();
+            float corner = dp(6), inset = dp(7);
+            var track = new RectF(0, 0, width, height);
+            paint.setColor(0xFFE1E6EB);
+            canvas.drawRoundRect(track, corner, corner, paint);
+            float filled = (float)(width * Math.max(0, Math.min(1, value)));
+            var visible = android.text.TextUtils.ellipsize(label, paint, Math.max(0, width - 2 * inset),
+                    android.text.TextUtils.TruncateAt.END).toString();
+            float textY = (height - paint.ascent() - paint.descent()) / 2;
+            paint.setColor(INK);
+            canvas.drawText(visible, inset, textY, paint);
+            canvas.save();
+            canvas.clipRect(0, 0, filled, height);
+            paint.setColor(RED);
+            canvas.drawRoundRect(track, corner, corner, paint);
+            paint.setColor(android.graphics.Color.WHITE);
+            canvas.drawText(visible, inset, textY, paint);
+            canvas.restore();
         }
     }
 }

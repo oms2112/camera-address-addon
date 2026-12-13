@@ -23,8 +23,8 @@ public final class DeliveryProgressFixtures {
     }
 
     private static void extraction() {
-        var c1 = card("가상 2단지(1)", "12~14시", "1건", true, 0, 15);
-        var c2 = card("가상 2단지(2)", "13~15시", "24건", false, 1, 145);
+        var c1 = card("가상 2단지(1)", "12~14시", "1", true, 0, 15);
+        var c2 = card("가상 2단지(2)", "13~15시", "24", false, 1, 145);
         var c3 = card("가상 2단지(3)", "14~16시", "26건", false, 2, 275);
         var footer1 = text("사진/서명", 8,730,132,784);
         var footer2 = text("스캔", 145,729,266,783);
@@ -37,13 +37,20 @@ public final class DeliveryProgressFixtures {
         check(first.name().equals("가상 2단지(1)") && first.schedule().equals("12시~14시")
                 && first.selected() && !read.cards().get(1).selected(), "name, schedule and selected flag");
         check(first.initial() == null, "one remaining does not establish an initial of 26");
-        check(read.cardsBottom() == 196 && read.controlsTop() == 729, "protected regions");
+        check(read.headerBottom() == 196 && read.controlsTop() == 729, "protected regions");
+        var anonymousStrip = new DeliveryProgressReader.Node("", box(5,110,398,208), false,false,-1,-1,List.of(c1,c2,c3));
+        var matchingHeader = root(anonymousStrip,text("구분",10,215,65,237),text("전체",75,215,155,241),
+                text("구역",10,259,60,287),text("2026.11.19",160,262,252,288),text("일반정렬 ▼",308,254,395,293),
+                text("수동",12,401,90,443),footer1,footer2,footer3);
+        var visuallyAligned = DeliveryProgressReader.read(matchingHeader, VIEW);
+        check(visuallyAligned.cards().size() == 3 && !visuallyAligned.allZones(), "same-row cards with verified controls are only partial");
+        check(visuallyAligned.headerBottom() == 293 && visuallyAligned.controlsTop() == 729, "filter, date, sort rows protected, list excluded");
         check(DeliveryProgressReader.read(root(strip(3,c1,c2,c3), footer1,footer2), VIEW).allZones(), "all distinct indexed columns");
         var duplicateIndex = card("가상 2단지(3)", "14~16시", "26건", false, 1, 275);
         check(!DeliveryProgressReader.read(root(strip(3,c1,c2,duplicateIndex)), VIEW).allZones(), "duplicate index is partial");
         check(DeliveryProgressReader.read(root(c1,c2,c3,footer1,footer2,footer3), VIEW).cards().isEmpty(),
                 "matching content outside the card strip ignored");
-        var merged = new DeliveryProgressReader.Node("가상 4단지(1) / 12~14시 / 초기 26건 / 남은 1건",
+        var merged = new DeliveryProgressReader.Node("가상 4단지(1) / 12~14시 / 초기 26건 / 1",
                 box(15,113,127,196), true,false,-1,0,List.of());
         var one = DeliveryProgressReader.read(root(strip(1,merged),footer1), VIEW);
         check(one.cards().get(0).initial() == 26, "explicit initial from merged card");
@@ -91,6 +98,7 @@ public final class DeliveryProgressFixtures {
         stable(new DeliveryProgress.Watch(),middle,current,0);
         var view = DeliveryProgressText.banner(middle,current,middle.zone(A),"가상 2단지(1)","12시~14시",START);
         check(middle.partial() && view.compact().equals("확인 51건") && view.gauge() == null
+                && view.zoneProgress() == null && view.progressLabel().isEmpty()
                 && view.details().contains("확인된 3개 구역 · 남은 51건"), "mid-route scope, no invented progress");
         check(view.details().contains("속도 측정 중") && view.details().contains("마감 계산 대기"), "unmeasured speed and ETA");
     }
@@ -170,7 +178,6 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressPlacement.place(safe,326,230,null,null).equals(box(78,202,404,432)), "expanded stays clear of controls");
         check(DeliveryProgressPlacement.place(safe,146,48,-500,900).equals(box(6,675,152,723)), "drag is clamped to the protected gap");
         check(DeliveryProgressPlacement.place(DeliveryProgressPlacement.safe(VIEW,702,729,6),146,48,null,null) == null, "hide if no safe gap");
-        if (args.length == 0) return;
         var day = day();
         var watch = new DeliveryProgress.Watch();
         stable(watch,day,sample(false,Map.of(A,z(26,26),B,z(24,null),C,z(26,null))),0);
@@ -178,8 +185,12 @@ public final class DeliveryProgressFixtures {
         var latest = sample(false,Map.of(A,z(1,26),B,z(24,null),C,z(26,null)));
         stable(watch,day,latest,44);
         var text = DeliveryProgressText.banner(day,latest,day.zone(A),"가상 2단지(1)","12시~14시",START+55*M);
+        check(text.zoneLine().equals("가상 2단지(1) · 남은 1건") && text.progressLabel().equals("25 / 26건 완료 · 96%")
+                && Math.abs(text.zoneProgress() - 25.0/26) < .0001, "confirmed zone gets the expanded progress bar");
+        if (args.length == 0) return;
         Files.writeString(Path.of(args[0]), new JSONObject().put("compact",text.compact())
-                .put("details",text.details()).put("gauge",text.gauge()).toString());
+                .put("details",text.details()).put("gauge",text.gauge()).put("zoneLine",text.zoneLine())
+                .put("schedule",text.schedule()).put("progressLabel",text.progressLabel()).put("zoneProgress",text.zoneProgress()).toString());
     }
 
     private static DeliveryProgress.Day day() { return new DeliveryProgress.Day(DeliveryProgress.date(START)); }

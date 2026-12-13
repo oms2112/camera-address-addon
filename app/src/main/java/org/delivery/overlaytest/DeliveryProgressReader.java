@@ -20,18 +20,22 @@ final class DeliveryProgressReader {
     record Node(String text, Box box, boolean selected, boolean horizontal,
                 int columns, int column, List<Node> children) {}
     record Card(String name, String schedule, int remaining, Integer initial, boolean selected, Box box, int column) {}
-    record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int cardsBottom, int controlsTop) {}
+    record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int headerBottom, int controlsTop) {}
     record Reconciliation(Integer departed, Integer matchedWithoutDeparture) {}
 
     private static final String CLOCK = "[0-9]{1,2}(?::[0-5][0-9]|\\h*시)?";
     private static final String TIME = "(" + CLOCK + ")\\h*[~～–−-]\\h*(" + CLOCK + ")";
-    private static final String QTY = "([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,6})\\h*건";
+    private static final String NUMBER = "([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,6})";
+    private static final String QTY = NUMBER + "\\h*건";
+    private static final String CARD_QTY = NUMBER + "(?:\\h*건)?";
     private static final String LEFT = "(?:(?:남은(?:\\h*건수)?|잔여(?:\\h*건수)?)\\h*[:：]?\\h*)?";
     private static final Pattern SCHEDULE = Pattern.compile("^(?:배달\\h*예정\\h*시간\\h*[:：]?\\h*)?" + TIME + "$");
-    private static final Pattern REMAINING = Pattern.compile("^" + LEFT + QTY + "$");
+    private static final Pattern REMAINING = Pattern.compile("^" + LEFT + CARD_QTY + "$");
     private static final Pattern INITIAL = Pattern.compile("^(?:초기(?:\\h*수량)?|최초\\h*등록\\h*수량)\\h*[:：]?\\h*" + QTY + "$");
     private static final Pattern ONE_LINE = Pattern.compile("^(.{1,52}?)\\h+(?:배달\\h*예정\\h*시간\\h*[:：]?\\h*)?"
-            + TIME + "\\h+" + LEFT + QTY + "$");
+            + TIME + "\\h+" + LEFT + CARD_QTY + "$");
+    private static final Pattern HEADER_CONTROL = Pattern.compile("^(?:구분|전체|인수자|문앞\\+?|구역|수동"
+            + "|일반정렬[▼▽▾]?|20[0-9]{2}[./-][0-9]{1,2}[./-][0-9]{1,2})$");
     private static final Pattern ZERO = Pattern.compile("^(?:금일|당일)\\h*전체\\h*배송\\h*완료\\h*[·,/ ]+남은\\h*0\\h*건$");
     // A scan or per-press success count is not a day-to-date count of actual transmissions.
     private static final Pattern DEPARTED = Pattern.compile("^(?:금일|당일)\\h*(?:실제\\h*전송된\\h*배송출발\\h*누계"
@@ -44,6 +48,7 @@ final class DeliveryProgressReader {
     static Reading read(Node root, Box viewport) {
         var strips = new ArrayList<Strip>();
         findStrips(root, viewport, strips);
+        if (strips.isEmpty()) findHeaderCards(root, root, viewport, strips);
         strips.sort(Comparator.comparingInt(s -> s.cards().get(0).box().top()));
         boolean explicitZero = containsAbove(root, ZERO, viewport.top() + viewport.height() / 3);
         if (strips.isEmpty()) return new Reading(List.of(), false, explicitZero, -1, -1);
@@ -56,7 +61,8 @@ final class DeliveryProgressReader {
             return new Reading(List.of(), false, false, -1, -1);
         var controlKinds = new HashSet<Integer>();
         int top = controlsTop(root, bottom, viewport, controlKinds);
-        return new Reading(cards, strip.entire(), explicitZero, bottom, controlKinds.size() == 3 ? top : -1);
+        int header = Math.max(bottom, headerBottom(root, bottom, viewport, null));
+        return new Reading(cards, strip.entire(), explicitZero, header, controlKinds.size() == 3 ? top : -1);
     }
 
     static Reconciliation reconciliation(Node root) {
@@ -67,6 +73,31 @@ final class DeliveryProgressReader {
     }
 
     private record Strip(List<Card> cards, boolean entire) {}
+
+    /** Some WebViews expose sibling cards but omit the horizontal collection metadata. */
+    private static void findHeaderCards(Node node, Node root, Box viewport, List<Strip> strips) {
+        int upperLimit = viewport.top() + viewport.height() / 3;
+        if (node.box().top() >= upperLimit) return;
+        var candidates = new ArrayList<Card>();
+        for (Node child : node.children()) {
+            if (!child.box().visibleIn(viewport) || child.box().bottom() > upperLimit) continue;
+            Card candidate = card(child, child.selected(), child.column());
+            if (candidate != null) candidates.add(candidate);
+        }
+        if (candidates.size() >= 2 && aligned(candidates)) {
+            var ids = new HashSet<String>();
+            var controls = new HashSet<String>();
+            int bottom = candidates.stream().mapToInt(c -> c.box().bottom()).max().orElse(-1);
+            headerBottom(root, bottom, viewport, controls);
+            if (controls.contains("구분") && controls.contains("구역") && controls.size() >= 3
+                    && candidates.stream().allMatch(c -> ids.add(c.name() + "\n" + c.schedule()))) {
+                candidates.sort(Comparator.comparingInt(c -> c.box().left()));
+                strips.add(new Strip(List.copyOf(candidates), false));
+                return;
+            }
+        }
+        for (Node child : node.children()) findHeaderCards(child, root, viewport, strips);
+    }
 
     private static void findStrips(Node node, Box viewport, List<Strip> strips) {
         if (node.horizontal() && node.box().visibleIn(viewport)) {
@@ -170,6 +201,19 @@ final class DeliveryProgressReader {
     }
 
     private static int quantity(String text) { return Integer.parseInt(text.replace(",", "")); }
+
+    private static int headerBottom(Node node, int after, Box viewport, Set<String> found) {
+        String label = node.text().replaceAll("\\s+", "");
+        int result = after;
+        int limit = Math.min(viewport.top() + viewport.height() / 2, after + viewport.height() / 6);
+        if (node.box().top() >= after && node.box().bottom() <= limit
+                && node.box().visibleIn(viewport) && HEADER_CONTROL.matcher(label).matches()) {
+            if (found != null) found.add(label);
+            result = node.box().bottom();
+        }
+        for (Node child : node.children()) result = Math.max(result, headerBottom(child, after, viewport, found));
+        return result;
+    }
 
     private static int controlsTop(Node node, int after, Box viewport, Set<Integer> kinds) {
         String label = node.text().replaceAll("\\s+", "");
