@@ -1,0 +1,125 @@
+package org.delivery.overlaytest;
+
+import android.content.Context;
+import android.util.AtomicFile;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import org.json.JSONObject;
+
+/** Private, no-backup daily records. The only per-zone identifier is a keyed digest. */
+final class DeliveryProgressStore {
+    static final String ENABLED = "deliveryProgressEnabled";
+    private static DeliveryProgressStore instance;
+    private final File directory;
+    private byte[] key;
+    private DeliveryProgress.Day current;
+    private boolean saveError;
+
+    static DeliveryProgressStore get(Context context) {
+        if (instance == null) instance = new DeliveryProgressStore(context);
+        return instance;
+    }
+
+    private DeliveryProgressStore(Context context) {
+        directory = new File(context.getNoBackupFilesDir(), "delivery_progress");
+    }
+
+    DeliveryProgress.Day today(long now) {
+        LocalDate date = DeliveryProgress.date(now);
+        if (current == null || !current.date.equals(date)) current = load(date);
+        return current;
+    }
+
+    DeliveryProgress.Day day(LocalDate date) {
+        return current != null && current.date.equals(date) ? current : load(date);
+    }
+
+    List<DeliveryProgress.Day> range(LocalDate from, LocalDate through) {
+        var result = new ArrayList<DeliveryProgress.Day>();
+        for (LocalDate date = from; !date.isAfter(through); date = date.plusDays(1)) result.add(day(date));
+        return List.copyOf(result);
+    }
+
+    boolean saveError() { return saveError; }
+
+    void save(DeliveryProgress.Day day) {
+        try {
+            makeDirectory();
+            write(file(day.date), day.json().toString().getBytes(StandardCharsets.UTF_8));
+            saveError = false;
+        } catch (Exception failed) { saveError = true; }
+    }
+
+    String token(LocalDate day, String area, String schedule) {
+        try {
+            if (key == null) {
+                makeDirectory();
+                AtomicFile keyFile = new AtomicFile(new File(directory, "area.key"));
+                try { key = keyFile.readFully(); }
+                catch (java.io.FileNotFoundException missing) {
+                    byte[] created = new byte[32];
+                    new SecureRandom().nextBytes(created);
+                    write(keyFile, created);
+                    key = created;
+                }
+                if (key.length != 32) { key = null; throw new IOException("Invalid local key"); }
+            }
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            byte[] digest = mac.doFinal((day.toString() + "\n" + area + "\n" + schedule).getBytes(StandardCharsets.UTF_8));
+            var hex = new StringBuilder(64);
+            for (byte value : digest) {
+                hex.append(Character.forDigit((value >>> 4) & 15, 16));
+                hex.append(Character.forDigit(value & 15, 16));
+            }
+            return hex.toString();
+        } catch (Exception failure) {
+            saveError = true;
+            return null;
+        }
+    }
+
+    private DeliveryProgress.Day load(LocalDate date) {
+        AtomicFile file = file(date);
+        try {
+            try (var input = file.openRead()) {
+                var data = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int n;
+                while ((n = input.read(buffer)) != -1 && data.size() <= 4 * 1024 * 1024) data.write(buffer, 0, n);
+                byte[] bytes = data.toByteArray();
+                if (bytes.length <= 4 * 1024 * 1024)
+                    return DeliveryProgress.Day.read(date, new JSONObject(new String(bytes, StandardCharsets.UTF_8)));
+            }
+            saveError = true;
+        } catch (java.io.FileNotFoundException missing) {
+            // No observations for this day yet.
+        } catch (Exception failure) { saveError = true; }
+        return new DeliveryProgress.Day(date);
+    }
+
+    private void makeDirectory() throws IOException {
+        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Progress directory unavailable");
+    }
+
+    private AtomicFile file(LocalDate date) { return new AtomicFile(new File(directory, date + ".json")); }
+
+    private static void write(AtomicFile file, byte[] bytes) throws IOException {
+        FileOutputStream output = file.startWrite();
+        try {
+            output.write(bytes);
+            file.finishWrite(output);
+        } catch (IOException | RuntimeException failed) {
+            file.failWrite(output);
+            throw failed;
+        }
+    }
+}

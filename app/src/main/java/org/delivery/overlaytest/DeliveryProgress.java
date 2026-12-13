@@ -1,0 +1,306 @@
+package org.delivery.overlaytest;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+final class DeliveryProgress {
+    static final ZoneId ZONE = ZoneId.of("Asia/Seoul");
+    private static final long HOUR = 3_600_000, MIN_ETA_WORK = 60_000;
+    private static final long STABILITY_MS = 350;
+    private static final String KEY = "[0-9a-f]{64}";
+
+    record Zone(int remaining, Integer initial) {
+        Zone {
+            if (remaining < 0 || remaining > 999_999 || initial != null && (initial < remaining || initial > 999_999))
+                throw new IllegalArgumentException("Invalid delivery counts");
+        }
+    }
+    record Sample(Map<String, Zone> zones, boolean allZones, boolean explicitZero) {
+        Sample {
+            zones = Collections.unmodifiableMap(new LinkedHashMap<>(zones));
+            if (zones.size() > 100) throw new IllegalArgumentException("Too many delivery zones");
+        }
+    }
+    record Change(long at, String key, int count, boolean working) {}
+    record Break(long from, long to) {}
+    record Metrics(long first, long last, long completed, long workingCompleted, long workMs, long breakMs) {
+        double rate() { return workMs == 0 ? 0 : workingCompleted * (double) HOUR / workMs; }
+    }
+    record Period(long completed, long workingCompleted, long workMs) {
+        double rate() { return workMs == 0 ? 0 : workingCompleted * (double) HOUR / workMs; }
+    }
+    record Scope(int areaCount, long remaining, Long initial, boolean entire) {}
+    record Comparison(Integer departed, long completed, Long difference, Integer withoutDeparture, boolean partial) {}
+    record Observation(boolean stable, boolean changed, Sample sample) {}
+
+    static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
+    static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
+
+    /** Two equal observations are required. Loss of scope/window breaks delta continuity. */
+    static final class Watch {
+        private Sample pending, accepted;
+        private long pendingAt;
+        private boolean connected;
+
+        void suspend() { pending = accepted = null; connected = false; }
+
+        Observation observe(Day day, Sample raw, long now, long uptime) {
+            Sample sample = raw;
+            // A vanished card is not zero. A separately confirmed whole-day zero can
+            // close just the last outstanding zone of an uninterrupted, fully visible scope.
+            if (raw.explicitZero() && raw.zones().isEmpty() && accepted != null && accepted.allZones() && connected
+                    && accepted.zones().values().stream().filter(z -> z.remaining() != 0).count() == 1) {
+                var last = new LinkedHashMap<String, Zone>();
+                accepted.zones().forEach((key, zone) -> last.put(key, new Zone(0, zone.initial())));
+                sample = new Sample(last, true, true);
+            }
+            if (sample.zones().isEmpty()) {
+                suspend();
+                return new Observation(false, false, sample);
+            }
+            if (pending != null && (!pending.zones().keySet().equals(sample.zones().keySet())
+                    || pending.allZones() != sample.allZones())) connected = false;
+            if (!sample.equals(pending)) {
+                pending = sample;
+                pendingAt = uptime;
+                return new Observation(false, false, sample);
+            }
+            if (uptime - pendingAt < STABILITY_MS) return new Observation(false, false, sample);
+            boolean changed = false;
+            if (!sample.equals(accepted) || !connected) changed = day.accept(sample, connected, now);
+            accepted = sample;
+            connected = true;
+            return new Observation(true, changed, sample);
+        }
+    }
+
+    static final class Day {
+        final LocalDate date;
+        private final Map<String, Zone> zones = new LinkedHashMap<>();
+        private final List<Change> changes = new ArrayList<>();
+        private final List<Break> breaks = new ArrayList<>();
+        private long pausedAt;
+        private boolean started, partial, finished;
+        private Integer departed, matchedWithoutDeparture;
+
+        Day(LocalDate date) { this.date = date; }
+        boolean paused() { return pausedAt != 0; }
+        boolean partial() { return partial; }
+        boolean finished() { return finished; }
+        boolean observed() { return started || departed != null || paused() || !breaks.isEmpty(); }
+
+        boolean pause(long when) {
+            if (paused() || when <= 0 || !date(when).equals(date)) return false;
+            pausedAt = when;
+            return true;
+        }
+
+        boolean resume(long when) {
+            if (!paused() || when < pausedAt) return false;
+            if (when > pausedAt) breaks.add(new Break(pausedAt, when));
+            pausedAt = 0;
+            return true;
+        }
+
+        boolean reconcile(Integer sent, Integer withoutDeparture) {
+            boolean changed = false;
+            if (sent != null && (departed == null || sent > departed)) {
+                departed = sent;
+                changed = true;
+            }
+            if (withoutDeparture != null && !Objects.equals(matchedWithoutDeparture, withoutDeparture)) {
+                matchedWithoutDeparture = withoutDeparture;
+                changed = true;
+            }
+            return changed;
+        }
+
+        private boolean accept(Sample sample, boolean continuous, long now) {
+            if (!date(now).equals(date)) return false;
+            for (String key : sample.zones().keySet()) if (!key.matches(KEY)) return false;
+            boolean changed = !started;
+            if (!started) {
+                partial = !sample.allZones() || sample.zones().values().stream()
+                        .anyMatch(zone -> zone.initial() == null || zone.initial() != zone.remaining());
+            }
+            for (var entry : sample.zones().entrySet()) {
+                String key = entry.getKey();
+                Zone incoming = entry.getValue(), old = zones.get(key);
+                boolean changedInitial = old != null && old.initial() != null && incoming.initial() != null
+                        && !old.initial().equals(incoming.initial());
+                Integer initial = incoming.initial() != null ? incoming.initial() : old == null ? null : old.initial();
+                if (initial != null && initial < incoming.remaining()) initial = null;
+                Zone current = new Zone(incoming.remaining(), initial);
+                if (!current.equals(old)) {
+                    changed = true;
+                    if (old != null && old.remaining() > current.remaining() && continuous && !changedInitial) {
+                        if (changes.isEmpty() || now >= changes.get(changes.size() - 1).at()) {
+                            changes.add(new Change(now, key, old.remaining() - current.remaining(), !paused()));
+                        } else partial = true;
+                    } else if (old == null ? started : changedInitial || old.remaining() != current.remaining()) {
+                        partial = true;
+                    }
+                    zones.put(key, current);
+                }
+            }
+            started = true;
+            if (sample.allZones() && !sample.zones().keySet().equals(zones.keySet()) && !partial) {
+                partial = true;
+                changed = true;
+            }
+            boolean noRemaining = sample.allZones() && sample.zones().values().stream().allMatch(z -> z.remaining() == 0);
+            if (noRemaining && !finished) { finished = true; changed = true; }
+            if (finished && sample.zones().values().stream().anyMatch(z -> z.remaining() > 0)) {
+                finished = false;
+                changed = true;
+            }
+            return changed;
+        }
+
+        Scope scope(Sample current) {
+            long left = 0, total = 0;
+            boolean allInitial = !current.zones().isEmpty();
+            for (var entry : current.zones().entrySet()) {
+                Zone zone = zones.getOrDefault(entry.getKey(), entry.getValue());
+                left += zone.remaining();
+                if (zone.initial() == null) allInitial = false;
+                else total += zone.initial();
+            }
+            return new Scope(current.zones().size(), left, allInitial ? total : null,
+                    current.allZones() && allInitial && !partial);
+        }
+
+        Zone zone(String key) { return zones.get(key); }
+
+        Metrics metrics(long now, boolean live) {
+            if (changes.isEmpty()) return new Metrics(0, 0, 0, 0, 0, 0);
+            long first = changes.get(0).at(), last = changes.get(changes.size() - 1).at();
+            long end = live && !finished ? Math.max(now, last) : last;
+            long rest = 0, completed = 0, working = 0;
+            for (Break stop : breaks) rest += intersection(first, end, stop.from(), stop.to());
+            if (paused()) rest += intersection(first, end, pausedAt, end);
+            for (Change change : changes) {
+                completed += change.count();
+                if (change.working()) working += change.count();
+            }
+            return new Metrics(first, last, completed, working, Math.max(0, end - first - rest), rest);
+        }
+
+        long recent(long now) {
+            return changes.stream().filter(c -> c.at() > now - HOUR && c.at() <= now).mapToLong(Change::count).sum();
+        }
+
+        Long eta(Sample current, long now) {
+            var scope = scope(current);
+            if (paused() || finished || scope.remaining() == 0) return null;
+            var metrics = metrics(now, true);
+            long active = 0, previousAt = Long.MIN_VALUE;
+            int distinct = 0;
+            for (Change change : changes) {
+                if (!change.working() || !current.zones().containsKey(change.key())) continue;
+                active += change.count();
+                if (previousAt != change.at()) distinct++;
+                previousAt = change.at();
+            }
+            if (distinct < 2 || metrics.workMs() < MIN_ETA_WORK) return null;
+            double duration = scope.remaining() * (double) metrics.workMs() / active;
+            if (!Double.isFinite(duration) || duration < 0 || duration > 7 * 24 * HOUR) return null;
+            return now + (long)Math.ceil(duration);
+        }
+
+        boolean speedReady(long now) {
+            return changes.stream().filter(Change::working).map(Change::at).distinct().limit(2).count() >= 2
+                    && metrics(now, true).workMs() >= MIN_ETA_WORK;
+        }
+
+        Comparison comparison() {
+            long complete = changes.stream().mapToLong(Change::count).sum();
+            Long difference = finished && !partial && departed != null ? complete - departed : null;
+            return new Comparison(departed, complete, difference, finished ? matchedWithoutDeparture : null, partial);
+        }
+
+        JSONObject json() throws JSONException {
+            var counts = new JSONObject();
+            for (var e : zones.entrySet()) counts.put(e.getKey(), new JSONObject().put("left", e.getValue().remaining())
+                    .put("initial", e.getValue().initial()));
+            var done = new JSONArray();
+            for (Change c : changes) done.put(new JSONArray().put(c.at()).put(c.key()).put(c.count()).put(c.working()));
+            var rest = new JSONArray();
+            for (Break b : breaks) rest.put(new JSONArray().put(b.from()).put(b.to()));
+            return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
+                    .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial)
+                    .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture);
+        }
+
+        static Day read(LocalDate date, JSONObject value) throws JSONException {
+            if (value.getInt("v") != 1 || !date.toString().equals(value.getString("date")))
+                throw new IllegalArgumentException("Invalid delivery day");
+            var day = new Day(date);
+            var zones = value.getJSONObject("zones");
+            for (var keys = zones.keys(); keys.hasNext();) {
+                String key = keys.next();
+                if (!key.matches(KEY)) throw new IllegalArgumentException("Invalid zone key");
+                var z = zones.getJSONObject(key);
+                day.zones.put(key, new Zone(z.getInt("left"), z.has("initial") ? z.getInt("initial") : null));
+            }
+            var changes = value.getJSONArray("changes");
+            long previous = 0;
+            for (int i = 0; i < changes.length(); i++) {
+                var c = changes.getJSONArray(i);
+                long at = c.getLong(0);
+                int n = c.getInt(2);
+                String key = c.getString(1);
+                if (at < previous || !date(at).equals(date) || n < 1 || n > 999_999 || !day.zones.containsKey(key))
+                    throw new IllegalArgumentException("Invalid delivery observation");
+                day.changes.add(new Change(at, key, n, c.getBoolean(3)));
+                previous = at;
+            }
+            var rest = value.getJSONArray("breaks");
+            long lastRest = 0;
+            for (int i = 0; i < rest.length(); i++) {
+                var b = rest.getJSONArray(i);
+                long from = b.getLong(0), to = b.getLong(1);
+                if (from < lastRest || !date(from).equals(date) || from >= to)
+                    throw new IllegalArgumentException("Invalid break");
+                day.breaks.add(new Break(from, to));
+                lastRest = to;
+            }
+            day.pausedAt = value.getLong("paused");
+            if (day.pausedAt != 0 && (day.pausedAt < lastRest || !date(day.pausedAt).equals(date)))
+                throw new IllegalArgumentException("Invalid pause");
+            day.started = value.getBoolean("started");
+            day.partial = value.getBoolean("partial");
+            day.finished = value.getBoolean("finished");
+            day.departed = value.has("departed") ? value.getInt("departed") : null;
+            day.matchedWithoutDeparture = value.has("withoutDeparture") ? value.getInt("withoutDeparture") : null;
+            return day;
+        }
+    }
+
+    static Period aggregate(List<Day> days, long now) {
+        long complete = 0, working = 0, duration = 0;
+        for (Day day : days) {
+            var metrics = day.metrics(now, day.date.equals(date(now)));
+            complete += metrics.completed();
+            working += metrics.workingCompleted();
+            duration += metrics.workMs();
+        }
+        return new Period(complete, working, duration);
+    }
+
+    private static long intersection(long from, long to, long begin, long end) {
+        return Math.max(0, Math.min(to, end) - Math.max(from, begin));
+    }
+    private DeliveryProgress() {}
+}

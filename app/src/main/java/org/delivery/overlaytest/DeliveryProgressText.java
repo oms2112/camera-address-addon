@@ -1,0 +1,84 @@
+package org.delivery.overlaytest;
+
+import java.time.Instant;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/** Shared copy for the Android banner and the host-side preview. */
+final class DeliveryProgressText {
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT).withZone(DeliveryProgress.ZONE);
+    private static final DateTimeFormatter NEXT = DateTimeFormatter.ofPattern("M/d HH:mm", Locale.ROOT).withZone(DeliveryProgress.ZONE);
+
+    record Banner(String compact, List<String> details, Double gauge) {}
+
+    static Banner banner(DeliveryProgress.Day day, DeliveryProgress.Sample sample,
+                         DeliveryProgress.Zone selected, String name, String schedule, long now) {
+        var scope = day.scope(sample);
+        var metrics = day.metrics(now, true);
+        String count = scope.entire() ? "남은 " + orders(scope.remaining())
+                : "확인 " + orders(scope.remaining());
+        String compact = day.paused() ? "일시정지 · " + (scope.entire() ? count : "남은 " + orders(scope.remaining()) + " (확인)")
+                : count;
+        var details = new ArrayList<String>();
+        Double gauge = null;
+        if (selected != null) {
+            String title = name + (schedule.isEmpty() ? "" : " · 배달예정 " + schedule);
+            details.add(title);
+            if (selected.initial() != null && selected.initial() > 0) {
+                int completed = selected.initial() - selected.remaining();
+                double fraction = (double)completed / selected.initial();
+                details.add(completed + " / " + orders(selected.initial()) + " 완료 · "
+                        + "남은 " + orders(selected.remaining()) + " · " + Math.round(100 * fraction) + "%");
+                gauge = fraction;
+            } else details.add("현재 구역 남은 " + orders(selected.remaining()) + " · 초기 수량 확인 불가");
+        } else details.add("선택 구역 확인 불가");
+        if (scope.entire()) {
+            long initial = scope.initial();
+            String percent = initial > 0 ? " · " + Math.round(100.0 * (initial - scope.remaining()) / initial) + "%" : "";
+            details.add("전체 남은 " + orders(scope.remaining()) + percent);
+            if (gauge == null && initial > 0) gauge = (double)(initial - scope.remaining()) / initial;
+        } else details.add("확인된 " + scope.areaCount() + "개 구역 · 남은 " + orders(scope.remaining()));
+        details.add(day.speedReady(now) ? "시간당 평균 " + rate(metrics.rate()) : "속도 측정 중");
+        details.add("최근 60분 완료 " + orders(day.recent(now)));
+        details.add("첫 배송 " + time(metrics.first()));
+        if (!day.paused()) {
+            Long eta = day.eta(sample, now);
+            if (eta != null) details.add((scope.entire() ? "전체 예상 마감 " : "확인 구역 예상 마감 ")
+                    + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta))));
+            else if (!day.finished()) details.add("마감 계산 대기");
+        }
+        return new Banner(compact, List.copyOf(details), gauge);
+    }
+
+    static List<String> comparison(DeliveryProgress.Day day) {
+        var status = day.comparison();
+        String departed = status.departed() == null ? "출발 건수 확인 불가" : "배송출발 " + orders(status.departed());
+        String completed = "배송완료 " + orders(status.completed()) + (status.partial() ? " (확인분)" : "");
+        String line = departed + " · " + completed;
+        if (status.difference() != null) {
+            long difference = status.difference();
+            line += " · 차이 " + (difference > 0 ? "+" : difference < 0 ? "−" : "") + orders(Math.abs(difference));
+        }
+        var result = new ArrayList<String>();
+        result.add(line);
+        if (status.withoutDeparture() != null)
+            result.add("배송출발 미전송 상태로 완료 " + orders(status.withoutDeparture()));
+        else if (status.difference() != null && status.difference() != 0)
+            result.add("수량 차이 " + orders(Math.abs(status.difference())) + " · 원인 미확인");
+        else if (day.finished() && status.departed() != null && status.partial()) result.add("부분 기록으로 전체 수량 차이를 확정할 수 없어요.");
+        return List.copyOf(result);
+    }
+
+    static String time(long timestamp) { return timestamp == 0 ? "확인 전" : TIME.format(Instant.ofEpochMilli(timestamp)); }
+    static String orders(long n) { return String.format(Locale.KOREA, "%,d건", n); }
+    static String rate(double n) { return String.format(Locale.KOREA, "%,.1f건/시간", n); }
+    static String duration(long ms) {
+        if (ms > 0 && ms < 60_000) return "1분 미만";
+        long minutes = ms / 60_000;
+        return minutes / 60 + "시간 " + minutes % 60 + "분";
+    }
+
+    private DeliveryProgressText() {}
+}

@@ -166,8 +166,25 @@ public final class MainActivity extends Activity {
                 () -> startActivity(new Intent(this, DeliveryMemosActivity.class)));
         menuAction(managementGrid, "오류 내역", R.drawable.ui_warning, ui.warning, getColor(R.color.dashboard_error_tile),
                 this::showAddressErrors);
+        LinearLayout progressGrid = compactRow(management);
+        menuAction(progressGrid, "오늘 배송", R.drawable.ui_play, ui.info, getColor(R.color.dashboard_memo_tile),
+                () -> startActivity(new Intent(this, DeliveryProgressActivity.class)));
+        menuAction(progressGrid, "배송 기록", R.drawable.ui_history, ui.info, getColor(R.color.dashboard_address_tile),
+                () -> startActivity(new Intent(this, DeliveryProgressActivity.class).putExtra(DeliveryProgressActivity.HISTORY, true)));
 
         LinearLayout features = section(body, "기능 설정");
+        LinearLayout progressOptions = collapsibleSection(features, "배송 진행", "배달완료 화면 · 배송 기록",
+                R.drawable.ui_history, ui.info, 1, () -> enabledCount(settings.getBoolean(DeliveryProgressStore.ENABLED, false)));
+        android.widget.CheckBox showProgress = new android.widget.CheckBox(this);
+        showProgress.setText("배송 진행 배너 표시");
+        showProgress.setTextColor(ui.ink);
+        showProgress.setMinHeight(dp(48));
+        showProgress.setChecked(settings.getBoolean(DeliveryProgressStore.ENABLED, false));
+        showProgress.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(DeliveryProgressStore.ENABLED, checked).apply());
+        place(progressOptions, showProgress, 2);
+        place(progressOptions, label("배달완료 화면의 구역 카드만 읽습니다. 배달완료나 전송 버튼은 누르지 않습니다.", 13, ui.muted, false), 2);
+        divider(features);
         LinearLayout cameraOptions = collapsibleSection(features, "카메라와 주소 안내", "카메라 열기 · 동 확인 · 주소 음성",
                 R.drawable.ui_camera, ui.accent, 3, () -> enabledCount(
                         settings.getBoolean(AddonState.AUTO_CAMERA, false),

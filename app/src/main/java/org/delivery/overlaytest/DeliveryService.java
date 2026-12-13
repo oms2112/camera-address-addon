@@ -84,11 +84,16 @@ public final class DeliveryService extends AccessibilityService {
                     } else this.addressSpeech.close();
                 }
                 if (AddonState.ENABLED.equals(key) || Activation.CODE.equals(key)) syncEnabled();
+                if (DeliveryProgressStore.ENABLED.equals(key)) {
+                    if (!preferences.getBoolean(key, false)) leaveDeliveryProgress();
+                    else if (this.enabled) handler.post(refresh);
+                }
                 if (DeliveryMemoStore.KEY.equals(key) && this.externalCamera && this.overlay != null) showOverlay();
                 if (AddressAliasStore.KEY.equals(key)) aliases = new AddressAliases(AddressAliasStore.read(preferences));
             };
 
     private SharedPreferences settings;
+    private DeliveryProgressController deliveryProgress;
     private AddressAliases aliases = AddressAliases.EMPTY;
     private boolean enabled;
     private CaptureIssue lastIssue;
@@ -254,16 +259,19 @@ public final class DeliveryService extends AccessibilityService {
 
 @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (PickupFlow.active()) {
+            leaveDeliveryProgress();
             PickupFlow.onEvent(event);
             return;
         }
         if (PickupBatchFlow.active()) {
+            leaveDeliveryProgress();
             PickupBatchFlow.onEvent(event);
             return;
         }
         PickupSingleReceipt.onEvent(event);
         boolean cameraEvent = enabled && event.getPackageName() != null
                 && SAMSUNG_CAMERA.contentEquals(event.getPackageName());
+        if (cameraEvent) leaveDeliveryProgress();
         if (cameraEvent && showPreparedCameraBanner(event)) return;
         handleAccessibilityEvent(event);
     }
@@ -340,6 +348,7 @@ public final class DeliveryService extends AccessibilityService {
         long now = SystemClock.elapsedRealtime();
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) {
+            leaveDeliveryProgress();
             if (externalCamera) handleTemporaryWindow(now);
             else if (selectionWindowMissingTooLong(now)) {
                 resetSelection();
@@ -349,6 +358,7 @@ public final class DeliveryService extends AccessibilityService {
         }
         try {
             CharSequence owner = root.getPackageName();
+            if (owner == null || !MALPS.contentEquals(owner)) leaveDeliveryProgress();
             if (owner != null && SAMSUNG_CAMERA.contentEquals(owner)) {
                 resetScanList();
                 missingRootAt = -1;
@@ -468,6 +478,12 @@ public final class DeliveryService extends AccessibilityService {
     private void readMalps(AccessibilityNodeInfo root, long now) {
         boolean scanBannerEnabled = settings.getBoolean(ScanList.ENABLED, false);
         Screen screen = new Screen(root, MALPS, savedPhotoSignKey, aliases, scanBannerEnabled);
+        if (settings.getBoolean(DeliveryProgressStore.ENABLED, false) && !PickupBatchFlow.active() && !PickupFlow.active()) {
+            try {
+                if (deliveryProgress == null) deliveryProgress = new DeliveryProgressController(this);
+                deliveryProgress.observe(root, !screen.deliveryListTitle && !screen.incomplete);
+            } catch (RuntimeException unavailable) { leaveDeliveryProgress(); }
+        } else leaveDeliveryProgress();
         if (screen.scanListTitle && !screen.photoSignTitle && !screen.incomplete) {
             resetSelection();
             lastPhotoScreenAt = -1;
@@ -1188,6 +1204,7 @@ public final class DeliveryService extends AccessibilityService {
     }
 
     private void clearSession() {
+        leaveDeliveryProgress();
         resetScanList();
         handler.removeCallbacks(contentRefresh);
         lastMalpsActiveAt = -1;
@@ -1195,6 +1212,10 @@ public final class DeliveryService extends AccessibilityService {
         missingRootAt = -1;
         resetSelection();
         endCamera();
+    }
+
+    private void leaveDeliveryProgress() {
+        if (deliveryProgress != null) deliveryProgress.leave();
     }
 
     @Override public void onInterrupt() {

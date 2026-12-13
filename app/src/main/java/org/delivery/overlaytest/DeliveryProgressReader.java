@@ -1,0 +1,207 @@
+package org.delivery.overlaytest;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/** Finds the zone-card strip, never counts the selected delivery list or toolbar badges. */
+final class DeliveryProgressReader {
+    record Box(int left, int top, int right, int bottom) {
+        int width() { return right - left; }
+        int height() { return bottom - top; }
+        boolean visibleIn(Box other) {
+            return width() > 0 && height() > 0 && left < other.right && right > other.left
+                    && top < other.bottom && bottom > other.top;
+        }
+    }
+    record Node(String text, Box box, boolean selected, boolean horizontal,
+                int columns, int column, List<Node> children) {}
+    record Card(String name, String schedule, int remaining, Integer initial, boolean selected, Box box, int column) {}
+    record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int cardsBottom, int controlsTop) {}
+    record Reconciliation(Integer departed, Integer matchedWithoutDeparture) {}
+
+    private static final String CLOCK = "[0-9]{1,2}(?::[0-5][0-9]|\\h*시)?";
+    private static final String TIME = "(" + CLOCK + ")\\h*[~～–−-]\\h*(" + CLOCK + ")";
+    private static final String QTY = "([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,6})\\h*건";
+    private static final String LEFT = "(?:(?:남은(?:\\h*건수)?|잔여(?:\\h*건수)?)\\h*[:：]?\\h*)?";
+    private static final Pattern SCHEDULE = Pattern.compile("^(?:배달\\h*예정\\h*시간\\h*[:：]?\\h*)?" + TIME + "$");
+    private static final Pattern REMAINING = Pattern.compile("^" + LEFT + QTY + "$");
+    private static final Pattern INITIAL = Pattern.compile("^(?:초기(?:\\h*수량)?|최초\\h*등록\\h*수량)\\h*[:：]?\\h*" + QTY + "$");
+    private static final Pattern ONE_LINE = Pattern.compile("^(.{1,52}?)\\h+(?:배달\\h*예정\\h*시간\\h*[:：]?\\h*)?"
+            + TIME + "\\h+" + LEFT + QTY + "$");
+    private static final Pattern ZERO = Pattern.compile("^(?:금일|당일)\\h*전체\\h*배송\\h*완료\\h*[·,/ ]+남은\\h*0\\h*건$");
+    // A scan or per-press success count is not a day-to-date count of actual transmissions.
+    private static final Pattern DEPARTED = Pattern.compile("^(?:금일|당일)\\h*(?:실제\\h*전송된\\h*배송출발\\h*누계"
+            + "|배송출발\\h*전송\\h*누계)\\h*[:：]?\\h*" + QTY + "$");
+    private static final Pattern WITHOUT_DEPARTURE = Pattern.compile("^(?:금일|당일)\\h*건별\\h*확인\\h*[·,:： ]+"
+            + "배송출발\\h*미전송\\h*상태로\\h*완료\\h*" + QTY + "$");
+    private static final Pattern OFFICIAL_REPORT = Pattern.compile("^(?:배송출발\\h*전송\\h*(?:내역|결과)"
+            + "|(?:금일|당일)\\h*배송\\h*(?:집계|실적))$");
+
+    static Reading read(Node root, Box viewport) {
+        var strips = new ArrayList<Strip>();
+        findStrips(root, viewport, strips);
+        strips.sort(Comparator.comparingInt(s -> s.cards().get(0).box().top()));
+        boolean explicitZero = containsAbove(root, ZERO, viewport.top() + viewport.height() / 3);
+        if (strips.isEmpty()) return new Reading(List.of(), false, explicitZero, -1, -1);
+        Strip strip = strips.get(0);
+        var cards = strip.cards();
+        int bottom = cards.stream().mapToInt(c -> c.box().bottom()).max().orElse(-1);
+        // If two independent strips compete for the same position, neither owns the aggregate.
+        if (strips.size() > 1 && strips.get(1).cards().get(0).box().top() <= bottom
+                && !cards.equals(strips.get(1).cards()))
+            return new Reading(List.of(), false, false, -1, -1);
+        var controlKinds = new HashSet<Integer>();
+        int top = controlsTop(root, bottom, viewport, controlKinds);
+        return new Reading(cards, strip.entire(), explicitZero, bottom, controlKinds.size() == 3 ? top : -1);
+    }
+
+    static Reconciliation reconciliation(Node root) {
+        int top = root.box().top(), height = root.box().height();
+        if (!containsAbove(root, OFFICIAL_REPORT, top + height / 4)) return new Reconciliation(null, null);
+        int limit = top + height / 2;
+        return new Reconciliation(uniqueAmount(root, DEPARTED, limit), uniqueAmount(root, WITHOUT_DEPARTURE, limit));
+    }
+
+    private record Strip(List<Card> cards, boolean entire) {}
+
+    private static void findStrips(Node node, Box viewport, List<Strip> strips) {
+        if (node.horizontal() && node.box().visibleIn(viewport)) {
+            var candidates = new ArrayList<Card>();
+            for (Node child : node.children()) findCards(child, viewport, candidates, false, -1);
+            if (!candidates.isEmpty() && aligned(candidates)) {
+                candidates.sort(Comparator.comparingInt(c -> c.box().left()));
+                Set<String> identities = new HashSet<>();
+                if (candidates.stream().anyMatch(card -> !identities.add(card.name() + "\n" + card.schedule()))) return;
+                Set<Integer> columns = new HashSet<>();
+                boolean all = candidates.size() == node.columns() && node.columns() > 0
+                        && candidates.stream().allMatch(c -> c.column() >= 0 && c.column() < node.columns()
+                        && columns.add(c.column()));
+                strips.add(new Strip(List.copyOf(candidates), all));
+                return;
+            }
+        }
+        for (Node child : node.children()) findStrips(child, viewport, strips);
+    }
+
+    private static boolean aligned(List<Card> cards) {
+        int low = cards.stream().mapToInt(c -> c.box().top()).max().orElse(0);
+        int high = cards.stream().mapToInt(c -> c.box().bottom()).min().orElse(0);
+        if (high <= low) return false;
+        var sorted = cards.stream().sorted(Comparator.comparingInt(c -> c.box().left())).toList();
+        for (int i = 1; i < sorted.size(); i++)
+            if (sorted.get(i - 1).box().right() > sorted.get(i).box().left()) return false;
+        return true;
+    }
+
+    private static void findCards(Node node, Box viewport, List<Card> cards, boolean inheritedSelection, int inheritedColumn) {
+        if (!node.box().visibleIn(viewport)) return;
+        int column = node.column() >= 0 ? node.column() : inheritedColumn;
+        boolean selected = inheritedSelection || node.selected();
+        if (node.children().size() <= 12) {
+            Card card = card(node, selected, column);
+            if (card != null) { cards.add(card); return; }
+        }
+        for (Node child : node.children()) findCards(child, viewport, cards, selected, column);
+    }
+
+    private static Card card(Node node, boolean selected, int column) {
+        var labels = new ArrayList<String>();
+        if (!cells(node, labels, 0) || labels.isEmpty()) return null;
+        var names = new ArrayList<String>();
+        var times = new ArrayList<String>();
+        var counts = new ArrayList<Integer>();
+        Integer initial = null;
+        for (String label : labels) {
+            var pair = SCHEDULE.matcher(label);
+            var count = REMAINING.matcher(label);
+            var original = INITIAL.matcher(label);
+            var merged = ONE_LINE.matcher(label);
+            if (pair.matches()) times.add(schedule(pair.group(1), pair.group(2)));
+            else if (count.matches()) counts.add(quantity(count.group(1)));
+            else if (original.matches()) {
+                if (initial != null) return null;
+                initial = quantity(original.group(1));
+            } else if (merged.matches() && validName(merged.group(1))) {
+                names.add(merged.group(1).strip());
+                times.add(schedule(merged.group(2), merged.group(3)));
+                counts.add(quantity(merged.group(4)));
+            } else if (validName(label)) names.add(label.strip());
+            else return null;
+        }
+        if (names.size() != 1 || times.size() != 1 || times.get(0).isEmpty() || counts.size() != 1) return null;
+        if (initial != null && initial < counts.get(0)) initial = null;
+        return new Card(names.get(0), times.get(0), counts.get(0), initial, selected || selectedChild(node), node.box(), column);
+    }
+
+    private static boolean selectedChild(Node node) {
+        if (node.selected()) return true;
+        for (Node child : node.children()) if (selectedChild(child)) return true;
+        return false;
+    }
+
+    private static boolean cells(Node node, List<String> labels, int depth) {
+        if (depth > 5 || labels.size() > 12) return false;
+        if (node.children().isEmpty() || node.children().stream().noneMatch(c -> !c.text().isBlank() || !c.children().isEmpty())) {
+            for (String part : node.text().split("\\R|\\h*[/|·]\\h*")) {
+                if (!part.isBlank()) labels.add(part.strip());
+            }
+        } else {
+            for (Node child : node.children()) if (!cells(child, labels, depth + 1)) return false;
+        }
+        return labels.size() <= 12;
+    }
+
+    private static boolean validName(String label) {
+        return label.length() > 0 && label.length() <= 52 && label.matches(".*[가-힣A-Za-z].*")
+                && !label.matches(".*[0-9]{7,}.*|.*(?:운송장|전화번호|배송지 주소).*")
+                && !label.matches("선택(?:됨)?|배달완료|배송완료|등록 이름|새로고침|필터|전송.*|스캔.*|사진.*");
+    }
+
+    private static String schedule(String start, String end) {
+        String a = start.replaceAll("[\\h시]", ""), b = end.replaceAll("[\\h시]", "");
+        int hourA = Integer.parseInt(a.split(":")[0]), hourB = Integer.parseInt(b.split(":")[0]);
+        if (hourA > 23 || hourB > 24 || hourB == 24 && b.contains(":") && !b.endsWith(":00")) return "";
+        return hourA + (a.contains(":") ? a.substring(a.indexOf(':')) : "시") + "~"
+                + hourB + (b.contains(":") ? b.substring(b.indexOf(':')) : "시");
+    }
+
+    private static int quantity(String text) { return Integer.parseInt(text.replace(",", "")); }
+
+    private static int controlsTop(Node node, int after, Box viewport, Set<Integer> kinds) {
+        String label = node.text().replaceAll("\\s+", "");
+        int kind = label.matches("사진(?:촬영)?[/·]?서명|사진촬영") ? 1 : label.matches("(?:바코드)?스캔") ? 2
+                : label.matches("전송(?:\\(?[0-9]+(?:건)?\\)?)?|배달완료전송") ? 3 : 0;
+        int result = Integer.MAX_VALUE;
+        if (kind != 0 && node.box().top() > after && node.box().top() >= viewport.top() + viewport.height() / 2
+                && node.box().visibleIn(viewport)) {
+            kinds.add(kind);
+            result = node.box().top();
+        }
+        for (Node child : node.children()) result = Math.min(result, controlsTop(child, after, viewport, kinds));
+        return result;
+    }
+
+    private static boolean containsAbove(Node node, Pattern label, int bottom) {
+        if (node.box().bottom() <= bottom && label.matcher(node.text()).matches()) return true;
+        for (Node child : node.children()) if (containsAbove(child, label, bottom)) return true;
+        return false;
+    }
+
+    private static Integer uniqueAmount(Node root, Pattern pattern, int bottom) {
+        var counts = new HashSet<Integer>();
+        amounts(root, pattern, counts, bottom);
+        return counts.size() == 1 ? counts.iterator().next() : null;
+    }
+
+    private static void amounts(Node node, Pattern pattern, Set<Integer> counts, int bottom) {
+        var match = pattern.matcher(node.text());
+        if (node.box().bottom() <= bottom && match.matches()) counts.add(quantity(match.group(1)));
+        for (Node child : node.children()) amounts(child, pattern, counts, bottom);
+    }
+
+    private DeliveryProgressReader() {}
+}

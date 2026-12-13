@@ -1,0 +1,217 @@
+package org.delivery.overlaytest;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONObject;
+
+public final class DeliveryProgressFixtures {
+    private static final String A = "a".repeat(64), B = "b".repeat(64), C = "c".repeat(64);
+    private static final long START = Instant.parse("2026-12-13T03:00:00Z").toEpochMilli(), M = 60_000;
+    private static final DeliveryProgressReader.Box VIEW = box(0,20,410,800);
+    private static int checks;
+
+    public static void main(String[] args) throws Exception {
+        extraction();
+        tracking();
+        pauseAndHistory();
+        reconciliation();
+        preview(args);
+        System.out.println(checks + " delivery progress checks passed");
+    }
+
+    private static void extraction() {
+        var c1 = card("가상 2단지(1)", "12~14시", "1건", true, 0, 15);
+        var c2 = card("가상 2단지(2)", "13~15시", "24건", false, 1, 145);
+        var c3 = card("가상 2단지(3)", "14~16시", "26건", false, 2, 275);
+        var footer1 = text("사진/서명", 8,730,132,784);
+        var footer2 = text("스캔", 145,729,266,783);
+        var footer3 = text("전송 99건", 280,734,400,784);
+        var read = DeliveryProgressReader.read(root(strip(5,c1,c2,c3), text("37건",60,345,210,380),
+                footer1, footer2, footer3), VIEW);
+        check(read.cards().size() == 3 && !read.allZones(), "three of five visible");
+        check(read.cards().stream().mapToInt(DeliveryProgressReader.Card::remaining).sum() == 51, "only header cards count");
+        var first = read.cards().get(0);
+        check(first.name().equals("가상 2단지(1)") && first.schedule().equals("12시~14시")
+                && first.selected() && !read.cards().get(1).selected(), "name, schedule and selected flag");
+        check(first.initial() == null, "one remaining does not establish an initial of 26");
+        check(read.cardsBottom() == 196 && read.controlsTop() == 729, "protected regions");
+        check(DeliveryProgressReader.read(root(strip(3,c1,c2,c3), footer1,footer2), VIEW).allZones(), "all distinct indexed columns");
+        var duplicateIndex = card("가상 2단지(3)", "14~16시", "26건", false, 1, 275);
+        check(!DeliveryProgressReader.read(root(strip(3,c1,c2,duplicateIndex)), VIEW).allZones(), "duplicate index is partial");
+        check(DeliveryProgressReader.read(root(c1,c2,c3,footer1,footer2,footer3), VIEW).cards().isEmpty(),
+                "matching content outside the card strip ignored");
+        var merged = new DeliveryProgressReader.Node("가상 4단지(1) / 12~14시 / 초기 26건 / 남은 1건",
+                box(15,113,127,196), true,false,-1,0,List.of());
+        var one = DeliveryProgressReader.read(root(strip(1,merged),footer1), VIEW);
+        check(one.cards().get(0).initial() == 26, "explicit initial from merged card");
+        check(one.controlsTop() < 0, "unknown footer suppresses overlay");
+        check(!DeliveryProgressReader.read(root(text("전송 완료",5,300,150,350)), VIEW).explicitZero(), "send not final proof");
+        check(DeliveryProgressReader.read(root(text("금일 전체 배송 완료 · 남은 0건",5,208,250,242)), VIEW).explicitZero(),
+                "strict final proof");
+        check(DeliveryProgressReader.reconciliation(root(text("출발확정 120건",10,50,155,80),
+                text("120건 전송 완료",10,85,155,105))).departed() == null, "scan and send badges don't establish departures");
+        check(DeliveryProgressReader.reconciliation(root(text("금일 배송출발 전송 누계 120건",10,50,250,80))).departed() == null,
+                "a day-total phrase outside a dedicated report does not prove transmission");
+        var e = DeliveryProgressReader.reconciliation(root(text("배송출발 전송 결과",10,25,240,45),
+                text("금일 배송출발 전송 누계 120건",10,50,250,80),
+                text("금일 건별 확인 · 배송출발 미전송 상태로 완료 2건",12,100,300,135)));
+        check(e.departed() == 120 && e.matchedWithoutDeparture() == 2, "strict day-total and verified item aggregate");
+    }
+
+    private static void tracking() {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var base = full(26,26);
+        check(!watch.observe(day, base, START, 1).stable(), "one observation ignored");
+        check(watch.observe(day, base, START,401).stable() && !day.partial() && day.scope(base).entire(), "full initial scope is known");
+        check(day.metrics(START+M,true).first() == 0, "viewing and checking aren't completions");
+        check(!watch.observe(day,full(21,26),START+M,600).stable() && day.metrics(START+M,true).completed() == 0,
+                "transient decrease is not counted");
+        watch.observe(day,base,START+M,800);
+        check(day.metrics(START+M,true).completed() == 0, "transient change reverted");
+        stable(watch,day,full(21,26),2);
+        check(day.metrics(START+2*M,true).completed() == 5 && day.metrics(START+2*M,true).first() == START+2*M, "first confirmed batch of 5");
+        stable(watch,day,full(21,26),3);
+        check(day.metrics(START+3*M,true).completed() == 5, "same observation not counted twice");
+        var subset = sample(false,Map.of(B,z(24,24),C,z(26,26)));
+        stable(watch,day,subset,4);
+        check(!day.scope(subset).entire() && day.scope(subset).remaining() == 50 && day.metrics(START+4*M,true).completed() == 5, "scroll and zone changes don't complete hidden cards");
+        stable(watch,day,full(19,26),5);
+        check(day.partial() && day.metrics(START+5*M,true).completed() == 5, "re-entry gap not backfilled");
+        stable(watch,day,full(17,26),6);
+        check(day.metrics(START+6*M,true).completed() == 7, "continues after stable return");
+        watch.suspend();
+        stable(watch,day,full(16,26),8);
+        check(day.metrics(START+8*M,true).completed() == 7, "screen departure gap not backfilled");
+        var middle = day();
+        var current = sample(false,Map.of(A,z(1,null),B,z(24,null),C,z(26,null)));
+        stable(new DeliveryProgress.Watch(),middle,current,0);
+        var view = DeliveryProgressText.banner(middle,current,middle.zone(A),"가상 2단지(1)","12시~14시",START);
+        check(middle.partial() && view.compact().equals("확인 51건") && view.gauge() == null
+                && view.details().contains("확인된 3개 구역 · 남은 51건"), "mid-route scope, no invented progress");
+        check(view.details().contains("속도 측정 중") && view.details().contains("마감 계산 대기"), "unmeasured speed and ETA");
+    }
+
+    private static void pauseAndHistory() throws Exception {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,route(30,30),0);
+        stable(watch,day,route(29,30),2);
+        check(day.pause(START+5*M), "manual pause");
+        var resting = route(26,30);
+        stable(watch,day,resting,6);
+        var view = DeliveryProgressText.banner(day,resting,day.zone(A),"가상 구역","12시~14시",START+8*M);
+        check(view.compact().equals("일시정지 · 남은 26건") && view.details().stream().noneMatch(s -> s.contains("마감")), "pause hides ETA");
+        var before = day.metrics(START+8*M,true);
+        check(before.completed() == 4 && before.workingCompleted() == 1
+                && before.workMs() == 3*M && before.breakMs() == 3*M, "rest counts excluded from speed numerator and time");
+        check(day.recent(START+8*M) == 4 && day.recent(START+70*M) == 0, "recent 60 minutes is independent");
+        String json = day.json().toString();
+        check(!json.contains("가상") && !json.contains("주소") && !json.contains("전화"), "numeric records and opaque keys only");
+        var restored = DeliveryProgress.Day.read(day.date,new JSONObject(json));
+        check(restored.paused() && restored.metrics(START+8*M,true).equals(before), "restart keeps pause and ledger");
+        check(restored.resume(START+10*M), "resume closes rest interval");
+        var after = new DeliveryProgress.Watch();
+        stable(after,restored,resting,10);
+        var resumed = route(24,30);
+        stable(after,restored,resumed,12);
+        var metrics = restored.metrics(START+12*M,true);
+        check(metrics.completed() == 6 && metrics.workingCompleted() == 3 && metrics.workMs() == 5*M
+                && metrics.breakMs() == 5*M && Math.abs(metrics.rate()-36) < .001, "resume rate");
+        check(restored.eta(resumed,START+12*M) == START+52*M, "resume ETA");
+        long previousDay = START - 24 * 60 * M;
+        var other = new DeliveryProgress.Day(DeliveryProgress.date(previousDay));
+        watch = new DeliveryProgress.Watch();
+        stableAt(watch,other,route(100,100),previousDay);
+        stableAt(watch,other,route(99,100),previousDay+2*M);
+        stableAt(watch,other,route(90,100),previousDay+22*M);
+        var period = DeliveryProgress.aggregate(List.of(restored,other),START+22*M);
+        check(period.completed() == 16 && period.workingCompleted() == 13 && period.workMs() == 35*M
+                && Math.abs(period.rate()-13*60.0/35) < .001, "period rates weighted by measured working time");
+        check(DeliveryProgress.firstOfWeek(day.date).getDayOfWeek() == java.time.DayOfWeek.MONDAY, "weekly range");
+    }
+
+    private static void reconciliation() {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,route(122,122),0);
+        day.reconcile(120,null);
+        stable(watch,day,route(1,122),5);
+        check(day.comparison().difference() == null, "no discrepancy during open deliveries");
+        stable(watch,day,sample(false,Map.of()),6);
+        check(!day.finished() && day.comparison().completed() == 121, "vanished last card isn't itself zero");
+        stable(watch,day,route(1,122),7);
+        stable(watch,day,new DeliveryProgress.Sample(Map.of(),false,true),8);
+        check(day.finished() && day.comparison().completed() == 122 && day.comparison().difference() == 2, "verified final zero counts one");
+        check(DeliveryProgressText.comparison(day).equals(List.of("배송출발 120건 · 배송완료 122건 · 차이 +2건",
+                "수량 차이 2건 · 원인 미확인")), "comparison without invented cause");
+        day.reconcile(null,2);
+        check(DeliveryProgressText.comparison(day).contains("배송출발 미전송 상태로 완료 2건"), "separate confirmed cause");
+        check(day.metrics(START+9*M,false).workingCompleted() == 122, "comparison never changes delivery rate");
+        var notRead = day();
+        watch = new DeliveryProgress.Watch();
+        stable(watch,notRead,route(1,1),0);
+        stable(watch,notRead,route(0,1),1);
+        check(notRead.finished() && notRead.comparison().departed() == null
+                && DeliveryProgressText.comparison(notRead).get(0).startsWith("출발 건수 확인 불가"), "missing departure remains unknown");
+        var afterLeave = day();
+        stable(watch = new DeliveryProgress.Watch(),afterLeave,route(1,1),0);
+        watch.suspend();
+        stable(watch,afterLeave,new DeliveryProgress.Sample(Map.of(),false,true),1);
+        check(!afterLeave.finished() && afterLeave.comparison().completed() == 0, "final proof cannot fill a disconnected reading gap");
+    }
+
+    private static void preview(String[] args) throws Exception {
+        var safe = DeliveryProgressPlacement.safe(VIEW,196,729,6);
+        check(DeliveryProgressPlacement.place(safe,146,48,null,null).equals(box(258,202,404,250)), "collapsed default at upper right");
+        check(DeliveryProgressPlacement.place(safe,326,230,null,null).equals(box(78,202,404,432)), "expanded stays clear of controls");
+        check(DeliveryProgressPlacement.place(safe,146,48,-500,900).equals(box(6,675,152,723)), "drag is clamped to the protected gap");
+        check(DeliveryProgressPlacement.place(DeliveryProgressPlacement.safe(VIEW,702,729,6),146,48,null,null) == null, "hide if no safe gap");
+        if (args.length == 0) return;
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,sample(false,Map.of(A,z(26,26),B,z(24,null),C,z(26,null))),0);
+        stable(watch,day,sample(false,Map.of(A,z(21,26),B,z(24,null),C,z(26,null))),5);
+        var latest = sample(false,Map.of(A,z(1,26),B,z(24,null),C,z(26,null)));
+        stable(watch,day,latest,44);
+        var text = DeliveryProgressText.banner(day,latest,day.zone(A),"가상 2단지(1)","12시~14시",START+55*M);
+        Files.writeString(Path.of(args[0]), new JSONObject().put("compact",text.compact())
+                .put("details",text.details()).put("gauge",text.gauge()).toString());
+    }
+
+    private static DeliveryProgress.Day day() { return new DeliveryProgress.Day(DeliveryProgress.date(START)); }
+    private static DeliveryProgress.Zone z(int left,Integer initial) { return new DeliveryProgress.Zone(left,initial); }
+    private static DeliveryProgress.Sample route(int left,int initial) { return sample(true,Map.of(A,z(left,initial))); }
+    private static DeliveryProgress.Sample full(int left,int initial) { return sample(true,Map.of(A,z(left,initial),B,z(24,24),C,z(26,26))); }
+    private static DeliveryProgress.Sample sample(boolean all,Map<String,DeliveryProgress.Zone> zones) {
+        return new DeliveryProgress.Sample(zones,all,false);
+    }
+    private static void stable(DeliveryProgress.Watch watch,DeliveryProgress.Day day,DeliveryProgress.Sample sample,long minutes) {
+        stableAt(watch,day,sample,START+minutes*M);
+    }
+    private static void stableAt(DeliveryProgress.Watch watch,DeliveryProgress.Day day,DeliveryProgress.Sample sample,long now) {
+        watch.observe(day,sample,now,now);
+        watch.observe(day,sample,now,now+400);
+    }
+    private static DeliveryProgressReader.Box box(int a,int b,int c,int d) { return new DeliveryProgressReader.Box(a,b,c,d); }
+    private static DeliveryProgressReader.Node text(String text,int a,int b,int c,int d) {
+        return new DeliveryProgressReader.Node(text,box(a,b,c,d),false,false,-1,-1,List.of());
+    }
+    private static DeliveryProgressReader.Node strip(int count, DeliveryProgressReader.Node... nodes) {
+        return new DeliveryProgressReader.Node("",box(5,110,398,208),false,true,count,-1,List.of(nodes));
+    }
+    private static DeliveryProgressReader.Node card(String name,String time,String count,boolean selected,int column,int x) {
+        return new DeliveryProgressReader.Node("",box(x,113,x+112,196),selected,false,-1,column,
+                List.of(text(name,x+3,118,x+110,138),text(time,x+3,142,x+104,160),text(count,x+3,165,x+100,190)));
+    }
+    private static DeliveryProgressReader.Node root(DeliveryProgressReader.Node... nodes) {
+        return new DeliveryProgressReader.Node("",VIEW,false,false,-1,-1,List.of(nodes));
+    }
+    private static void check(boolean success,String message) {
+        if (!success) throw new AssertionError(message);
+        checks++;
+    }
+}
