@@ -168,8 +168,12 @@ public final class BatchPickupActivity extends Activity {
         field.setGravity(android.view.Gravity.TOP);
         field.setHint(mode == ALL ? "여러 건의 접수 문자를 붙여넣으세요." : "접수 문자 한 건을 붙여넣으세요.");
         var editor = ui.dialogField(field);
+        View contentView = editor;
         if (reviewBoundaries) {
+            editor.setOrientation(LinearLayout.VERTICAL);
             field.setMaxLines(6);
+            // Keep the boundary controls above the text when the keyboard reduces the dialog.
+            editor.removeView(field);
             text(editor, "나눌 건의 첫 줄을 선택하거나, 합칠 건 앞의 구분선을 선택하세요.", 13, ui.muted);
             var actions = row(editor);
             var split = button(actions, "여기서 분리", R.drawable.ui_crop, BLUE, ui.tonal, () -> changeBoundary(field, true));
@@ -179,16 +183,23 @@ public final class BatchPickupActivity extends Activity {
                 slot.setMargins(ui.dp(3), ui.dp(4), ui.dp(3), 0);
                 action.setLayoutParams(slot);
             }
+            editor.addView(field, new LinearLayout.LayoutParams(-1, -2));
+            var scrollableEditor = new ScrollView(this);
+            scrollableEditor.addView(editor);
+            contentView = scrollableEditor;
         }
         var dialog = new AlertDialog.Builder(this).setTitle(reviewBoundaries ? "원문 · 분리 및 병합 검토"
                         : mode == ALL ? "전체 문자 붙여넣기" : "문자 개별 추가")
-                .setView(editor).setNegativeButton("닫기", null).setPositiveButton("분석", null).create();
+                .setView(contentView).setNegativeButton("닫기", null).setPositiveButton("분석", null).create();
         inputDialog = dialog;
         inputField = field;
         dialog.setOnDismissListener(box -> {
             session.raw[mode] = field.getText().toString();
             if (inputDialog == dialog) { inputDialog = null; inputField = null; }
         });
+        if (reviewBoundaries && dialog.getWindow() != null)
+            dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             var rules = PickupRuleStore.rules();
