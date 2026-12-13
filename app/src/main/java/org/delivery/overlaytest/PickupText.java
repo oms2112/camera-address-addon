@@ -116,7 +116,7 @@ final class PickupText {
                 + "|(?<mode>선불|현불|착불)\\h+(?:[:：=]\\h*)?(?<fee>" + amount + "))");
         // Aliases are local, so a signed older rule bundle keeps working without a schema change.
         fields = Pattern.compile("(?:" + rules.pattern("FIELD").pattern() + "|(?<![가-힣])(?:"
-                + VALUE_LABEL + "|" + FEE_LABEL + ")(?=\\s|[:：=]|$)[ \\t:：=]*)");
+                + VALUE_LABEL + "|" + FEE_LABEL + "|신선\\h*식품|배송\\h*유형|특화\\h*배송)(?=\\s|[:：=]|$)[ \\t:：=]*)");
         var weights = new java.util.ArrayList<>(rules.context.kilos());
         weights.addAll(rules.context.grams());
         weightPattern = Pattern.compile(WEIGHT.pattern().replace("킬로그램|킬로|키로|kg|그램|g",
@@ -333,7 +333,7 @@ final class PickupText {
 
     private static boolean isCargoLabel(String label) {
         return label.replaceAll("[\\s:：=]", "")
-                .matches("상품명|품목|" + VALUE_LABEL + "|" + FEE_LABEL + "|박스수량|수량|운임구분|결제방식|박스규격|규격|배송요청사항|배송메모");
+                .matches("상품명|품목|" + VALUE_LABEL + "|" + FEE_LABEL + "|박스수량|수량|운임구분|결제방식|박스규격|규격|배송요청사항|배송메모|신선식품|배송유형|특화배송");
     }
 
     private static final Pattern REGION = Pattern.compile(
@@ -1329,6 +1329,18 @@ final class PickupText {
                 if (firstLine(line).matches("선불\\s*/\\s*착불")) return;
                 add(values, uncertain, "운임구분", java.util.Objects.toString(paymentOf(firstLine(line)), "")); return;
             case "박스규격", "규격": add(values, uncertain, "박스 규격", firstLine(line)); return;
+            case "신선식품":
+                add(values, uncertain, "신선식품", switch (firstLine(line).replaceAll("\\h+", "")) {
+                    case "예", "있음", "신선", "신선식품", "사용" -> "예";
+                    case "아니오", "아니요", "없음", "비신선", "미사용" -> "아니오";
+                    default -> "";
+                }); return;
+            case "배송유형", "특화배송":
+                add(values, uncertain, "배송 유형", switch (firstLine(line).replaceAll("\\h+", "")) {
+                    case "일반", "일반배송", "아니오", "아니요", "미사용" -> "일반";
+                    case "특화", "특화배송", "예", "사용" -> "특화";
+                    default -> "";
+                }); return;
             case "배송요청사항", "배송메모":
                 add(values, uncertain, "배송요청사항", raw.split("(?m)^\\s*※", 2)[0].trim()); return;
             default: break;

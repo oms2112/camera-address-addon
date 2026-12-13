@@ -195,6 +195,10 @@ public final class BatchPickupActivity extends Activity {
     }
 
     private void preview(PickupBatchResult result, int mode) {
+        if (result.commonScope() || result.expectedCount() > 0) {
+            commonPreview(result, mode);
+            return;
+        }
         var items = result.items();
         int available = PickupBatch.LIMIT - session.batch.items().size();
         boolean[] checked = new boolean[items.size()];
@@ -236,6 +240,139 @@ public final class BatchPickupActivity extends Activity {
             render();
         });
         if (items.size() > available) notice("최대 20건까지 추가할 수 있습니다. 원문은 유지됩니다.");
+    }
+
+    private void commonPreview(PickupBatchResult result, int mode) {
+        var items = result.items();
+        int available = PickupBatch.LIMIT - session.batch.items().size();
+        String title = result.recipientList() ? "수하인 목록 " + items.size() + "건을 추가할까요?"
+                : "분리된 접수 건 " + items.size() + "건";
+        var sheet = new DashboardSheet(ui, title, R.drawable.ui_people, ui.info, "추가");
+        var summaryCard = sheet.group(sheet.body);
+        summaryCard.setPadding(ui.dp(14), ui.dp(11), ui.dp(14), ui.dp(11));
+        summaryCard.setBackground(ui.shape(ui.tonal, 16, false));
+        String summaryTitle = !result.commonScope() ? "접수 건수 확인"
+                : result.errors().isEmpty() ? "공통 정보 분석 완료" : "공통 정보 확인 필요";
+        var heading = text(summaryCard, summaryTitle, 16, ui.ink);
+        heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        heading.setCompoundDrawablePadding(ui.dp(8));
+        heading.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_people, ui.info, 20), null, null, null);
+        heading.setPadding(0, 0, 0, ui.dp(7));
+        var common = result.common();
+        if (common.containsKey("s이름")) previewPair(summaryCard, "보내는 사람", effectiveCommon(common, "s이름"));
+        if (common.containsKey("s기본주소")) previewPair(summaryCard, "보내는 주소", effectiveCommon(common, "s기본주소"));
+        if (common.containsKey("상품명")) previewPair(summaryCard, "상품명", effectiveCommon(common, "상품명"));
+        previewPair(summaryCard, "박스 수량", unresolvedCommon(items, "박스 수량") ? "확인 필요"
+                : "각 " + effectiveCommon(common, "박스 수량") + "박스");
+        String commonFare = PickupFare.display(effectiveCommon(common, PickupFare.FIELD));
+        previewPair(summaryCard, "운임", unresolvedCommon(items, PickupFare.FIELD) ? "확인 필요" : "각 " + commonFare);
+        if (common.containsKey("화물가액")) previewPair(summaryCard, "화물가액", PickupFare.display(effectiveCommon(common, "화물가액")));
+        for (String key : List.of("운임구분", "박스 규격", "신선식품", "배송 유형", "배송요청사항"))
+            if (common.containsKey(key)) previewPair(summaryCard, key, effectiveCommon(common, key));
+        previewPair(summaryCard, "분석된 접수 건수", items.size() + "건");
+        if (common.entrySet().stream().anyMatch(entry -> !session.batch.common(entry.getKey()).isBlank()
+                && !session.batch.common(entry.getKey()).equals(entry.getValue())))
+            text(summaryCard, "기존 공통 정보가 설정된 항목에는 기존 값이 우선 적용됩니다.", 12, ui.muted);
+        for (String warning : result.errors()) {
+            TextView notice = text(sheet.body, warning, 13, ui.warning);
+            notice.setPadding(0, 0, 0, ui.dp(8));
+        }
+        if (items.size() > available)
+            text(sheet.body, "추가할 " + available + "건 이하를 선택하세요. 초과 원문은 보존됩니다.", 13, ui.warning);
+
+        var footerSummary = new LinearLayout(this);
+        footerSummary.setGravity(Gravity.CENTER_VERTICAL);
+        footerSummary.setPadding(0, ui.dp(5), 0, ui.dp(4));
+        var readyLabel = text(footerSummary, "", 14, GREEN);
+        readyLabel.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        readyLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+        var totalLabel = text(footerSummary, "", 15, ui.ink);
+        totalLabel.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        totalLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+        var add = sheet.configureFooter("원문 편집", () -> { sheet.dismiss(); input(mode); }, BLUE, footerSummary);
+        var checks = new ArrayList<CheckBox>();
+        var statuses = new ArrayList<TextView>();
+        Runnable refresh = () -> {
+            var selected = new ArrayList<PickupBatchItem>();
+            for (int i = 0; i < checks.size(); i++) if (checks.get(i).isChecked()) selected.add(items.get(i));
+            var preview = session.batch.withPreview(selected);
+            int ready = 0;
+            var total = java.math.BigInteger.ZERO;
+            boolean allFareKnown = true;
+            for (int i = 0; i < checks.size(); i++) {
+                var item = items.get(i);
+                boolean complete = preview.issues(item).isEmpty()
+                        && PickupBatchFlow.eligible(PickupBatchFlow.entry(preview, item));
+                statuses.get(i).setText(complete ? "입력 가능" : "확인 필요");
+                statuses.get(i).setTextColor(complete ? GREEN : ui.warning);
+                if (checks.get(i).isChecked()) {
+                    if (complete) ready++;
+                    String fare = PickupFare.digits(preview.get(item, PickupFare.FIELD));
+                    if (!fare.isEmpty()) total = total.add(new java.math.BigInteger(fare));
+                    else allFareKnown = false;
+                }
+            }
+            readyLabel.setText("입력 가능 " + ready + "건" + (ready == selected.size() ? ""
+                    : " · 확인 필요 " + (selected.size() - ready) + "건"));
+            totalLabel.setText(allFareKnown ? PickupFare.display(total.toString()) : "운임 확인 필요");
+            add.setText(selected.size() + "건 추가");
+            add.setEnabled(!selected.isEmpty() && selected.size() <= available);
+            add.setAlpha(add.isEnabled() ? 1f : .45f);
+        };
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
+            var itemRow = row(sheet.body);
+            itemRow.setPadding(0, ui.dp(3), 0, ui.dp(3));
+            var check = checkbox((i + 1) + "번 접수 선택");
+            check.setChecked(items.size() <= available);
+            itemRow.addView(check, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+            checks.add(check);
+            var contact = column();
+            itemRow.addView(contact, new LinearLayout.LayoutParams(0, -2, 1));
+            var name = text(contact, String.format(java.util.Locale.ROOT, "%02d  %s", i + 1, title(item)), 15, ui.ink);
+            name.setTypeface(null, android.graphics.Typeface.BOLD);
+            text(contact, shown(item, "r기본주소"), 12, ui.muted);
+            var state = text(itemRow, "", 11, GREEN);
+            state.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+            state.setPadding(ui.dp(6), 0, 0, 0);
+            statuses.add(state);
+            var divider = new View(this);
+            divider.setBackgroundColor(ui.outline);
+            sheet.body.addView(divider, new LinearLayout.LayoutParams(-1, ui.dp(1)));
+        }
+        for (var check : checks) check.setOnCheckedChangeListener((button, checked) -> refresh.run());
+        refresh.run();
+        sheet.open(() -> {
+            var selected = new ArrayList<PickupBatchItem>();
+            for (int i = 0; i < items.size(); i++) if (checks.get(i).isChecked()) selected.add(items.get(i));
+            if (selected.isEmpty() || !session.batch.add(selected)) {
+                notice("추가할 접수 건을 확인하세요. 원문은 유지됩니다.");
+                return;
+            }
+            if (selected.size() == items.size() && !result.recipientList() && result.errors().isEmpty()) session.raw[mode] = "";
+            sheet.dismiss();
+            render();
+        }, () -> false);
+    }
+
+    private String effectiveCommon(java.util.Map<String, String> imported, String key) {
+        String existing = session.batch.common(key);
+        return existing.isEmpty() ? imported.getOrDefault(key, PickupBatch.DEFAULTS.getOrDefault(key, "")) : existing;
+    }
+
+    private boolean unresolvedCommon(List<PickupBatchItem> items, String key) {
+        return session.batch.common(key).isEmpty() && items.stream().anyMatch(item -> item.sharedUncertain(key));
+    }
+
+    private void previewPair(LinearLayout parent, String label, String value) {
+        var pair = row(parent);
+        pair.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        var caption = text(pair, label, 13, ui.muted);
+        caption.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 2));
+        var view = text(pair, value, 14, ui.ink);
+        view.setGravity(Gravity.END);
+        view.setTypeface(null, android.graphics.Typeface.BOLD);
+        view.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 3));
     }
 
     private void render() {

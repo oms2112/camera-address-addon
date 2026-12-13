@@ -22,6 +22,7 @@ final class DashboardSheet extends Dialog {
     final ScrollView scroll;
     private final LinearLayout panel;
     private final LinearLayout footer;
+    private final Button cancel, complete;
     private Runnable save = () -> {};
     private java.util.function.BooleanSupplier dirty = () -> false;
 
@@ -62,13 +63,21 @@ final class DashboardSheet extends Dialog {
         footer = new LinearLayout(ui.activity);
         footer.setPadding(0, ui.dp(6), 0, 0);
         panel.addView(footer);
-        Button cancel = button("취소", ui.ink, ui.tonal, this::requestClose);
+        cancel = button("취소", ui.ink, ui.tonal, this::requestClose);
         var cancelSize = new LinearLayout.LayoutParams(0, -2, 1);
         cancelSize.setMarginEnd(ui.dp(8));
         footer.addView(cancel, cancelSize);
-        Button complete = button(completeLabel, Color.WHITE, DashboardUi.NAVY, () -> save.run());
+        complete = button(completeLabel, Color.WHITE, DashboardUi.NAVY, () -> save.run());
         footer.addView(complete, new LinearLayout.LayoutParams(0, -2, 2));
         panel.requestFocus();
+    }
+
+    Button configureFooter(String secondaryLabel, Runnable secondary, int primaryFill, View summary) {
+        cancel.setText(secondaryLabel);
+        cancel.setOnClickListener(view -> secondary.run());
+        ui.action(complete, Color.WHITE, primaryFill, false);
+        panel.addView(summary, panel.indexOfChild(footer), new LinearLayout.LayoutParams(-1, -2));
+        return complete;
     }
 
     void open(Runnable save, java.util.function.BooleanSupplier dirty) {

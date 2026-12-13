@@ -21,6 +21,7 @@ public final class BatchPickupFixtures {
         verifyMoneyBoundaries(rules, parser);
         verifyFreightLabels(rules, parser);
         verifyUnlabeledFive(rules, parser);
+        verifyNaturalCommon(rules, parser);
         for (int count : new int[]{2, 20, 21}) {
             var shared = parser.parse(group(count, true, false), false);
             check(shared.errors().isEmpty() && shared.items().size() == count && shared.confirmationRequired(), "shared " + count);
@@ -410,6 +411,96 @@ public final class BatchPickupFixtures {
         check("서류".equals(PickupText.parse(documentOnly, rules).fields().get("상품명"))
                 && "서류".equals(parser.parse(documentOnly, false).items().get(0).local("상품명")),
                 "a strongly identified recipient can have a standalone cargo noun without a fare");
+    }
+
+    private static void verifyNaturalCommon(PickupRules rules, BatchPickupParser parser) {
+        String common = "5건 전부 옷이고 보내는 사람은 가상김민수입니다.\n010-0000-9300\n경기도 시흥시 시청로 20";
+        String[] recipients = new String[5];
+        for (int i = 0; i < 5; i++) {
+            recipients[i] = "가상수하" + NAMES.charAt(i) + " 님 " + phone(40 + i)
+                    + "\n서울 중구 예시로 " + (100 + i) + " 201호";
+        }
+        String rows = String.join("\n---\n", recipients);
+        for (String source : List.of(common + "\n---\n" + rows, rows + "\n---\n" + common,
+                recipients[0] + "\n---\n" + common + "\n---\n" + String.join("\n---\n", java.util.Arrays.copyOfRange(recipients, 1, 5)),
+                PickupImportText.normalized(common + "\n" + String.join("\n", recipients)))) {
+            var parsed = parser.parse(source, false);
+            check(parsed.items().size() == 5, "common sender is not an order, got " + parsed.items().size());
+            check(parsed.expectedCount() == 5 && parsed.errors().isEmpty(), "source count matches extracted rows");
+            check(parsed.common().get("s이름").equals("가상김민수") && parsed.common().get("상품명").equals("옷"),
+                    "common sender and goods are presented separately");
+            var batch = new PickupBatch();
+            check(batch.add(parsed.items()), "common rows added");
+            check(batch.selectedReady() == 5, "five complete rows under inherited sender");
+            int total = 0;
+            for (int i = 0; i < 5; i++) {
+                var item = batch.items().get(i);
+                var single = PickupText.parse(recipients[i], rules);
+                check(!item.explicit("s이름") && batch.get(item, "s이름").equals("가상김민수")
+                        && batch.get(item, "s전화번호1").equals("01000009300")
+                        && batch.get(item, "s기본주소").equals("경기 시흥시 시청로 20"), "shared sender fields");
+                for (String key : List.of("r이름", "r전화번호1", "r기본주소", "r상세주소"))
+                    check(single.fields().get(key).equals(batch.get(item, key)), "recipient parity " + key);
+                check(batch.get(item, "상품명").equals("옷") && batch.get(item, "박스 수량").equals("1")
+                        && batch.get(item, "화물가액").equals("400000") && batch.get(item, "운임").equals("4000"),
+                        "count is not quantity and missing fields use defaults");
+                check(batch.duplicate(item).isEmpty(), "no duplicate");
+                total += Integer.parseInt(batch.get(item, "운임"));
+            }
+            check(total == 20000, "exact default total");
+        }
+        var rich = parser.parse("""
+                다섯 건 모두 생활용품입니다.
+                보내는 분은 아래 정보로 동일합니다.
+                가상관리자 010-0000-9301
+                경기 시흥시 예시로 23
+                상세주소: 1층 관리실
+                택배비는 모두 4천원입니다.
+                화물가액은 건당 5만원입니다.
+                모두 선불입니다.
+                각 2박스입니다.
+                공통 박스 규격: 5kg 110cm 이하
+                신선식품은 모두 예입니다.
+                배송 유형은 모두 특화입니다.
+                배송요청사항은 모두 문 앞에 놔주세요.
+                ---
+                """ + rows, false);
+        check(rich.items().size() == 5 && rich.errors().isEmpty(), "natural shared fields heading");
+        for (String[] pair : new String[][]{{"s이름","가상관리자"},{"s상세주소","1층 관리실"},{"상품명","생활용품"},
+                {"운임","4000"},{"화물가액","50000"},{"운임구분","선불"},{"박스 수량","2"},{"박스 규격","5kg 110cm 이하"},
+                {"신선식품","예"},{"배송 유형","특화"},{"배송요청사항","문 앞에 놔주세요."}})
+            check(pair[1].equals(rich.common().get(pair[0])), "natural shared field " + pair[0]);
+
+        var override = parser.parse(common + "\n---\n보내는 사람: 가상개별\n010-0000-9499\n경기 시흥시 예시로 75\n"
+                + "받는 사람:\n" + recipients[0] + "\n상품명: 개별장갑\n---\n" + recipients[1], false);
+        var mixed = new PickupBatch();
+        mixed.add(override.items());
+        check(override.items().size() == 2 && override.errors().stream().anyMatch(error -> error.contains("5건") && error.contains("2건")),
+                "declared count mismatches are explained without dropping or adding rows");
+        check(mixed.get(mixed.items().get(0), "s이름").equals("가상개별")
+                && mixed.get(mixed.items().get(0), "상품명").equals("개별장갑")
+                && mixed.get(mixed.items().get(1), "s이름").equals("가상김민수"), "individual values beat inherited ones");
+        mixed.items().get(1).edit("상품명", "직접 수정 상품");
+        mixed.setCommon("상품명", "변경 공통 상품");
+        check(mixed.get(mixed.items().get(1), "상품명").equals("직접 수정 상품"), "manual edit unaffected");
+
+        var conflicts = parser.parse("상품은 모두 옷입니다.\n전부 의류입니다.\n모두 선불입니다.\n전부 착불입니다.\n---\n" + rows, false);
+        var checked = new PickupBatch();
+        checked.add(conflicts.items());
+        check(!conflicts.errors().isEmpty() && conflicts.items().size() == 5
+                && !conflicts.common().containsKey("상품명") && !conflicts.common().containsKey("운임구분")
+                && checked.get(checked.items().get(0), "운임구분").isEmpty(), "conflicting common fields are not guessed");
+        checked.setCommon("운임구분", "착불");
+        check(checked.get(checked.items().get(0), "운임구분").equals("착불"), "confirmed common choice resolves conflict");
+        var addressOnly = parser.parse("모두 같은 주소에서 보냅니다.\n경기도 시흥시 시청로 20\n---\n" + rows, false);
+        check(addressOnly.items().size() == 5 && "경기 시흥시 시청로 20".equals(addressOnly.common().get("s기본주소")),
+                "unambiguous shared address without a fabricated name");
+        var missing = parser.parse("발송인은 전부 동일합니다.\n---\n" + rows, false);
+        check(missing.items().size() == 5 && !missing.errors().isEmpty() && !missing.common().containsKey("s이름"),
+                "reference to a sender without values needs review");
+        var notSender = parser.parse("발송인은 전부 동일합니다.\n" + rows, false);
+        check(notSender.items().size() == 5 && !notSender.common().containsKey("s이름") && !notSender.errors().isEmpty(),
+                "a generic same-sender reference does not consume a recipient without a separator");
     }
 
     private static void verifyFareAndAddress() {

@@ -2,6 +2,8 @@ package org.delivery.overlaytest;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 final class BatchPickupParser {
@@ -21,8 +23,11 @@ final class BatchPickupParser {
         if (source.isBlank()) return new PickupBatchResult(List.of(), List.of("문자를 입력하세요."), false);
         if (source.length() > 240_000)
             return new PickupBatchResult(List.of(), List.of("원문이 너무 깁니다. 일부를 선택해 따로 분석해 주세요."), true);
-        String[] blocks = SEPARATOR.split(source);
-        boolean separated = SEPARATOR.matcher(source).find();
+        var shared = single ? new PickupBatchCommon.Result(source, Map.of(), Set.of(), List.of(), 0, false)
+                : new PickupBatchCommon(rules, SEPARATOR).split(source);
+        errors.addAll(shared.warnings());
+        String[] blocks = SEPARATOR.split(shared.recipients());
+        boolean separated = SEPARATOR.matcher(shared.recipients()).find();
         boolean recipientList = false;
         for (String block : blocks) {
             if (block.isBlank()) continue;
@@ -46,12 +51,20 @@ final class BatchPickupParser {
                 var result = PickupText.parse(segment.text(), rules);
                 var item = new PickupBatchItem(result, segment.sharedSender());
                 if (result.ambiguousParties() || !item.hasAnalysis()) errors.add("송수하인 또는 접수 건을 구분할 수 없습니다. 원문을 확인하세요.");
+                else if (!single && result.fields().keySet().stream().anyMatch(key -> key.startsWith("s"))
+                        && result.fields().keySet().stream().noneMatch(key -> key.startsWith("r"))) {
+                    errors.add("수하인 없이 보내는 사람만 있는 영역은 별도 접수 건으로 만들지 않았습니다. 공통 정보인지 원문을 확인하세요.");
+                }
                 else items.add(item);
             }
         }
+        for (var item : items) item.inheritImport(shared.values(), shared.uncertain());
+        if (shared.expected() > 0 && shared.expected() != items.size())
+            errors.add("원문에 명시된 " + shared.expected() + "건과 분석된 " + items.size() + "건이 다릅니다. 원문을 확인하세요.");
         if (single && items.size() != 1) errors.add("개별 추가에는 접수 문자 한 건만 넣어 주세요.");
         if (items.isEmpty() && errors.isEmpty()) errors.add("분석할 접수 정보가 없습니다.");
-        return new PickupBatchResult(List.copyOf(items), List.copyOf(errors), !single || !errors.isEmpty(), recipientList);
+        return new PickupBatchResult(List.copyOf(items), List.copyOf(new java.util.LinkedHashSet<>(errors)),
+                !single || !errors.isEmpty(), recipientList, shared.values(), shared.expected(), shared.scoped());
     }
 
     private record Boundary(int offset, boolean sender) {}

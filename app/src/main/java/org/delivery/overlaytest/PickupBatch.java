@@ -16,6 +16,13 @@ final class PickupBatch {
     private final Map<String, String> common = new LinkedHashMap<>();
 
     List<PickupBatchItem> items() { return List.copyOf(items); }
+    PickupBatch withPreview(List<PickupBatchItem> additions) {
+        var preview = new PickupBatch();
+        preview.common.putAll(common);
+        preview.items.addAll(items);
+        preview.items.addAll(additions);
+        return preview;
+    }
     boolean add(List<PickupBatchItem> additions) {
         if (items.size() + additions.size() > LIMIT) return false;
         items.addAll(additions);
@@ -37,6 +44,7 @@ final class PickupBatch {
         if (item.explicit(key)) return item.local(key);
         if (item.uncertain(key)) return "";
         if (common.containsKey(key)) return common.get(key);
+        if (item.sharedUncertain(key)) return "";
         String shared = item.shared(key);
         return shared.isEmpty() ? DEFAULTS.getOrDefault(key, "") : shared;
     }
@@ -44,6 +52,7 @@ final class PickupBatch {
         if (item.uncertain(key)) return "확인 필요";
         if (item.explicit(key)) return item.local(key).isEmpty() ? "개별 · 비움" : item.manual(key) ? "개별 · 직접 수정" : "개별 · 문자 분석";
         if (common.containsKey(key)) return "공통";
+        if (item.sharedUncertain(key)) return "확인 필요";
         if (!item.shared(key).isEmpty()) return "공통 · 문자 분석";
         return DEFAULTS.containsKey(key) ? "기본값" : "미입력";
     }
@@ -68,13 +77,13 @@ final class PickupBatch {
                 String key = side + field, value = get(item, key);
                 boolean required = field.equals("이름") || field.equals("전화번호1") || field.equals("기본주소");
                 PickupAddress.Key address = field.equals("기본주소") ? PickupAddress.parse(value) : null;
-                if (item.uncertain(key) || required && value.isBlank()
+                if (needsReview(item, key) || required && value.isBlank()
                         || field.equals("기본주소") && (address == null || address.province().isEmpty())
                         || field.startsWith("전화번호") && !value.isEmpty() && PickupText.normalizedPhone(value).isEmpty())
                     issues.add(prefix + field);
             }
         }
-        for (String key : CARGO) if (item.uncertain(key)) issues.add(key);
+        for (String key : CARGO) if (needsReview(item, key)) issues.add(key);
         String name = get(item, "상품명");
         if (name.isBlank() || name.length() > 20) issues.add("상품명");
         if (!PickupFare.validDeclaredValue(get(item, "화물가액"))) issues.add("화물가액");
@@ -88,6 +97,9 @@ final class PickupBatch {
         if (!get(item, "화물중량").matches("(?:[0-9]{1,6}(?:\\.[0-9]{1,6})?)?")) issues.add("화물중량");
         if (!duplicate(item).isEmpty()) issues.add("중복 후보");
         return List.copyOf(new java.util.LinkedHashSet<>(issues));
+    }
+    private boolean needsReview(PickupBatchItem item, String key) {
+        return item.uncertain(key) || !item.explicit(key) && !common.containsKey(key) && item.sharedUncertain(key);
     }
     long selectedReady() { return items.stream().filter(item -> item.selected && issues(item).isEmpty()).count(); }
 }
