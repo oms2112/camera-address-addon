@@ -2,7 +2,9 @@ param(
     [string]$JavaBin = "",
     [Parameter(Mandatory=$true)][string]$JsonJar,
     [string]$LiveBundle = "",
-    [string]$StagingBundle = ""
+    [string]$StagingBundle = "",
+    [string]$ReviewSource = "",
+    [string]$ReviewExpected = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,6 +14,11 @@ if ($LiveBundle) { $LiveBundle = (Resolve-Path -LiteralPath $LiveBundle).Path }
 if ($StagingBundle) { $StagingBundle = (Resolve-Path -LiteralPath $StagingBundle).Path }
 $java = if ($JavaBin) { Join-Path $JavaBin 'java.exe' } else { 'java' }
 $javac = if ($JavaBin) { Join-Path $JavaBin 'javac.exe' } else { 'javac' }
+if ([bool]$ReviewSource -ne [bool]$ReviewExpected) { throw 'Specify -ReviewSource and -ReviewExpected together.' }
+if ($ReviewSource) {
+    $ReviewSource = (Resolve-Path -LiteralPath $ReviewSource).Path
+    $ReviewExpected = (Resolve-Path -LiteralPath $ReviewExpected).Path
+}
 $output = Join-Path $repo 'build/host-pickup-fixtures'
 New-Item -Path $output -ItemType Directory -Force | Out-Null
 $cp = "$output$([IO.Path]::PathSeparator)$dependencies"
@@ -20,7 +27,8 @@ $classes = @('PickupText','PickupRules','PickupRulePatterns','PickupRuleManifest
     'PickupBatchCommon','PickupRecipientList','PickupImportText','PickupBatch','PickupBatchItem',
     'PickupBatchResult','PickupAddress','PickupRegions','PickupFare','PickupBatchRunState','PickupRuleSignature','PickupCargoDraft')
 $production = $classes | ForEach-Object { Join-Path $source "$_.java" }
-$tests = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*Fixtures.java' -File | ForEach-Object FullName
+$tests = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*Fixtures.java' -File | ForEach-Object FullName)
+$tests += Join-Path $PSScriptRoot 'PickupReviewReplay.java'
 & $javac -encoding UTF-8 -cp $cp -d $output @production @tests
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
@@ -38,6 +46,7 @@ Check-Fixtures 'PickupIntegratedFixtures' @($bundled)
 Check-Fixtures 'PickupFollowupFixtures' @($bundled)
 Check-Fixtures 'PickupCargoDraftFixtures'
 Check-Fixtures 'BatchPickupRunFixtures'
+if ($ReviewSource) { Check-Fixtures 'PickupReviewReplay' @($bundled, $ReviewSource, $ReviewExpected) }
 foreach ($channel in @(@($LiveBundle, 'parser-live'), @($StagingBundle, 'parser-staging'))) {
     if (!$channel[0]) { continue }
     Write-Output "[$($channel[1]) signed bundle]"
@@ -45,6 +54,7 @@ foreach ($channel in @(@($LiveBundle, 'parser-live'), @($StagingBundle, 'parser-
     Check-Fixtures 'BatchPickupFixtures' @($channel[0])
     Check-Fixtures 'PickupIntegratedFixtures' @($channel[0])
     Check-Fixtures 'PickupFollowupFixtures' @($channel[0])
+    if ($ReviewSource) { Check-Fixtures 'PickupReviewReplay' @($channel[0], $ReviewSource, $ReviewExpected) }
 }
 if ($failures.Count) {
     Write-Output ('Failed suites: ' + ($failures -join '; '))

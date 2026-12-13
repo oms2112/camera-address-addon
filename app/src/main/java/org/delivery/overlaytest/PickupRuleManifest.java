@@ -48,6 +48,11 @@ final class PickupRuleManifest {
         }
     }
 
+    String displayFingerprint() throws Exception {
+        return files.getJSONObject(PARSER).getString("sha256").substring(0, 12) + " / "
+                + files.getJSONObject(ADDRESS).getString("sha256").substring(0, 12);
+    }
+
     void verify(String name, byte[] bytes) throws Exception {
         PickupRules.require(bytes.length <= PickupRules.MAX_FILE_BYTES);
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);

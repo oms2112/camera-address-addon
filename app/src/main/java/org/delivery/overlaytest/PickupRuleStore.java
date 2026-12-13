@@ -103,6 +103,21 @@ final class PickupRuleStore {
         if (active != null || bundled != null) return "문자 분석 규칙 " + version() + " · 배포일 " + date();
         return loaded ? "문자 분석 규칙을 읽지 못했습니다." : "문자 분석 규칙 확인 중…";
     }
+    static String buildInfo() {
+        String channel = "규칙 채널 " + BuildConfig.PARSER_RULES_REF;
+        if (active == null && bundled == null)
+            return channel + (loaded ? "\n적용 규칙 미확인" : "\n적용 규칙 확인 중…");
+        try {
+            Snapshot snapshot = current();
+            String provenance = snapshot.signature == null ? "내장" : "서명된 원격 규칙";
+            return channel + "\n적용 규칙 v" + snapshot.manifest.version + " · " + provenance
+                    + " · 스키마 " + snapshot.manifest.schema
+                    + "\n규칙 해시(문자 / 주소) " + snapshot.manifest.displayFingerprint();
+        } catch (Exception unavailable) {
+            return channel + "\n적용 규칙 미확인";
+        }
+    }
+
     static void observe(Runnable listener) { observers.add(listener); }
     static void unobserve(Runnable listener) { observers.remove(listener); }
     private static void notifyObservers() {

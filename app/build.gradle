@@ -1,6 +1,18 @@
 plugins { id 'com.android.application' version '8.9.1' }
 def updateRepository = providers.gradleProperty('updateRepository').orElse('').get()
 def parserRulesRef = providers.gradleProperty('parserRulesRef').orElse('parser-live').get()
+def sourceCommit = 'unknown'
+try {
+    def sha = providers.exec {
+        workingDir rootProject.projectDir
+        commandLine 'git', 'rev-parse', '--verify', 'HEAD'
+        ignoreExitValue = true
+    }.standardOutput.asText.get().trim()
+    if (sha ==~ /[0-9a-f]{40}/) sourceCommit = sha
+} catch (Exception unavailable) {
+    // Source ZIPs or build images without Git can still produce an APK.
+}
+def buildTimeUtc = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()
 def developerRelease = parserRulesRef == 'parser-staging' && providers.gradleProperty('pickupNodeProbe').isPresent()
 if (!(parserRulesRef in ['parser-live', 'parser-staging'])) {
     throw new GradleException('parserRulesRef must be parser-live or parser-staging')
@@ -25,6 +37,8 @@ android {
         buildConfigField 'boolean', 'PICKUP_NODE_PROBE', developerRelease.toString()
         buildConfigField 'String', 'UPDATE_REPOSITORY', '"' + updateRepository + '"'
         buildConfigField 'String', 'PARSER_RULES_REF', '"' + parserRulesRef + '"'
+        buildConfigField 'String', 'SOURCE_COMMIT', '"' + sourceCommit + '"'
+        buildConfigField 'String', 'BUILD_TIME_UTC', '"' + buildTimeUtc + '"'
     }
     buildTypes {
         debug {

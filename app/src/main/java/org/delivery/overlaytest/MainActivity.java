@@ -387,11 +387,20 @@ public final class MainActivity extends Activity {
     }
 
     private void showAppInfo() {
-        new AlertDialog.Builder(this).setTitle(R.string.app_name).setIcon(R.drawable.ic_brand_badge)
-                .setMessage(getString(R.string.app_name_en) + "\n" + getString(R.string.app_description)
-                        + "\n\n" + getString(R.string.app_unofficial) + "\n\n버전 " + BuildConfig.VERSION_NAME
-                        + " (" + BuildConfig.VERSION_CODE + ")")
-                .setPositiveButton("닫기", null).show();
+        String source = BuildConfig.SOURCE_COMMIT.matches("[0-9a-f]{40}")
+                ? BuildConfig.SOURCE_COMMIT.substring(0, 12) : "미확인";
+        String heading = getString(R.string.app_name_en) + "\n" + getString(R.string.app_description)
+                + "\n\n" + getString(R.string.app_unofficial) + "\n\n버전 " + BuildConfig.VERSION_NAME
+                + " (" + BuildConfig.VERSION_CODE + ")"
+                + "\n빌드 " + BuildConfig.BUILD_TIME_UTC.replace("T", " ").replace("Z", " UTC")
+                + "\n소스 커밋 " + source;
+        var info = new AlertDialog.Builder(this).setTitle(R.string.app_name).setIcon(R.drawable.ic_brand_badge)
+                .setMessage(heading + "\n\n" + PickupRuleStore.buildInfo())
+                .setPositiveButton("닫기", null).create();
+        Runnable refresh = () -> info.setMessage(heading + "\n\n" + PickupRuleStore.buildInfo());
+        info.setOnDismissListener(dialog -> PickupRuleStore.unobserve(refresh));
+        PickupRuleStore.observe(refresh);
+        info.show();
     }
 
     private void addManagementAndSupport(LinearLayout body) {
