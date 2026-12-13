@@ -31,6 +31,11 @@ final class DeliveryProgressText {
         return new Banner(State.WAITING, WAITING, List.of(FIRST_DELIVERY_HINT), null, "", "", "", null);
     }
 
+    static Banner unreadable(boolean paused) {
+        return new Banner(paused ? State.PAUSED : State.ACTIVE, paused ? "일시정지 · 갱신 대기" : "갱신 대기",
+                List.of("구역 카드의 남은 수량을 확인하지 못했어요."), null, "", "", "", null);
+    }
+
     static Banner checking(DeliveryProgress.Day day, DeliveryProgress.Sample sample, long now) {
         if (!day.paused() && !day.hasFirstDelivery() && !day.hasKnownRemaining()
                 && sample.zones().values().stream().noneMatch(zone -> zone.remaining() > 0)) return waiting();

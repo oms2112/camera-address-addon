@@ -37,6 +37,7 @@ final class DeliveryProgressBanner {
     private Integer x, y;
     private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
     private boolean installed;
+    private boolean compactOnly;
 
     DeliveryProgressBanner(Context context) {
         this.context = context;
@@ -44,7 +45,9 @@ final class DeliveryProgressBanner {
     }
 
     void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop) {
-        safe = DeliveryProgressPlacement.safe(viewport, headerBottom, controlsTop, dp(6));
+        compactOnly = controlsTop < 0;
+        int bottom = compactOnly ? DeliveryProgressPlacement.compactFallbackBottom(viewport, headerBottom) : controlsTop;
+        safe = DeliveryProgressPlacement.safe(viewport, headerBottom, bottom, dp(6));
         if (safe == null || safe.height() < dp(48) || safe.width() < dp(130)) { hide(); return; }
         this.data = data;
         if (window == null) makeView();
@@ -94,6 +97,7 @@ final class DeliveryProgressBanner {
         arrow.setColorFilter(INK);
         header.addView(arrow, new LinearLayout.LayoutParams(dp(18), dp(18)));
         header.setOnClickListener(view -> {
+            if (compactOnly) return;
             expansion.toggle();
             apply();
         });
@@ -163,7 +167,7 @@ final class DeliveryProgressBanner {
     private void apply() {
         if (window == null || safe == null || data == null) return;
         int headerHeight = Math.max(dp(48), (int) Math.ceil(compact.getPaint().getFontSpacing()) + dp(12));
-        boolean showDetails = expansion.shownExpanded() && safe.height() >= headerHeight + dp(30);
+        boolean showDetails = !compactOnly && expansion.shownExpanded() && safe.height() >= headerHeight + dp(30);
         int color = switch (data.state()) {
             case WAITING -> WAITING;
             case PAUSED -> PAUSED;
@@ -173,7 +177,7 @@ final class DeliveryProgressBanner {
         boolean showGauge = !showDetails && data.state() == DeliveryProgressText.State.ACTIVE;
         String title = showDetails ? data.expandedTitle() : data.compact();
         int needed = Math.max(dp(146), (int) Math.ceil(compact.getPaint().measureText(title))
-                + dp(showGauge ? 70 : 54));
+                + dp((showGauge ? 70 : 54) - (compactOnly ? 18 : 0)));
         int width = Math.min(safe.width(), showDetails ? dp(326) : needed);
         header.getLayoutParams().height = Math.min(headerHeight, safe.height());
         background.setColor(showDetails ? 0xFFFFFFFF : 0xF2FFFFFF);
@@ -181,7 +185,9 @@ final class DeliveryProgressBanner {
         compact.setTextColor(color);
         compact.setPadding(showGauge ? dp(8) : 0, 0, dp(6), 0);
         header.setContentDescription(showDetails ? title + " · " + data.compact() + " · 배너 접기"
-                : data.compact() + " · 배너 펼치기");
+                : compactOnly ? data.compact() : data.compact() + " · 배너 펼치기");
+        header.setClickable(!compactOnly);
+        arrow.setVisibility(compactOnly ? View.GONE : View.VISIBLE);
         arrow.setColorFilter(color);
         arrow.setRotation(showDetails ? 180 : 0);
         gauge.value = data.gauge();

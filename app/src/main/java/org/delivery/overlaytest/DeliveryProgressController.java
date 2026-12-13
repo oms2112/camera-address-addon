@@ -55,16 +55,18 @@ final class DeliveryProgressController {
             for (var window : windows) {
                 if (window.getId() == currentWindow) { route = window; break; }
             }
-            if (route == null) return !windows.isEmpty();
+            // The active delivery root can be available while the window list is between updates.
+            // Absence from that list alone does not establish that something is covering it.
+            if (route == null) return false;
             var bounds = windowBounds(route);
             for (var window : windows) {
                 if (window.getLayer() <= route.getLayer()) continue;
                 int type = window.getType();
-                // The shade can grow over the route before taking focus. Small status/navigation
-                // bars fail the geometric overlap test, as do our accessibility overlays by type.
-                boolean canCover = type == AccessibilityWindowInfo.TYPE_SYSTEM
-                        || type == AccessibilityWindowInfo.TYPE_APPLICATION && (window.isActive() || window.isFocused());
-                if (canCover && DeliveryProgressPlacement.coversDelivery(bounds, windowBounds(window))) return true;
+                // A full-size inactive system window can exist behind a collapsed shade.
+                // Require a foreground signal as well as overlap before hiding the banner.
+                if ((type == AccessibilityWindowInfo.TYPE_SYSTEM || type == AccessibilityWindowInfo.TYPE_APPLICATION)
+                        && DeliveryProgressPlacement.isForegroundCover(bounds, windowBounds(window),
+                        window.isActive(), window.isFocused())) return true;
             }
             return false;
         } finally {
@@ -118,7 +120,11 @@ final class DeliveryProgressController {
             var result = watch.observe(day, sample, now, uptime);
             if (result.changed()) store.save(day);
             if (!result.stable()) {
-                if (reading.cards().isEmpty()) banner.hide();
+                if (reading.cards().isEmpty()) {
+                    if (reading.headerBottom() < 0) banner.hide();
+                    else banner.show(DeliveryProgressText.unreadable(day.paused()),
+                            viewport, reading.headerBottom(), reading.controlsTop());
+                }
                 else banner.show(DeliveryProgressText.checking(day, sample, now),
                         viewport, reading.headerBottom(), reading.controlsTop());
                 return;

@@ -51,18 +51,31 @@ final class DeliveryProgressReader {
         if (strips.isEmpty()) findHeaderCards(root, root, viewport, strips);
         strips.sort(Comparator.comparingInt(s -> s.cards().get(0).box().top()));
         boolean explicitZero = containsAbove(root, ZERO, viewport.top() + viewport.height() / 3);
-        if (strips.isEmpty()) return new Reading(List.of(), false, explicitZero, -1, -1);
+        if (strips.isEmpty()) return unreadable(root, viewport, explicitZero);
         Strip strip = strips.get(0);
         var cards = strip.cards();
         int bottom = cards.stream().mapToInt(c -> c.box().bottom()).max().orElse(-1);
         // If two independent strips compete for the same position, neither owns the aggregate.
         if (strips.size() > 1 && strips.get(1).cards().get(0).box().top() <= bottom
                 && !cards.equals(strips.get(1).cards()))
-            return new Reading(List.of(), false, false, -1, -1);
+            return unreadable(root, viewport, false);
         var controlKinds = new HashSet<Integer>();
         int top = controlsTop(root, null, bottom, viewport, controlKinds);
         int header = Math.max(bottom, headerBottom(root, bottom, viewport, null));
         return new Reading(cards, strip.entire(), explicitZero, header, controlKinds.size() == 3 ? top : -1);
+    }
+
+    private static Reading unreadable(Node root, Box viewport, boolean explicitZero) {
+        // Recognize the filter/sort block without treating unparsed cards or list rows as quantities.
+        var controls = new HashSet<String>();
+        int minTop = viewport.top() + viewport.height() / 9;
+        int maxBottom = viewport.top() + viewport.height() * 2 / 5;
+        int header = headerControls(root, viewport, minTop, maxBottom, controls);
+        if (!controls.contains("구분") || !controls.contains("구역") || controls.size() < 3)
+            return new Reading(List.of(), false, explicitZero, -1, -1);
+        var footer = new HashSet<Integer>();
+        int top = controlsTop(root, null, header, viewport, footer);
+        return new Reading(List.of(), false, explicitZero, header, footer.size() == 3 ? top : -1);
     }
 
     static Reconciliation reconciliation(Node root) {
@@ -203,26 +216,41 @@ final class DeliveryProgressReader {
     private static int quantity(String text) { return Integer.parseInt(text.replace(",", "")); }
 
     private static int headerBottom(Node node, int after, Box viewport, Set<String> found) {
-        String label = node.text().replaceAll("\\s+", "");
-        int result = after;
         int limit = Math.min(viewport.top() + viewport.height() / 2, after + viewport.height() / 6);
-        if (node.box().top() >= after && node.box().bottom() <= limit
+        return headerControls(node, viewport, after, limit, found);
+    }
+
+    private static int headerControls(Node node, Box viewport, int minTop, int maxBottom, Set<String> found) {
+        String label = node.text().replaceAll("\\s+", "");
+        int result = minTop;
+        if (node.box().top() >= minTop && node.box().bottom() <= maxBottom
                 && node.box().visibleIn(viewport) && HEADER_CONTROL.matcher(label).matches()) {
             if (found != null) found.add(label);
             result = node.box().bottom();
         }
-        for (Node child : node.children()) result = Math.max(result, headerBottom(child, after, viewport, found));
+        for (Node child : node.children())
+            result = Math.max(result, headerControls(child, viewport, minTop, maxBottom, found));
         return result;
+    }
+
+    private static int controlKind(String label) {
+        return label.matches("사진(?:촬영)?[/·]?서명|사진촬영") ? 1 : label.matches("(?:바코드)?스캔") ? 2
+                : label.matches("전송(?:\\(?[0-9]+(?:건)?\\)?)?|배달완료전송") ? 3 : 0;
     }
 
     private static int controlsTop(Node node, Box parent, int after, Box viewport, Set<Integer> kinds) {
         String label = node.text().replaceAll("\\s+", "");
-        int kind = label.matches("사진(?:촬영)?[/·]?서명|사진촬영") ? 1 : label.matches("(?:바코드)?스캔") ? 2
-                : label.matches("전송(?:\\(?[0-9]+(?:건)?\\)?)?|배달완료전송") ? 3 : 0;
+        int kind = controlKind(label);
+        // A WebView may expose the bottom bar's whole content description as one node.
+        boolean merged = label.matches("(?:지도[·,|]?문자[·,|]?)?사진(?:촬영)?[/·]?서명[·,|]?"
+                + "(?:바코드)?스캔[·,|]?(?:배달완료)?전송(?:\\(?[0-9]+(?:건)?\\)?)?")
+                && node.box().width() * 2L > viewport.width()
+                && node.box().top() >= viewport.top() + viewport.height() * 3 / 4;
         int result = Integer.MAX_VALUE;
-        if (kind != 0 && node.box().top() > after && node.box().top() >= viewport.top() + viewport.height() / 2
+        if ((kind != 0 || merged) && node.box().top() > after && node.box().top() >= viewport.top() + viewport.height() / 2
                 && node.box().visibleIn(viewport)) {
-            kinds.add(kind);
+            if (merged) { kinds.add(1); kinds.add(2); kinds.add(3); }
+            else kinds.add(kind);
             result = node.box().top();
             if (parent != null && parent.height() <= viewport.height() / 8 && parent.top() > after
                     && parent.top() <= result && parent.bottom() >= node.box().bottom()

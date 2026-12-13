@@ -15,6 +15,17 @@ final class DeliveryProgressPlacement {
         return width > 0 && height > 0 && width * 2L >= delivery.width() && height * 4L >= delivery.height();
     }
 
+    static boolean isForegroundCover(DeliveryProgressReader.Box delivery, DeliveryProgressReader.Box other,
+                                     boolean active, boolean focused) {
+        return (active || focused) && coversDelivery(delivery, other);
+    }
+
+    /** A verified delivery header can support a compact banner even when no footer labels are exposed. */
+    static int compactFallbackBottom(DeliveryProgressReader.Box screen, int headerBottom) {
+        int mid = screen.top() + screen.height() / 2;
+        return headerBottom >= screen.top() && headerBottom < mid ? mid : -1;
+    }
+
     static DeliveryProgressReader.Box safe(DeliveryProgressReader.Box screen, int cardBottom, int controlsTop, int gap) {
         if (cardBottom < 0 || controlsTop < 0) return null;
         int top = Math.max(screen.top(), cardBottom) + gap;

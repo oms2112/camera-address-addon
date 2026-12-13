@@ -15,12 +15,61 @@ public final class DeliveryProgressFixtures {
 
     public static void main(String[] args) throws Exception {
         extraction();
+        crowdedDeliveryScreen();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
         reconciliation();
         preview(args);
         System.out.println(checks + " delivery progress checks passed");
+    }
+
+    private static void crowdedDeliveryScreen() {
+        var route = box(0,0,410,800);
+        check(!DeliveryProgressPlacement.isForegroundCover(route,route,false,false),
+                "full-size inactive system window does not hide the delivery banner");
+        check(DeliveryProgressPlacement.isForegroundCover(route,box(0,0,410,600),false,true)
+                && DeliveryProgressPlacement.isForegroundCover(route,box(0,0,410,600),true,false),
+                "a focused or active notification shade still hides the banner");
+        check(!DeliveryProgressPlacement.isForegroundCover(route,box(0,0,410,25),true,true),
+                "a small active status bar does not hide the banner");
+        var cards = new DeliveryProgressReader.Node("",box(0,72,410,151),false,true,6,-1,List.of(
+                narrowCard("가상 구역 A",4,0,8), narrowCard("가상 구역 B",5,1,106),
+                narrowCard("가상 구역 C",1,2,204), narrowCard("가상 구역 D",11,3,302),
+                text("다음",404,85,414,101)));
+        var kind = text("구분",8,158,54,177);
+        var zone = text("구역",8,204,53,228);
+        var sort = text("일반정렬 ▼",318,203,398,231);
+        var row = text("가상 배송 목록",0,244,400,680);
+        var headerOnly = DeliveryProgressReader.read(root(cards,kind,zone,sort,row), VIEW);
+        check(headerOnly.cards().size() == 4 && !headerOnly.allZones()
+                && headerOnly.cards().stream().mapToInt(DeliveryProgressReader.Card::remaining).sum() == 21,
+                "four readable cards and clipped fifth remain a partial scope");
+        check(headerOnly.headerBottom() == 231 && headerOnly.controlsTop() == -1,
+                "footer not named in the tree is not manufactured");
+        int bottom = DeliveryProgressPlacement.compactFallbackBottom(VIEW,headerOnly.headerBottom());
+        var safe = DeliveryProgressPlacement.safe(VIEW,headerOnly.headerBottom(),bottom,6);
+        check(DeliveryProgressPlacement.place(safe,146,48,null,null).equals(box(258,237,404,285))
+                && safe.bottom() < 420, "compact fallback stays below cards and away from the footer");
+        check(DeliveryProgressPlacement.compactFallbackBottom(VIEW,420) == -1
+                && DeliveryProgressPlacement.compactFallbackBottom(VIEW,-1) == -1,
+                "no compact fallback without a protected middle gap and verified header");
+        var merged = text("지도 문자 사진/서명 스캔 전송",0,722,410,794);
+        check(DeliveryProgressReader.read(root(cards,kind,zone,sort,row,merged), VIEW).controlsTop() == 722,
+                "merged footer accessibility description protects the buttons and allows expansion");
+        var missingCards = DeliveryProgressReader.read(root(kind,zone,sort,row), VIEW);
+        check(missingCards.cards().isEmpty() && missingCards.headerBottom() == 231
+                && DeliveryProgressText.unreadable(false).compact().equals("갱신 대기")
+                && DeliveryProgressText.unreadable(false).gauge() == null,
+                "known delivery header with unreadable quantities yields a status-only banner");
+        check(DeliveryProgressReader.read(root(zone,row), VIEW).headerBottom() == -1,
+                "an unrelated zone label is not proof of a delivery header");
+    }
+
+    private static DeliveryProgressReader.Node narrowCard(String name,int remaining,int column,int x) {
+        return new DeliveryProgressReader.Node("",box(x,75,x+90,148),column==0,false,-1,column,List.of(
+                text(name,x+2,80,x+86,99),text("08~10시",x+2,107,x+86,125),
+                text(Integer.toString(remaining),x+2,130,x+86,145)));
     }
 
     private static void briefWindowTransitions() throws Exception {
@@ -123,7 +172,7 @@ public final class DeliveryProgressFixtures {
                 box(15,113,127,196), true,false,-1,0,List.of());
         var one = DeliveryProgressReader.read(root(strip(1,merged),footer1), VIEW);
         check(one.cards().get(0).initial() == 26, "explicit initial from merged card");
-        check(one.controlsTop() < 0, "unknown footer suppresses overlay");
+        check(one.controlsTop() < 0, "unidentified footer does not establish a verified boundary");
         check(!DeliveryProgressReader.read(root(text("전송 완료",5,300,150,350)), VIEW).explicitZero(), "send not final proof");
         check(DeliveryProgressReader.read(root(text("금일 전체 배송 완료 · 남은 0건",5,208,250,242)), VIEW).explicitZero(),
                 "strict final proof");

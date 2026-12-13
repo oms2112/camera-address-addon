@@ -17,7 +17,7 @@ final class AddressSpeech {
     static final String KEY = "speakRegisteredAddressWithDefaultEngine";
     static final String SCAN_COUNT_KEY = "speakScanCount";
     private static final String ENGINE_HELP = "voiceEngineInitializationFailed";
-    private static final long SCAN_COUNT_DELAY_MS = 350;
+    private static final long SCAN_COUNT_DELAY_MS = 1_500;
     private static final Pattern UNIT = Pattern.compile("(?:[0-9]{1,4}동 +)?[0-9]{1,5}호");
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
