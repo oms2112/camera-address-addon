@@ -16,6 +16,8 @@ final class PickupBatchItem {
     boolean selected = true;
     boolean expanded;
     String reviewedDuplicate;
+    // UTF-16 bounds in the pasted original, not in a concatenated sender template.
+    PickupRecipientList.Range sourceRange;
 
     PickupBatchItem() {}
 
@@ -37,6 +39,7 @@ final class PickupBatchItem {
         sharedReview.addAll(template.sharedReview);
         manual.addAll(template.manual);
         uncertain.addAll(template.uncertain);
+        sourceRange = template.sourceRange;
     }
 
     String local(String key) { return local.getOrDefault(key, ""); }

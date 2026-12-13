@@ -64,6 +64,20 @@ final class PickupFare {
         return new Amounts(box, total, explicitTotal ? total : extended, box, error);
     }
 
+    static String perBoxFromTotal(String total, String quantity) {
+        String amount = digits(total);
+        if (amount.isEmpty() || quantityIssue(quantity) != null) return "";
+        var pair = new java.math.BigInteger(amount).divideAndRemainder(new java.math.BigInteger(quantity));
+        return pair[1].signum() == 0 ? pair[0].toString() : "";
+    }
+
+    static String cardFare(Amounts amount, String quantity) {
+        if (amount.total().isEmpty()) return "운임 확인 필요";
+        if (!amount.reportedTotal().isEmpty()) return "총 " + display(amount.reportedTotal()) + " (명시)";
+        if ("1".equals(quantity)) return display(amount.perBox());
+        return display(amount.perBox()) + " × " + quantity + " = " + display(amount.total());
+    }
+
     static String digits(String text) {
         String value = text.trim();
         if (!value.matches("(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)")) return "";

@@ -37,8 +37,9 @@ final class PickupRecipientList {
         }
         int size = lines.size();
         if (size == 0) return new Parsed(List.of(), false, false);
+        boolean[] fenced = independentParagraphs(lines);
         var graph = new ArrayList<List<Edge>>(size);
-        for (int i = 0; i < size; i++) graph.add(candidates(lines, i, engine));
+        for (int i = 0; i < size; i++) graph.add(candidates(lines, i, engine, fenced));
         int[] best = new int[size + 1];
         for (int i = size - 1; i >= 0; i--) {
             best[i] = graph.get(i).stream().mapToInt(edge -> edge.score() + best[edge.end()]).max().orElseThrow();
@@ -86,7 +87,30 @@ final class PickupRecipientList {
         return new Parsed(List.copyOf(items), review || boundaryReview, boundaryReview, List.copyOf(ranges), List.copyOf(excluded));
     }
 
-    private static List<Edge> candidates(List<Located> lines, int from, PickupText engine) {
+    // A blank line alone is weak evidence. Independent name+address groups on both
+    // sides make it an ownership boundary, including when one phone is malformed.
+    private static boolean[] independentParagraphs(List<Located> lines) {
+        boolean[] fenced = new boolean[lines.size()];
+        int from = 0;
+        boolean previous = false;
+        while (from < lines.size()) {
+            int end = from;
+            int names = 0, addresses = 0;
+            do {
+                var row = lines.get(end).evidence();
+                if (!row.name().isEmpty()) names++;
+                if (row.address()) addresses++;
+                end++;
+            } while (end < lines.size() && !lines.get(end).blankBefore());
+            boolean independent = names >= 1 && addresses == 1;
+            fenced[from] = previous && independent;
+            previous = independent;
+            from = end;
+        }
+        return fenced;
+    }
+
+    private static List<Edge> candidates(List<Located> lines, int from, PickupText engine, boolean[] fenced) {
         var edges = new ArrayList<Edge>();
         edges.add(new Edge(from + 1, 0, false));
         boolean address = false, phone = false, name = false;
@@ -94,8 +118,10 @@ final class PickupRecipientList {
         int phoneCount = 0, phoneAt = -2;
         int nearby = 0;
         for (int i = from; i < lines.size() && i < from + MAX_ROW_LINES; i++) {
+            if (i > from && fenced[i]) break;
             var part = lines.get(i).evidence();
-            boolean newPhone = !part.phone().isEmpty(), newName = !part.name().isEmpty();
+            boolean newPhone = !part.phone().isEmpty(), invalidPhone = part.phoneReview() && !part.secondary();
+            boolean newName = !part.name().isEmpty();
             if (address && phone && name && engine.trailingProductCandidate(part,
                     i + 1 < lines.size() && !lines.get(i + 1).evidence().cargo().isEmpty(), strongName)) {
                 newName = false;
@@ -104,8 +130,8 @@ final class PickupRecipientList {
             boolean paired = newPhone && phone && phoneCount == 1 && part.phone2().isEmpty()
                     && (part.secondary() || i == phoneAt + 1 && !part.address() && !newName
                         && !lines.get(i).blankBefore() && !lines.get(phoneAt).evidence().address());
-            if (part.address() && address || newPhone && phone && !paired || newName && name) break;
-            if (newPhone) {
+            if (part.address() && address || newPhone && phone && !paired || invalidPhone && phone || newName && name) break;
+            if (newPhone || invalidPhone) {
                 phoneAt = i;
                 phoneCount += part.phone2().isEmpty() ? 1 : 2;
                 if (paired) nearby += 2;
@@ -118,7 +144,7 @@ final class PickupRecipientList {
                     nearby += address || phone ? 1 : -1;
             }
             address |= part.address();
-            phone |= newPhone;
+            phone |= newPhone || invalidPhone;
             name |= newName;
             if (newName) strongName = part.named() || part.hardAnchor() || PickupText.structuredName(part.name());
             if (!address && !phone) continue;

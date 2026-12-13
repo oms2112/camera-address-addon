@@ -47,10 +47,18 @@ public final class PickupReviewReplay {
         for (String field : PickupText.PARTY_FIELDS) for (String side : List.of("s", "r")) fields.add(side + field);
         fields.addAll(List.of(PickupBatch.CARGO));
         var orderTotal = java.math.BigInteger.ZERO;
+        int previousEnd = 0;
         for (int i=0; i < Math.min(orders.length(), result.items().size()); i++) {
             var order = orders.getJSONObject(i);
             var item = result.items().get(i);
             String row = String.format("%02d ", i+1);
+            if (order.has("anchorStart")) {
+                var range = item.sourceRange;
+                check(row + "원문 소속/중복 사용 금지", true, range != null
+                        && range.start() >= previousEnd && range.end() <= raw.length()
+                        && range.start() <= order.getInt("anchorStart") && range.end() >= order.getInt("anchorEnd"));
+                if (range != null) previousEnd = range.end();
+            }
             var effective = order.getJSONObject("fields");
             check(row + "정답 필드 목록", fields, keys(effective));
             for (String key : keys(effective).stream().sorted().toList())
@@ -68,7 +76,15 @@ public final class PickupReviewReplay {
             if (!fare.total().isEmpty()) orderTotal = orderTotal.add(new java.math.BigInteger(fare.total()));
         }
         check("전체 운임(검토 대상의 원문 운임 포함)", expected.getString("orderTotal"), orderTotal.toString());
-        String summary = "규칙 v" + manifest.version + " / " + manifest.displayFingerprint()
+        if (expected.has("prepaid")) {
+            var target = expected.getJSONObject("prepaid");
+            var prepaid = batch.prepaid(item -> true);
+            check("선불 건수", target.getInt("orders"), prepaid.orders());
+            check("선불 박스 수", target.getInt("boxes"), prepaid.boxes());
+            check("선불 정산 합계", target.getString("won"), prepaid.won());
+            System.out.println("선불 정산 "+prepaid.orders()+"건 / "+prepaid.boxes()+"박스 / "+prepaid.won()+"원");
+        }
+        String summary = Path.of(args[1]).getFileName() + " · 규칙 v" + manifest.version + " / " + manifest.displayFingerprint()
                 + " · 전체 " + result.items().size() + " · 입력 가능 " + batch.selectedReady()
                 + " · 전체 운임 " + orderTotal + " · " + (checks-DIFFERENCES.size()) + "/" + checks + " 일치";
         System.out.println(summary);

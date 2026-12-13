@@ -69,6 +69,12 @@ final class PickupText {
     private static final Pattern BOX_COUNT = Pattern.compile(
             "(?i)(?<![0-9-])" + BOX_NUMBER + "\\s*(?:박스|상자|box)(?![A-Za-z])"
                     + "|(?:박스(?:\\s*수량)?|수량)\\s*[:：=]?\\s*" + BOX_NUMBER + "(?:\\s*개)?(?![0-9])");
+    // A complete quantity clause is cargo, not part of a product title or address.
+    private static final Pattern BOX_CLAUSE = Pattern.compile(
+            "(?i)^(?:" + BOX_NUMBER + "\\h*(?:박스|상자|box)|(?:박스(?:\\h*수량)?|수량)(?:은|는)?\\h*[:：=]?\\h*"
+                    + BOX_NUMBER + "(?:\\h*(?:박스|상자|box|개))?)(?=(?:입니다|이에요|예요|이고|이며)?(?:\\h|[.!?,。]|$))");
+    private static final Pattern PHONE_ONLY = Pattern.compile(
+            "^\\(?0(?:1[016789]|2|[3-6][1-5]|70|50[0-9])\\)?(?:\\h*[-.]\\h*|\\h+)?[0-9]{2,4}(?:\\h*[-.]\\h*|\\h+)[0-9]{1,5}$");
     private static final Pattern PAYMENT_ALIAS = Pattern.compile("수취인\\s*부담|발송인\\s*부담|선결제");
     private static final Pattern LABELED_FREIGHT = Pattern.compile(
             "^(?:운임\\h*구분|결제\\h*방식|" + FEE_LABEL + ")(?=\\h|[:：=]|$)");
@@ -133,6 +139,7 @@ final class PickupText {
             "^(?:" + FEE_LABEL + ")(?:은|는)?\\h*(?:따로\\h*)?(?:적지|기재하지|명시하지)\\h*않았(?:습니다|어요)[.!。]?$");
     private static final Pattern STATED_FARE = Pattern.compile(
             "^(?:(?<total>총\\h*|전체\\h*|합계\\h*)|박스당\\h*)?(?:" + FEE_LABEL + ")(?:은|는|이|가)?(?=\\h|[:：=0-9]|$)\\h*[:：=]?\\h*(.*)$");
+    private static final Pattern PER_BOX_FARE = Pattern.compile("^박스당\\h*[:：=]?\\h*(?=[0-9])(.+)$");
     private static final Pattern FARE_REQUEST_END = Pattern.compile(
             "\\h*(?:부탁\\h*(?:드립니다|드려요)|해\\h*주세요|입니다|이에요|예요|원이에요)[.!。]*$");
     private static final Pattern INVALID_BOX = Pattern.compile(
@@ -270,7 +277,12 @@ final class PickupText {
             Clause next = nextClause(line, link.valueAt());
             String raw = line.substring(link.valueAt(), next == null ? line.length() : next.from()).strip();
             if (link.type().equals("건수")) addOrderCount(raw, counts);
-            else if (link.type().equals("운임표현")) {
+            else if (link.type().equals("박스절")) readBoxClause(raw, values, review);
+            else if (link.type().equals("배송요청절")) {
+                String request = deliveryOption(raw, rules);
+                add(values, review, "배송요청사항", request == null
+                        ? (CUSTOM_REQUEST.matcher(raw).matches() ? raw : "") : request);
+            } else if (link.type().equals("운임표현")) {
                 if (!statedFare(raw, values, review)) readCargo(narrativeValue(raw), values, review);
             } else readCargoValue(link.type(), link.type().matches("배송요청사항|배송메모") ? raw : narrativeValue(raw), values, review);
             link = next;
@@ -316,6 +328,10 @@ final class PickupText {
         var label = CLAUSE_LABEL.matcher(line).region(at, line.length());
         if (label.lookingAt())
             return new Clause(at, at, label.group(1).replaceAll("\\h+", ""), label.end());
+        var clause = line.substring(at).stripTrailing();
+        if (BOX_CLAUSE.matcher(clause).lookingAt()) return new Clause(at, at, "박스절", at);
+        if (CUSTOM_REQUEST.matcher(clause).matches() || deliveryOption(clause, rules) != null)
+            return new Clause(at, at, "배송요청절", at);
         if (MODE_CLAUSE.matcher(line).region(at, line.length()).lookingAt())
             return new Clause(at, at, "운임표현", at);
         return null;
@@ -384,6 +400,11 @@ final class PickupText {
         var invalid = INVALID_BOX.matcher(line);
         if (invalid.matches() && (line.contains("수량") || line.matches("(?i).*\\d\\h*(?:박스|상자|box)[.!。]?$")))
             return directive(line, Map.of("박스 수량", invalid.group(1)), Set.of());
+        var box = BOX_CLAUSE.matcher(line);
+        if (box.lookingAt() && narrativeValue(line.substring(box.end())).matches("[.!。]*")) {
+            readBoxClause(line, directiveFields, directiveReview);
+            return directive(line, directiveFields, directiveReview);
+        }
         var requestFlag = FLAG_REQUEST.matcher(line);
         if (requestFlag.matches()) {
             cargoFlag(requestFlag.group(1), directiveFields, directiveReview);
@@ -455,6 +476,12 @@ final class PickupText {
 
     private boolean statedFare(String text, Map<String, String> values, Set<String> review) {
         if (OMITTED_FARE.matcher(text).matches()) return true;
+        var perBox = PER_BOX_FARE.matcher(text);
+        if (perBox.matches()) {
+            readLabeledFare(FARE_REQUEST_END.matcher(perBox.group(1)).replaceFirst("").strip(), values, review);
+            if (!values.containsKey(PickupFare.FIELD)) mark(PickupFare.FIELD, values, review);
+            return true;
+        }
         var labeled = STATED_FARE.matcher(text);
         if (labeled.matches()) {
             String target = labeled.group("total") != null ? PickupFare.TOTAL : PickupFare.FIELD;
@@ -511,11 +538,18 @@ final class PickupText {
         }
     }
 
+    private void readBoxClause(String raw, Map<String,String> values, Set<String> review) {
+        var box = BOX_CLAUSE.matcher(raw.strip());
+        if (!box.lookingAt()) { mark("박스 수량", values, review); return; }
+        add(values, review, "박스 수량", quantityOf(box.group(1) == null ? box.group(2) : box.group(1)));
+    }
+
     static String deliveryOption(String value, PickupRules rules) {
         String key = PickupRules.requestKey(value);
         if (rules != null && rules.context.requestAliases().containsKey(key)) return rules.context.requestAliases().get(key);
         if (key.matches("배송전(?:에)?(?:연락|전화)(?:을)?(?:부탁드립니다|부탁드려요|부탁합니다|바랍니다|주세요|해주세요)"))
             return "배송 전 연락바랍니다.";
+        key = key.replaceFirst("^부재(?:중이면|중일때|이면|일때)", "부재시");
         if (key.matches("(?:부재시)?(?:문|집)앞에(?:놔|놓아|두어|두고가|부탁드려|부탁드리|부탁)주세요?"
                 + "|(?:부재시)?(?:문|집)앞에부탁(?:드려요|드립니다|합니다)"))
             return key.startsWith("부재시") ? "부재시 집 앞에 놔주세요." : "집 앞에 놔주세요";
@@ -621,7 +655,8 @@ final class PickupText {
     /** One explicit sender plus two independent, complete contact ranges. Never copy a field across a range. */
     private Result impliedRecipient(String source) {
         var roles = sections.matcher(source);
-        if (!roles.find() || roles.group(1) == null) return null;
+        if (!roles.find()) return null;
+        boolean senderFirst = roles.group(1) != null;
         int start = roles.start(), end = roles.end();
         int lineStart = source.lastIndexOf('\n', start - 1) + 1;
         if (!source.substring(lineStart, start).matches("[\\h■●•*★]*") || roles.find()) return null;
@@ -646,7 +681,7 @@ final class PickupText {
         for (int i = 0; i < 2; i++) {
             var range = rows.ranges().get(i);
             Result parsed = PickupText.parse(input.substring(range.start(), range.end()), rules);
-            String side = i == 0 ? "s" : "r";
+            String side = (i == 0) == senderFirst ? "s" : "r";
             parsed.fields().forEach((key, value) -> add(values, review, recipientTo(key, side), value));
             parsed.uncertain().forEach(key -> mark(recipientTo(key, side), values, review));
             for (SourceSpan span : parsed.spans())
@@ -897,9 +932,9 @@ final class PickupText {
         phones.appendTail(masked);
         if (!phone.isEmpty()) text = masked.toString().replaceAll("[（(]\\h*[）)]", "")
                 .replaceAll("(?<!\\p{L})" + PHONE_FIELD + "(?!\\p{L})\\h*[:：=]?", "").strip();
-        if (labeledPhone && phone.isEmpty() && addressStart(text) < 0)
+        if (phone.isEmpty() && (PHONE_ONLY.matcher(text.strip()).matches() || labeledPhone && addressStart(text) < 0))
             return new RecipientLine("", "", "", "", "", false, false, false, false, "", false, "", secondary, true);
-        int split = addressCargoStart(text);
+        int split = addressCargoStart(text, true);
         String tail = split >= 0 ? text.substring(split).strip() : "";
         if (split >= 0) text = text.substring(0, split).stripTrailing();
         int addressAt = detailLabel ? -1 : addressStart(text);
@@ -1505,7 +1540,11 @@ final class PickupText {
      * over guessing where a building/business name ends.
      */
     int addressCargoStart(String line) {
-        if (line.length() > 400 || !cargoEvidence(line)) return -1;
+        return addressCargoStart(line, false);
+    }
+
+    private int addressCargoStart(String line, boolean splitLabels) {
+        if (line.length() > 400) return -1;
         var region = REGION_SEARCH.matcher(line);
         int minimum;
         if (region.find()) {
@@ -1524,7 +1563,14 @@ final class PickupText {
             int start = i + 1;
             if (Character.isWhitespace(line.charAt(start))) continue;
             String suffix = line.substring(start).stripTrailing();
-            if (phonePattern.matcher(suffix).find() || fields.matcher(suffix).lookingAt()) continue;
+            if (phonePattern.matcher(suffix).find()) continue;
+            var label = fields.matcher(suffix);
+            if (label.lookingAt()) {
+                if (splitLabels && isCargoLabel(label.group())) return start;
+                continue;
+            }
+            if (BOX_CLAUSE.matcher(suffix).matches()) return start;
+            if (!cargoEvidence(suffix)) continue;
             var result = new LinkedHashMap<String, String>();
             var uncertain = new HashSet<String>();
             readCargo(suffix, result, uncertain);
@@ -1962,7 +2008,10 @@ final class PickupText {
     }
 
     static String normalizedPhone(String raw) {
-        String text = raw.trim().replaceAll("[ \u00A0\u3000.()-]", "");
+        String clean = raw.strip();
+        // A displayed legacy 3+4 number is not interchangeable with a truncated 4+3 number.
+        if (clean.matches("050[1-8][\\h.-]+[0-9]{4}[\\h.-]+[0-9]{1,3}")) return "";
+        String text = clean.replaceAll("[ \u00A0\u3000.()-]", "");
         return text.matches("(?:02[0-9]{7,8}|0[3-6][1-5][0-9]{7,8}|010[0-9]{8}|01[16789][0-9]{7,8}|070[0-9]{7,8}|050[1-8][0-9]{8}|050[2-8][0-9]{7})")
                 ? text : "";
     }

@@ -643,7 +643,19 @@ public final class BatchPickupActivity extends Activity {
             String label = key.startsWith("s") || key.startsWith("r") ? entry.getValue().substring(4) : entry.getValue();
             String issueLabel = key.startsWith("s") || key.startsWith("r") ? entry.getValue() : key;
             boolean issue = issues.contains(issueLabel);
-            text(card, label + "  " + shown(item, key) + "  ·  " + (issue ? "확인 필요" : session.batch.origin(item, key)),
+            String shown = shown(item, key);
+            String origin = session.batch.origin(item, key);
+            if (key.equals(PickupFare.TOTAL)) {
+                var amounts = session.batch.fares(item);
+                if (amounts.reportedTotal().isEmpty() && !amounts.total().isEmpty() && !issue) {
+                    shown = PickupFare.display(amounts.total());
+                    origin = "박스당 운임 × 수량으로 계산";
+                } else if (!amounts.reportedTotal().isEmpty()) {
+                    shown = PickupFare.display(amounts.reportedTotal());
+                    origin = "명시된 총 운임";
+                }
+            }
+            text(card, label + "  " + shown + "  ·  " + (issue ? "확인 필요" : origin),
                     13, issue ? WARNING : MUTED);
         }
     }
@@ -812,11 +824,7 @@ public final class BatchPickupActivity extends Activity {
     }
 
     private String fareLabel(PickupBatchItem item) {
-        var amounts = session.batch.fares(item);
-        if (amounts.total().isEmpty()) return "운임 확인 필요";
-        String total = "총 " + PickupFare.display(amounts.total());
-        return amounts.perBox().isEmpty() ? total + " · 박스당 미기재"
-                : "박스당 " + PickupFare.display(amounts.perBox()) + " · " + total;
+        return PickupFare.cardFare(session.batch.fares(item), session.batch.get(item, "박스 수량"));
     }
 
     private String title(PickupBatchItem item) { return shown(item, "s이름") + " → " + shown(item, "r이름"); }

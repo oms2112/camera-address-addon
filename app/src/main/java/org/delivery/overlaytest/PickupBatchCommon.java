@@ -16,7 +16,7 @@ final class PickupBatchCommon {
     private static final Pattern SCOPE = Pattern.compile("(?<![\\p{L}\\p{N}])" + QUANTIFIER + "(?!\\p{L})");
     private static final String COUNTER = PickupText.ORDER_NUMBER;
     private static final Pattern TOTAL = Pattern.compile("(?:^|(?<=\\h))(?<total>총\\h*)?(" + COUNTER
-            + ")\\h*건(?=$|\\h|[은는이가,.;:：])");
+            + ")\\h*건(?=$|\\h|[은는이가,.;:：]|입니다|이에요|예요)");
     private static final Pattern ORDER_TOTAL_CONTEXT = Pattern.compile("^(?:이상|총)\\h*|^(?:(?:오늘|내일|이번)\\h*)?택배\\h+|(?:^|[~!.,\\h])(?:오늘|내일|이번)\\h*(?=[0-9])");
     private static final Pattern ORDER_TOTAL_NOTE = Pattern.compile("^(?:(?:오늘|내일|이번)\\h*)?택배\\h+"
             + COUNTER + "\\h*건\\h*(?:부탁드립니다|접수\\h*부탁드립니다|입니다|이에요|예요)[.!。]*$");
@@ -32,10 +32,12 @@ final class PickupBatchCommon {
     private static final Pattern POLITE = Pattern.compile("(?:입니다|이에요|예요|이고|이며)(?:[.!。])?$");
     private static final Pattern PAYMENT_REQUEST = Pattern.compile(
             "^(?<payment>.*(?:선불|착불|택배비|배송비|운임).+?)\\h*(?:으로|로)?\\h*(?:해\\h*주세요|부탁드립니다)[.!。]?$");
-    private static final Pattern CARGO_LABEL = Pattern.compile("^(상품명|상품|품목|내용물|"
+    private static final Pattern CARGO_LABEL = Pattern.compile("^(상품명|상품|품목명|물품명|품목|내용물|"
             + PickupText.VALUE_LABEL + "|박스\\h*규격|규격|박스\\h*수량|수량|박스|운임\\h*구분|결제\\h*방식|"
             + PickupText.FEE_LABEL + "|신선\\h*식품|배송\\h*유형|특화\\h*배송|배송\\h*요청사항|배송\\h*메모)"
             + "(?:\\h*[:：=]\\h*|[은는이가]\\h*|\\h+|$)");
+    private static final Pattern EXPLICIT_COMMON = Pattern.compile("^공통\\h+(?=" + CARGO_LABEL.pattern().substring(1) + ")");
+    private static final Pattern NEXT_COMMON = Pattern.compile("\\h+(?=공통\\h+" + CARGO_LABEL.pattern().substring(1) + ")");
     private static final Pattern SPLIT_CLAUSES = Pattern.compile("(?:이고|이며)\\h+(?=" + QUANTIFIER + "(?!\\p{L}))");
     private static final Pattern NOUN = Pattern.compile("[\\p{L}][\\p{L}\\p{N} .·&'’()\\-]{0,19}");
     private static final Pattern UNRESOLVED_NOUN = Pattern.compile(".*(?:동일|같은|보냅|보내|주소|정보|없음|합니다|했습니다|주세요).*");
@@ -94,6 +96,12 @@ final class PickupBatchCommon {
             if (text.isEmpty() || text.length() > 700) continue;
             if (HEADER.matcher(text).matches()) {
                 header = scoped = true;
+                mask(line, recipientText);
+                continue;
+            }
+            if (EXPLICIT_COMMON.matcher(text).find()) {
+                scoped = true;
+                for (String field : NEXT_COMMON.split(text)) readCargo(field);
                 mask(line, recipientText);
                 continue;
             }
@@ -361,13 +369,23 @@ final class PickupBatchCommon {
         if (label.find()) {
             key = label.group(1).replaceAll("\\h", "");
             key = switch (key) {
-                case "상품", "내용물" -> "상품명";
+                case "상품", "내용물", "품목명", "물품명" -> "상품명";
                 case "박스" -> "수량";
                 default -> key;
             };
             String payload = normalized.substring(label.end()).strip();
             if (!key.matches("배송요청사항|배송메모")) payload = valuePhrase(payload);
-            if (payload.isBlank() && !key.equals("특화배송")) return false;
+            if (payload.isBlank() && !key.equals("특화배송")) {
+                String field = switch(key) {
+                    case "박스규격", "규격" -> "박스 규격";
+                    case "박스수량", "수량" -> "박스 수량";
+                    case "운임구분", "결제방식" -> "운임구분";
+                    default -> key.matches(PickupText.FEE_LABEL) ? PickupFare.FIELD
+                            : key.matches(PickupText.VALUE_LABEL) ? "화물가액" : key;
+                };
+                conflict(field);
+                return true;
+            }
             if (payload.isBlank()) payload = "예";
             input = key + ": " + payload;
         } else {

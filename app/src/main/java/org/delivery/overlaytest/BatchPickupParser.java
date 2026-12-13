@@ -47,7 +47,12 @@ final class BatchPickupParser {
                 var recipients = PickupRecipientList.parse(block, rules);
                 if (!recipients.items().isEmpty() || recipients.boundaryReview()) {
                     recipientList = true;
-                    items.addAll(recipients.items());
+                    for (int i = 0; i < recipients.items().size(); i++) {
+                        var item = recipients.items().get(i);
+                        var span = recipients.ranges().get(i);
+                        item.sourceRange = new PickupRecipientList.Range(range.start() + span.start(), range.start() + span.end());
+                        items.add(item);
+                    }
                     for (var lost : recipients.excluded())
                         excluded.add(new PickupRecipientList.Range(range.start() + lost.start(), range.start() + lost.end()));
                     if (recipients.boundaryReview() && recipients.excluded().isEmpty()) excluded.add(range);
@@ -58,11 +63,15 @@ final class BatchPickupParser {
                 }
             }
             var segments = split(block, single, separated, marks);
-            if (!single && segments.isEmpty() && marks.size() > 1) {
+            boolean mixed = marks.stream().anyMatch(Boundary::sender) && marks.stream().anyMatch(mark -> !mark.sender());
+            if (!single && marks.size() > 1 && (segments.isEmpty() || mixed && marks.size() > 2)) {
                 var recovery = recoverExplicit(block, marks);
-                segments = recovery.segments();
-                for (var lost : recovery.excluded()) excluded.add(new PickupRecipientList.Range(range.start() + lost.start(), range.start() + lost.end()));
-                boundaryReview |= !recovery.excluded().isEmpty();
+                if (segments.isEmpty() || !recovery.segments().isEmpty() && recovery.excluded().isEmpty()
+                        && recovery.segments().size() >= segments.size()) {
+                    segments = recovery.segments();
+                    for (var lost : recovery.excluded()) excluded.add(new PickupRecipientList.Range(range.start() + lost.start(), range.start() + lost.end()));
+                    boundaryReview |= !recovery.excluded().isEmpty();
+                }
             }
             if (segments.isEmpty()) {
                 boundaryReview = true;
@@ -86,7 +95,10 @@ final class BatchPickupParser {
                         && result.fields().keySet().stream().noneMatch(key -> key.startsWith("r"))) {
                     errors.add("수하인 없이 보내는 사람만 있는 영역은 별도 접수 건으로 만들지 않았습니다. 공통 정보인지 원문을 확인하세요.");
                 }
-                else items.add(item);
+                else {
+                    item.sourceRange = segmentRange;
+                    items.add(item);
+                }
             }
         }
         for (var item : items) item.inheritImport(shared.values(), shared.uncertain());
@@ -111,30 +123,42 @@ final class BatchPickupParser {
     private Recovery recoverExplicit(String block, List<Boundary> marks) {
         int n = marks.size();
         if (n > 500) return new Recovery(List.of(), List.of());
-        boolean[] pair = new boolean[n];
-        for (int i = 0; i + 1 < n; i++) {
-            if (marks.get(i).sender() == marks.get(i + 1).sender()) continue;
+        // Edges represent complete contacts with disjoint evidence. Either one explicit
+        // heading plus its inferred counterpart, or two complementary explicit headings.
+        boolean[][] valid = new boolean[n][3];
+        for (int i = 0; i < n; i++) for (int width = 1; width <= 2 && i + width <= n; width++) {
+            if (width == 2 && marks.get(i).sender() == marks.get(i + 1).sender()) continue;
             int start = i == 0 ? 0 : marks.get(i).offset();
-            int end = i + 2 < n ? marks.get(i + 2).offset() : block.length();
+            int end = i + width < n ? marks.get(i + width).offset() : block.length();
             if (end - start > 8000) continue;
             var parsed = PickupText.parse(block.substring(start, end), rules);
-            pair[i] = !parsed.ambiguousParties() && List.of("s이름","s전화번호1","s기본주소","r이름","r전화번호1","r기본주소")
+            valid[i][width] = !parsed.ambiguousParties()
+                    && List.of("s이름","s전화번호1","s기본주소","r이름","r전화번호1","r기본주소")
                     .stream().allMatch(key -> parsed.fields().containsKey(key) && !parsed.uncertain().contains(key));
         }
         int[] best = new int[n + 2];
-        for (int i = n - 1; i >= 0; i--) best[i] = Math.max(best[i + 1], pair[i] ? 1 + best[i + 2] : -1);
-        boolean[] reached = new boolean[n + 2], skipped = new boolean[n], possiblePair = new boolean[n];
+        for (int i = n - 1; i >= 0; i--) {
+            best[i] = best[i + 1];
+            for (int width = 1; width <= 2; width++) if (valid[i][width])
+                best[i] = Math.max(best[i], 1 + best[i + width]);
+        }
+        boolean[] reached = new boolean[n + 2], skipped = new boolean[n];
+        boolean[][] possible = new boolean[n][3];
         reached[0] = true;
         for (int i = 0; i < n; i++) if (reached[i]) {
             if (best[i] == best[i + 1]) { skipped[i] = true; reached[i + 1] = true; }
-            if (pair[i] && best[i] == 1 + best[i + 2]) { possiblePair[i] = true; reached[i + 2] = true; }
+            for (int width = 1; width <= 2; width++) if (valid[i][width] && best[i] == 1 + best[i + width]) {
+                possible[i][width] = true;
+                reached[i + width] = true;
+            }
         }
         var recovered = new ArrayList<Segment>();
         var excluded = new ArrayList<PickupRecipientList.Range>();
         for (int i = 0; i < n;) {
             int start = i == 0 ? 0 : marks.get(i).offset();
-            if (possiblePair[i] && !skipped[i] && (i == 0 || !possiblePair[i - 1])) {
-                i += 2;
+            int width = possible[i][1] == possible[i][2] ? 0 : possible[i][1] ? 1 : 2;
+            if (width > 0 && !skipped[i] && (i == 0 || !possible[i - 1][2])) {
+                i += width;
                 recovered.add(segment(block, start, i < n ? marks.get(i).offset() : block.length()));
             } else {
                 i++;

@@ -4,7 +4,8 @@ param(
     [string]$LiveBundle = "",
     [string]$StagingBundle = "",
     [string]$ReviewSource = "",
-    [string]$ReviewExpected = ""
+    [string]$ReviewExpected = "",
+    [string]$ReviewDirectory = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,15 +39,28 @@ function Check-Fixtures([string]$Name, [string[]]$Arguments = @()) {
     if ($LASTEXITCODE) { $failures.Add("$Name $Arguments"); }
 }
 
+function Check-Review([string]$Rules) {
+    if ($ReviewSource) { Check-Fixtures 'PickupReviewReplay' @($Rules, $ReviewSource, $ReviewExpected) }
+    if (!$ReviewDirectory) { return }
+    $cases = @(Get-ChildItem -LiteralPath $ReviewDirectory -File -Filter '*.txt' | Sort-Object Name)
+    if (!$cases.Count) { throw 'Review directory contains no inputs.' }
+    foreach ($case in $cases) {
+        $expected = Join-Path $case.DirectoryName ($case.BaseName + '.expected.json')
+        if (!(Test-Path -LiteralPath $expected -PathType Leaf)) { throw "Missing independent golden for $($case.Name)" }
+        Check-Fixtures 'PickupReviewReplay' @($Rules, $case.FullName, $expected)
+    }
+}
+
 $bundled = Join-Path $repo 'parser'
 Write-Output '[Bundled rules]'
 Check-Fixtures 'ParserFixtures' @($bundled, '1.3.0')
 Check-Fixtures 'BatchPickupFixtures' @($bundled)
 Check-Fixtures 'PickupIntegratedFixtures' @($bundled)
 Check-Fixtures 'PickupFollowupFixtures' @($bundled)
+Check-Fixtures 'PickupThirdFixtures' @($bundled)
 Check-Fixtures 'PickupCargoDraftFixtures'
 Check-Fixtures 'BatchPickupRunFixtures'
-if ($ReviewSource) { Check-Fixtures 'PickupReviewReplay' @($bundled, $ReviewSource, $ReviewExpected) }
+Check-Review $bundled
 foreach ($channel in @(@($LiveBundle, 'parser-live'), @($StagingBundle, 'parser-staging'))) {
     if (!$channel[0]) { continue }
     Write-Output "[$($channel[1]) signed bundle]"
@@ -54,7 +68,8 @@ foreach ($channel in @(@($LiveBundle, 'parser-live'), @($StagingBundle, 'parser-
     Check-Fixtures 'BatchPickupFixtures' @($channel[0])
     Check-Fixtures 'PickupIntegratedFixtures' @($channel[0])
     Check-Fixtures 'PickupFollowupFixtures' @($channel[0])
-    if ($ReviewSource) { Check-Fixtures 'PickupReviewReplay' @($channel[0], $ReviewSource, $ReviewExpected) }
+    Check-Fixtures 'PickupThirdFixtures' @($channel[0])
+    Check-Review $channel[0]
 }
 if ($failures.Count) {
     Write-Output ('Failed suites: ' + ($failures -join '; '))

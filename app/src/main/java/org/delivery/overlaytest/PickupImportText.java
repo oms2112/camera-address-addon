@@ -10,7 +10,7 @@ final class PickupImportText {
     private static final Pattern CHAT = Pattern.compile(
             "(?m)^\\h*\\[[^\\]\\r\\n]{1,60}\\]\\h*\\[(?:(?:오전|오후)\\h*)?[0-9]{1,2}:[0-9]{2}\\]\\h*");
     private static final Pattern CHAT_NOTE = Pattern.compile(
-            "(?m)^\\h*(?:사진(?:\\h*[0-9]+장)?|이모티콘|동영상|삭제된 메시지입니다\\.?|(?:[-─]{3,}\\h*)?[0-9]{4}년\\h*[0-9]{1,2}월\\h*[0-9]{1,2}일(?:\\h*[월화수목금토일]요일)?(?:\\h*[-─]{3,})?)\\h*$");
+            "(?m)^\\h*(?:사진(?:\\h*[0-9]+장)?|이모티콘|동영상|삭제된 메시지입니다\\.?|(?:다음|마지막)\\h*주소(?:입니다|예요|이에요)[.!。]?|기사님\\h*잠시만요[~!.]*|(?:[-─]{3,}\\h*)?[0-9]{4}년\\h*[0-9]{1,2}월\\h*[0-9]{1,2}일(?:\\h*[월화수목금토일]요일)?(?:\\h*[-─]{3,})?)\\h*$");
     private static final String TAIL = "(?:\\h*[-./])?\\h*";
     // Entire digit-group lines only. No matching across a label, address, blank line or another chat event.
     private static final Pattern WRAPPED = Pattern.compile(

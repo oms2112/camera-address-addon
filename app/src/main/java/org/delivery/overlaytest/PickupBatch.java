@@ -48,6 +48,8 @@ final class PickupBatch {
     String get(PickupBatchItem item, String key) {
         if (item.explicit(key)) return item.local(key);
         if (item.uncertain(key)) return "";
+        if (key.equals(PickupFare.FIELD) && item.explicit(PickupFare.TOTAL) && !item.local(PickupFare.TOTAL).isEmpty())
+            return PickupFare.perBoxFromTotal(item.local(PickupFare.TOTAL), get(item, "박스 수량"));
         if (common.containsKey(key)) return common.get(key);
         if (item.sharedUncertain(key)) return "";
         String shared = item.shared(key);
@@ -57,6 +59,8 @@ final class PickupBatch {
     String origin(PickupBatchItem item, String key) {
         if (item.uncertain(key)) return "확인 필요";
         if (item.explicit(key)) return item.local(key).isEmpty() ? "개별 · 비움" : item.manual(key) ? "개별 · 직접 수정" : "개별 · 문자 분석";
+        if (key.equals(PickupFare.FIELD) && item.explicit(PickupFare.TOTAL) && !item.local(PickupFare.TOTAL).isEmpty())
+            return "개별 · 명시 총액 기준";
         if (common.containsKey(key)) return "공통";
         if (item.sharedUncertain(key)) return "확인 필요";
         if (!item.shared(key).isEmpty()) return "공통 · 문자 분석";
@@ -116,7 +120,8 @@ final class PickupBatch {
     }
     long selectedReady() { return items.stream().filter(item -> item.selected && issues(item).isEmpty()).count(); }
     PickupFare.Amounts fares(PickupBatchItem item) {
-        boolean explicit = !origin(item, PickupFare.FIELD).equals("기본값");
+        boolean explicit = item.explicit(PickupFare.FIELD)
+                || !item.explicit(PickupFare.TOTAL) && !origin(item, PickupFare.FIELD).equals("기본값");
         String reported = item.manual(PickupFare.FIELD) ? "" : get(item, PickupFare.TOTAL);
         return PickupFare.amounts(get(item, PickupFare.FIELD), reported, get(item, "박스 수량"),
                 get(item, "박스 규격"), explicit);
