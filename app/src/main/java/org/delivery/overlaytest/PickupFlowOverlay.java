@@ -6,11 +6,14 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -21,10 +24,21 @@ import android.widget.TextView;
 final class PickupFlowOverlay {
     private static final int FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+    private static final int START_MARGIN_DP = 6, BANNER_WIDTH_DP = 244;
+    private static final String TOP_LEFT_MIGRATION = "top_left_position_v1";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Runnable DISMISS = PickupFlowOverlay::hide;
+    private static final DisplayManager.DisplayListener DISPLAY_CHANGES = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayChanged(int id) {
+            if (root != null && root.getDisplay() != null && root.getDisplay().getDisplayId() == id) place();
+        }
+    };
     private static WindowManager manager;
+    private static DisplayManager displayManager;
     private static WindowManager.LayoutParams params;
+    private static int preferredX, preferredY;
     private static LinearLayout root, controls;
     private static TextView header, message;
     private static ProgressBar gauge;
@@ -72,15 +86,25 @@ final class PickupFlowOverlay {
                         float dx = event.getRawX() - x, dy = event.getRawY() - y;
                         moving |= Math.hypot(dx, dy) > android.view.ViewConfiguration.get(service).getScaledTouchSlop();
                         if (moving) {
-                            params.x = originX + Math.round(dx);
-                            params.y = originY + Math.round(dy);
+                            preferredX = originX + Math.round(dx);
+                            preferredY = originY + Math.round(dy);
                             place();
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
                         if (!moving) view.performClick();
-                        else if (params != null) settings(service).edit().putInt("x", params.x)
-                                .putInt("y", params.y).apply();
+                        else {
+                            preferredX = params.x;
+                            preferredY = params.y;
+                            settings(service).edit().putInt("x", preferredX).putInt("y", preferredY).apply();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        if (moving) {
+                            preferredX = originX;
+                            preferredY = originY;
+                            place();
+                        }
                         return true;
                     default: return true;
                 }
@@ -116,19 +140,36 @@ final class PickupFlowOverlay {
         skip.setOnClickListener(view -> PickupBatchFlow.skip());
         root.addView(skip);
         root.addView(controls);
-        params = new WindowManager.LayoutParams(dp(service, 244), -2,
+        params = new WindowManager.LayoutParams(dp(service, BANNER_WIDTH_DP), -2,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, FLAGS, PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.LEFT;
-        params.x = settings(service).getInt("x", dp(service, 12));
-        params.y = settings(service).getInt("y", dp(service, 92));
+        if (Build.VERSION.SDK_INT >= 28)
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
+        if (Build.VERSION.SDK_INT >= 30) {
+            params.setFitInsetsTypes(safeInsetsTypes());
+            params.setFitInsetsIgnoringVisibility(true);
+        }
+        var prefs = settings(service);
+        // Upgrade the coordinate defaults once without touching any other overlay preferences.
+        if (!prefs.getBoolean(TOP_LEFT_MIGRATION, false))
+            prefs.edit().remove("x").remove("y").putBoolean(TOP_LEFT_MIGRATION, true).apply();
+        preferredX = prefs.getInt("x", dp(service, START_MARGIN_DP));
+        preferredY = prefs.getInt("y", dp(service, START_MARGIN_DP));
         collapsed = true;
         wasPaused = false;
         root.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             if (root == view && (r - l != oldR - oldL || b - t != oldB - oldT)) place();
         });
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.post(() -> { if (root == view) place(); });
+            return insets;
+        });
         update();
         try {
+            place();
             manager.addView(root, params);
+            displayManager = service.getSystemService(DisplayManager.class);
+            if (displayManager != null) displayManager.registerDisplayListener(DISPLAY_CHANGES, MAIN);
             return true;
         } catch (RuntimeException unavailable) {
             hide();
@@ -138,12 +179,34 @@ final class PickupFlowOverlay {
 
     private static void place() {
         if (root == null || params == null || manager == null) return;
-        var metrics = new android.util.DisplayMetrics();
-        manager.getDefaultDisplay().getMetrics(metrics);
-        params.width = Math.min(dp(root.getContext(), 244), metrics.widthPixels);
-        params.x = Math.max(0, Math.min(metrics.widthPixels - params.width, params.x));
-        params.y = Math.max(0, Math.min(metrics.heightPixels - root.getHeight(), params.y));
+        int width, height;
+        if (Build.VERSION.SDK_INT >= 30) {
+            var metrics = manager.getCurrentWindowMetrics();
+            var bounds = metrics.getBounds();
+            var insets = metrics.getWindowInsets().getInsetsIgnoringVisibility(safeInsetsTypes());
+            width = bounds.width() - insets.left - insets.right;
+            height = bounds.height() - insets.top - insets.bottom;
+        } else {
+            // Without layout-in-screen flags, the window manager applies the legacy bar/cutout layout.
+            var frame = new android.graphics.Rect();
+            if (root.isAttachedToWindow()) root.getWindowVisibleDisplayFrame(frame);
+            if (frame.isEmpty()) manager.getDefaultDisplay().getRectSize(frame);
+            width = frame.width();
+            height = frame.height();
+        }
+        int bannerWidth = Math.max(1, Math.min(dp(root.getContext(), BANNER_WIDTH_DP), width));
+        // Params offsets are relative to the fitted frame, not raw screen coordinates.
+        int x = Math.max(0, Math.min(width - bannerWidth, preferredX));
+        int y = Math.max(0, Math.min(height - root.getHeight(), preferredY));
+        if (params.width == bannerWidth && params.x == x && params.y == y) return;
+        params.width = bannerWidth;
+        params.x = x;
+        params.y = y;
         relayout();
+    }
+
+    private static int safeInsetsTypes() {
+        return WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
     }
 
     private static void relayout() {
@@ -250,6 +313,10 @@ final class PickupFlowOverlay {
 
     static void hide() {
         MAIN.removeCallbacks(DISMISS);
+        if (displayManager != null) {
+            displayManager.unregisterDisplayListener(DISPLAY_CHANGES);
+            displayManager = null;
+        }
         if (manager != null && root != null) {
             try { manager.removeViewImmediate(root); }
             catch (IllegalArgumentException alreadyDetached) { /* The system removed the service window. */ }
