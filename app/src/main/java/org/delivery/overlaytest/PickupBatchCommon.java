@@ -17,7 +17,7 @@ final class PickupBatchCommon {
     private static final String COUNTER = PickupText.ORDER_NUMBER;
     private static final Pattern TOTAL = Pattern.compile("(?:^|(?<=\\h))(?<total>총\\h*)?(" + COUNTER
             + ")\\h*건(?=$|\\h|[은는이가,.;:：])");
-    private static final Pattern ORDER_TOTAL_CONTEXT = Pattern.compile("^(?:이상|총)\\h*|^(?:(?:오늘|내일|이번)\\h*)?택배\\h+");
+    private static final Pattern ORDER_TOTAL_CONTEXT = Pattern.compile("^(?:이상|총)\\h*|^(?:(?:오늘|내일|이번)\\h*)?택배\\h+|(?:^|[~!.,\\h])(?:오늘|내일|이번)\\h*(?=[0-9])");
     private static final Pattern ORDER_TOTAL_NOTE = Pattern.compile("^(?:(?:오늘|내일|이번)\\h*)?택배\\h+"
             + COUNTER + "\\h*건\\h*(?:부탁드립니다|접수\\h*부탁드립니다|입니다|이에요|예요)[.!。]*$");
     private static final Pattern HEADER = Pattern.compile("^(?:[■●•*]\\h*)?공통\\h*(?:정보|화물\\h*정보|송하인\\h*정보)\\h*[:：]?$");

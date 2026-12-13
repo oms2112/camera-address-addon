@@ -24,6 +24,7 @@ public final class PickupActivity extends Activity {
     private final Map<String, LinearLayout> editors = new LinkedHashMap<>();
     private final java.util.Set<String> manual = new java.util.HashSet<>();
     private final Map<String, PickupText.Change> changes = new LinkedHashMap<>();
+    private String reportedFareTotal = "";
     private final java.util.Set<String> supplied = new java.util.HashSet<>();
     private boolean binding;
     private boolean analyzed;
@@ -474,10 +475,16 @@ public final class PickupActivity extends Activity {
             openEditor("", "배송요청사항", "스마일 마스터 기타 요청사항은 20자까지 입력할 수 있습니다. 원문을 확인하고 직접 수정해 주세요.");
             return;
         }
-        if (!quantity.matches("[1-9][0-9]{0,3}")) { flowError("박스 수량", "박스 수량을 확인하세요."); return; }
+        String quantityIssue = PickupFare.quantityIssue(quantity);
+        if (quantityIssue != null) { flowError("박스 수량", quantityIssue); return; }
+        var fare = appliedFare();
+        if (fare.issue() != null || uncertainFields.contains(PickupFare.TOTAL) && !manual.contains(PickupFare.FIELD)) {
+            flowError(PickupFare.FIELD, fare.issue() == null ? "총 운임을 확인하세요." : fare.issue());
+            return;
+        }
         if (!payment.matches("선불|현불|착불")) { flowError("운임구분", "선불 또는 착불을 선택하세요."); return; }
         var draft = new PickupFlow.Draft(parties, get("s기본주소"), get("s상세주소"), get("r기본주소"), get("r상세주소"),
-                name, amount, request, quantity, packageSize, freshFood.isChecked(), specialService.isChecked(), payment.equals("착불"), cargoValue(PickupFare.FIELD));
+                name, amount, request, quantity, packageSize, freshFood.isChecked(), specialService.isChecked(), payment.equals("착불"), fare.suppliedToForm());
         new AlertDialog.Builder(this).setTitle(optionsOnly ? "화물 옵션·운임 단독 진단" : "접수 자동 입력 시작")
                 .setMessage(optionsOnly ? "양쪽 주소와 상품명·규격·가액·배송요청사항을 미리 채우고 12초 안에 스마일 마스터로 돌아가세요."
                         : "확인한 정보로 자동 입력과 운임계산을 진행합니다. 기존 입력값이 다르면 멈춥니다. 운임 확인과 실제 접수는 직접 진행하세요.")
@@ -721,6 +728,16 @@ public final class PickupActivity extends Activity {
         partyReview = result.ambiguousParties();
         inferredRecipient = result.inferredRecipient();
         recipientExtracted = senderExtracted = cargoExtracted = 0;
+        if (!manual.contains(PickupFare.FIELD)) {
+            reportedFareTotal = result.fields().getOrDefault(PickupFare.TOTAL, "");
+            if (result.uncertain().contains(PickupFare.TOTAL)) review.add(PickupFare.TOTAL);
+            else review.remove(PickupFare.TOTAL);
+            if (!reportedFareTotal.isEmpty() && !result.fields().containsKey(PickupFare.FIELD)) {
+                set(PickupFare.FIELD, "");
+                supplied.remove(PickupFare.FIELD);
+                review.remove(PickupFare.FIELD);
+            }
+        }
         String detectedWeight = result.fields().getOrDefault("화물중량", "");
         boolean unclearWeight = result.uncertain().contains("화물중량");
         if (!cargoWeight.equals(detectedWeight) || weightUncertain != unclearWeight) packageConfirmed = false;
@@ -813,7 +830,10 @@ public final class PickupActivity extends Activity {
         for (var item : inputs.entrySet()) {
             String key = item.getKey();
             String issue = uncertain.contains(key) && !manual.contains(key) ? "내용을 확인해 주세요."
-                    : fieldIssue(key, key.equals(PickupFare.FIELD) ? cargoValue(key) : get(key));
+                    : key.equals(PickupFare.FIELD) && !manual.contains(key) && uncertain.contains(PickupFare.TOTAL)
+                    ? "총 운임을 확인하세요."
+                    : key.equals(PickupFare.FIELD) && PickupFare.quantityIssue(cargoValue("박스 수량")) == null
+                    ? appliedFare().issue() : fieldIssue(key, key.equals(PickupFare.FIELD) ? cargoValue(key) : get(key));
             item.getValue().setError(issue);
             valid &= issue == null;
         }
@@ -826,7 +846,7 @@ public final class PickupActivity extends Activity {
         if (key.matches("[sr]이름") && !PickupText.usableName(value)) return "이름과 원문을 확인하세요.";
         if (key.contains("전화번호") && PickupText.normalizedPhone(value).isEmpty()) return "전화번호 형식을 확인하세요.";
         if (key.equals("운임구분") && !value.matches("선불|현불|착불")) return "선불 또는 착불을 입력하세요.";
-        if (key.equals("박스 수량") && !value.matches("[1-9][0-9]{0,3}")) return "1~9999 사이의 수량을 입력하세요.";
+        if (key.equals("박스 수량")) return PickupFare.quantityIssue(value);
         if (key.equals("화물가액") && !PickupFare.validDeclaredValue(value)) return "화물가액을 10,000원 이상 입력하세요.";
         return null;
     }
@@ -846,6 +866,12 @@ public final class PickupActivity extends Activity {
             case "운임구분" -> "선불";
             default -> "";
         };
+    }
+
+    private PickupFare.Amounts appliedFare() {
+        boolean override = manual.contains(PickupFare.FIELD);
+        return PickupFare.amounts(cargoValue(PickupFare.FIELD), override ? "" : reportedFareTotal,
+                cargoValue("박스 수량"), packageSize, override || !get(PickupFare.FIELD).isEmpty());
     }
 
     String cargoValue(String key) {
@@ -879,6 +905,7 @@ public final class PickupActivity extends Activity {
             cargoWeight = "";
             weightUncertain = pinnedSender = pinnedSenderPreserved = false;
             manual.clear();
+            reportedFareTotal = "";
             for (String key : inputs.keySet()) {
                 set(key, values.getOrDefault(key, ""));
                 if (values.containsKey(key)) manual.add(key);
@@ -977,7 +1004,12 @@ public final class PickupActivity extends Activity {
         for (var tile : cargoTiles.entrySet()) {
             String name = tile.getKey();
             String value = cargoValue(name);
-            if (name.equals(PickupFare.FIELD)) value = PickupFare.display(value);
+            if (name.equals(PickupFare.FIELD)) {
+                var fare = appliedFare();
+                value = !fare.reportedTotal().isEmpty() && fare.perBox().isEmpty()
+                        ? "총 " + PickupFare.display(fare.reportedTotal()) + " · 박스당 미기재"
+                        : PickupFare.display(value);
+            }
             if (name.equals("화물가액") && value.matches("[0-9]{1,9}"))
                 value = java.text.NumberFormat.getIntegerInstance(java.util.Locale.KOREA).format(Long.parseLong(value)) + "원";
             if (name.equals("박스 수량") && !value.isEmpty()) value += "박스";
@@ -1125,7 +1157,7 @@ public final class PickupActivity extends Activity {
         formDialog = sheet;
         sheet.setOnDismissListener(dialog -> formDialog = null);
         sheet.open(() -> {
-            if (!editor.validateFare()) return;
+            if (!editor.validateBatch()) return;
             editor.changes((key, field) -> {
                 String value = field.value();
                 switch (key) {
@@ -1152,12 +1184,14 @@ public final class PickupActivity extends Activity {
     }
 
     private void restoreDefaultFare() {
+        reportedFareTotal = "";
         set(PickupFare.FIELD, "");
         manual.remove(PickupFare.FIELD);
         supplied.remove(PickupFare.FIELD);
         changes.remove(PickupFare.FIELD);
         var review = new java.util.HashSet<>(uncertainFields);
         review.remove(PickupFare.FIELD);
+        review.remove(PickupFare.TOTAL);
         uncertainFields = review;
     }
 
@@ -1372,7 +1406,9 @@ public final class PickupActivity extends Activity {
 
     private String provenance(String key) {
         String value = get(key);
-        if (!manual.contains(key) && uncertainFields.contains(key)) return "확인 필요";
+        if (!manual.contains(key) && (uncertainFields.contains(key)
+                || key.equals(PickupFare.FIELD) && uncertainFields.contains(PickupFare.TOTAL))) return "확인 필요";
+        if (key.equals(PickupFare.FIELD) && !manual.contains(key) && !reportedFareTotal.isEmpty()) return "고객 제공";
         if (value.isEmpty()) return cargoDefault(key).isEmpty() ? "" : "기본값";
         if (manual.contains(key)) return "직접 수정";
         var change = changes.get(key);

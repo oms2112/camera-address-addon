@@ -8,7 +8,7 @@ import java.util.Map;
 
 final class PickupBatch {
     static final int LIMIT = 20;
-    static final String[] CARGO = {"상품명", "화물가액", "박스 수량", "운임구분", PickupFare.FIELD, "박스 규격", "화물중량", "배송요청사항", "신선식품", "배송 유형"};
+    static final String[] CARGO = {"상품명", "화물가액", "박스 수량", "운임구분", PickupFare.FIELD, PickupFare.TOTAL, "박스 규격", "화물중량", "배송요청사항", "신선식품", "배송 유형"};
     static final Map<String, String> DEFAULTS = Map.of("화물가액", "400000", "박스 수량", "1",
             "운임구분", "선불", "박스 규격", "5kg 110cm 이하", "배송요청사항", "배송 전 연락바랍니다.",
             PickupFare.FIELD, PickupFare.DEFAULT, "신선식품", "아니오", "배송 유형", "일반");
@@ -90,14 +90,15 @@ final class PickupBatch {
                     issues.add(prefix + field);
             }
         }
-        for (String key : CARGO) if (needsReview(item, key)) issues.add(key);
+        for (String key : CARGO) if (!(key.equals(PickupFare.TOTAL) && item.manual(PickupFare.FIELD))
+                && needsReview(item, key)) issues.add(key);
         String name = get(item, "상품명");
         if (name.isBlank() || name.length() > 20) issues.add("상품명");
         if (!PickupFare.validDeclaredValue(get(item, "화물가액"))) issues.add("화물가액");
-        if (!get(item, "박스 수량").matches("[1-9][0-9]{0,3}")) issues.add("박스 수량");
+        if (PickupFare.quantityIssue(get(item, "박스 수량")) != null) issues.add("박스 수량");
         if (!get(item, "운임구분").matches("선불|현불|착불")) issues.add("운임구분");
         String size = get(item, "박스 규격");
-        if (PickupFare.issue(get(item, PickupFare.FIELD), size) != null) issues.add(PickupFare.FIELD);
+        if (PickupFare.quantityIssue(get(item, "박스 수량")) == null && fares(item).issue() != null) issues.add(PickupFare.FIELD);
         if (PickupFare.minimum(size).isEmpty() || PickupFare.weightConflict(size, get(item, "화물중량"))) issues.add("박스 규격");
         if (item.explicit("배송요청사항") && get(item, "배송요청사항").isEmpty()) issues.add("배송요청사항");
         if (!get(item, "신선식품").matches("예|아니오")) issues.add("신선식품");
@@ -114,4 +115,24 @@ final class PickupBatch {
         return item.uncertain(key) || !item.explicit(key) && !common.containsKey(key) && item.sharedUncertain(key);
     }
     long selectedReady() { return items.stream().filter(item -> item.selected && issues(item).isEmpty()).count(); }
+    PickupFare.Amounts fares(PickupBatchItem item) {
+        boolean explicit = !origin(item, PickupFare.FIELD).equals("기본값");
+        String reported = item.manual(PickupFare.FIELD) ? "" : get(item, PickupFare.TOTAL);
+        return PickupFare.amounts(get(item, PickupFare.FIELD), reported, get(item, "박스 수량"),
+                get(item, "박스 규격"), explicit);
+    }
+    record Prepaid(int orders, int boxes, String won) {}
+    Prepaid prepaid(java.util.function.Predicate<PickupBatchItem> eligible) {
+        int orders = 0, boxes = 0;
+        var amount = java.math.BigInteger.ZERO;
+        for (var item : items) {
+            if (!item.selected || get(item, "운임구분").equals("착불") || !issues(item).isEmpty() || !eligible.test(item)) continue;
+            var fare = fares(item);
+            if (fare.total().isEmpty()) continue;
+            orders++;
+            boxes += Integer.parseInt(get(item, "박스 수량"));
+            amount = amount.add(new java.math.BigInteger(fare.total()));
+        }
+        return new Prepaid(orders, boxes, amount.toString());
+    }
 }

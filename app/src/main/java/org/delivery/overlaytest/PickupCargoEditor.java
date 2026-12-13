@@ -123,8 +123,7 @@ final class PickupCargoEditor {
                     problem = "0 이상의 원 단위 정수를 입력하세요.";
                 else if (field.key.equals(AMOUNT) && !PickupFare.validDeclaredValue(value))
                     problem = "화물가액을 10,000원 이상 입력하세요.";
-                else if (field.key.equals(QUANTITY) && !value.matches("[1-9][0-9]{0,3}"))
-                    problem = "1~9999 사이의 수량을 입력하세요.";
+                else if (field.key.equals(QUANTITY)) problem = PickupFare.quantityIssue(value);
             }
             if (problem != null) {
                 error(field.key, problem);
@@ -283,7 +282,7 @@ final class PickupCargoEditor {
         middle.setMarginStart(ui.dp(8));
         middle.setMarginEnd(ui.dp(8));
         row.addView(center, middle);
-        field.input = sheet.input(center, QUANTITY, InputType.TYPE_CLASS_NUMBER, 1);
+        field.input = sheet.input(center, QUANTITY, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED, 1);
         field.input.setGravity(Gravity.CENTER);
         Button more = sheet.button("+", ui.ink, tile, () -> step(field, 1));
         more.setContentDescription("박스 수량 증가");
@@ -298,7 +297,12 @@ final class PickupCargoEditor {
 
     private void step(Field field, int delta) {
         String value = field.draft.value();
-        int number = value.matches("[0-9]{1,4}") ? Integer.parseInt(value) : 1;
+        String issue = PickupFare.quantityIssue(value);
+        if (!value.isBlank() && issue != null) {
+            error(QUANTITY, issue);
+            return;
+        }
+        int number = value.isBlank() ? 1 : Integer.parseInt(value);
         changed(field, String.valueOf(Math.max(1, Math.min(9999, number + delta))), true);
     }
 

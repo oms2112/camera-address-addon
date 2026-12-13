@@ -100,7 +100,7 @@ final class PickupBatchFlow {
                 batch.get(item, "화물가액").replace(",", ""), batch.get(item, "배송요청사항"),
                 batch.get(item, "박스 수량"), batch.get(item, "박스 규격"),
                 batch.get(item, "신선식품").equals("예"), batch.get(item, "배송 유형").equals("특화"),
-                batch.get(item, "운임구분").equals("착불"), PickupFare.digits(batch.get(item, PickupFare.FIELD)));
+                batch.get(item, "운임구분").equals("착불"), batch.fares(item).suppliedToForm());
         return new Entry(item.id, draft);
     }
 

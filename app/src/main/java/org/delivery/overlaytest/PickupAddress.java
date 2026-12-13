@@ -6,21 +6,15 @@ import java.util.regex.Pattern;
 
 final class PickupAddress {
     private static final String[] PROVINCES = {
-        "서울특별시|서울", "부산광역시|부산", "대구광역시|대구", "인천광역시|인천",
-        "광주광역시|광주", "대전광역시|대전", "울산광역시|울산", "세종특별자치시|세종",
+        "서울특별시|서울시|서울", "부산광역시|부산시|부산", "대구광역시|대구시|대구", "인천광역시|인천시|인천",
+        "광주광역시|광주", "대전광역시|대전시|대전", "울산광역시|울산시|울산", "세종특별자치시|세종시|세종",
         "경기도|경기", "강원특별자치도|강원도|강원", "충청북도|충북", "충청남도|충남",
         "전북특별자치도|전라북도|전북", "전라남도|전남", "경상북도|경북", "경상남도|경남",
         "제주특별자치도|제주도|제주"
     };
     private static final Pattern NUMBER = Pattern.compile("(?:산\\s*)?[0-9]{1,6}(?:\\s*-\\s*[0-9]{1,6})?");
-    // Verified city/county names from the Gyeonggi regional administration table.
-    // Do not infer from a district alone or from aliases also used for a metropolitan city.
-    private static final java.util.Set<String> GYEONGGI_LOCALITIES = java.util.Set.of(
-            "수원시", "성남시", "의정부시", "안양시", "부천시", "광명시", "평택시", "동두천시", "안산시", "고양시", "과천시",
-            "구리시", "남양주시", "오산시", "시흥시", "군포시", "의왕시", "하남시", "용인시", "파주시", "이천시",
-            "안성시", "김포시", "화성시", "양주시", "포천시", "여주시", "연천군", "가평군", "양평군");
     private static final Pattern ADDRESS = Pattern.compile(
-            "^((?:[가-힣]+[시군구]\\s+){1,3})([가-힣0-9·. -]+?(?:대로|번길|로|길|읍|면|리|동|가))\\s*((?:산\\s*)?[0-9]{1,6}(?:\\s*-\\s*[0-9]{1,6})?)$");
+            "^((?:[가-힣]+[시군구]\\s+){0,3})([가-힣0-9·. -]+?(?:대로|번길|로|길|읍|면|리|동|가))\\s*((?:산\\s*)?[0-9]{1,6}(?:\\s*-\\s*[0-9]{1,6})?)$");
     private static final Pattern UNIT = Pattern.compile("([A-Za-z가-힣]?[0-9]+)(동|층|호)");
 
     private static final Pattern ALTERNATE_ROAD = Pattern.compile(
@@ -58,7 +52,22 @@ final class PickupAddress {
     static String provinceQualified(String raw) {
         String value = plain(raw);
         int space = value.indexOf(' ');
-        if (space > 0 && GYEONGGI_LOCALITIES.contains(value.substring(0, space))) return "경기 " + value;
+        if (space < 0) return value;
+        String head = value.substring(0, space);
+        String body = value.substring(space + 1);
+        if (head.equals("광주시")) {
+            String ward = body.split(" ", 2)[0];
+            if (PickupRegions.inferred(head, ward).equals("광주광역시")) return "광주광역시 " + body;
+            return value;
+        }
+        String province = provinceName(head);
+        if (!province.isEmpty()) {
+            if (head.matches("서울시|부산시|대구시|인천시|대전시|울산시|세종시|강원도|전라북도|제주도"))
+                return province + " " + body;
+            return value;
+        }
+        province = PickupRegions.inferred(head, body.split(" ", 2)[0]);
+        if (!province.isEmpty()) return (province.equals("경기도") ? "경기" : province) + " " + value;
         return value;
     }
 
@@ -77,6 +86,9 @@ final class PickupAddress {
         }
         var match = ADDRESS.matcher(address);
         if (!match.matches()) return null;
+        String locality = match.group(1).strip();
+        if (locality.isEmpty() && !province.equals("세종특별자치시")) return null;
+        if (!province.isEmpty() && !PickupRegions.compatible(province, locality.isEmpty() ? new String[0] : locality.split(" +"))) return null;
         return new Key(province, compact(match.group(1)), compact(match.group(2)), compact(match.group(3)));
     }
 

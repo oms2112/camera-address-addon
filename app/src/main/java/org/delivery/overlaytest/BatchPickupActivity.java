@@ -35,7 +35,7 @@ public final class BatchPickupActivity extends Activity {
     private DashboardUi ui;
     private LinearLayout list;
     private ScrollView scroll;
-    private TextView count, readyCount, reviewCount, footer;
+    private TextView count, readyCount, reviewCount, prepaid, footer;
     private CheckBox selectAll;
     private Button start, paste, single, direct, deleteSelection;
     private boolean updatingSelection;
@@ -81,10 +81,14 @@ public final class BatchPickupActivity extends Activity {
         LinearLayout photos = row(page);
         equal(button(photos, "사진 촬영", R.drawable.ui_camera, BLUE, PAPER, () -> openPickupPhoto(true)));
         equal(button(photos, "사진 불러오기", R.drawable.ui_photo, BLUE, PAPER, () -> openPickupPhoto(false)));
-        LinearLayout metrics = row(card(page));
+        LinearLayout summaryCard = card(page);
+        LinearLayout metrics = row(summaryCard);
         count = metric(metrics, "전체 접수", INK);
         readyCount = metric(metrics, "입력 가능", GREEN);
         reviewCount = metric(metrics, "확인 필요", WARNING);
+        prepaid = text(summaryCard, "", 14, BLUE);
+        prepaid.setPadding(0, ui.dp(4), 0, 0);
+        prepaid.setTypeface(null, android.graphics.Typeface.BOLD);
         LinearLayout listHeader = row(page);
         TextView listTitle = text(listHeader, "접수 목록", 17, INK);
         listTitle.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -391,7 +395,7 @@ public final class BatchPickupActivity extends Activity {
                 statuses.get(i).setTextColor(complete ? GREEN : ui.warning);
                 if (checks.get(i).isChecked()) {
                     if (complete) ready++;
-                    String fare = PickupFare.digits(preview.get(item, PickupFare.FIELD));
+                    String fare = preview.fares(item).total();
                     if (!fare.isEmpty()) total = total.add(new java.math.BigInteger(fare));
                     else allFareKnown = false;
                 }
@@ -471,6 +475,9 @@ public final class BatchPickupActivity extends Activity {
         long ready = issues.stream().filter(List::isEmpty).count();
         readyCount.setText(ready + "건");
         reviewCount.setText((items.size() - ready) + "건");
+        var settlement = session.batch.prepaid(item -> PickupBatchFlow.eligible(PickupBatchFlow.entry(session.batch, item)));
+        prepaid.setText(settlement.orders() == 0 ? "선불 0건 · 0원"
+                : "선불 " + settlement.orders() + "건 · " + settlement.boxes() + "박스　" + PickupFare.display(settlement.won()));
         long selected = items.stream().filter(item -> item.selected).count();
         updatingSelection = true;
         selectAll.setEnabled(!items.isEmpty());
@@ -588,8 +595,12 @@ public final class BatchPickupActivity extends Activity {
             if (!missing.isEmpty()) text(card, String.join(" · ", missing) + " 미입력", 12, WARNING);
             if (!review.isEmpty()) text(card, String.join(" · ", review) + " 확인 필요", 12, WARNING);
             if (review.contains(PickupFare.FIELD)) {
-                String message = PickupFare.issue(session.batch.get(item, PickupFare.FIELD), session.batch.get(item, PickupCargoEditor.SIZE));
+                String message = session.batch.fares(item).issue();
                 if (message != null && !session.batch.get(item, PickupFare.FIELD).isBlank()) text(card, message, 12, WARNING);
+            }
+            if (review.contains("박스 수량")) {
+                String message = PickupFare.quantityIssue(session.batch.get(item, "박스 수량"));
+                if (message != null) text(card, message, 12, WARNING);
             }
         }
         LinearLayout detail = row(card);
@@ -801,8 +812,11 @@ public final class BatchPickupActivity extends Activity {
     }
 
     private String fareLabel(PickupBatchItem item) {
-        String fare = PickupFare.display(session.batch.get(item, PickupFare.FIELD));
-        return fare.isEmpty() ? "운임 확인 필요" : fare;
+        var amounts = session.batch.fares(item);
+        if (amounts.total().isEmpty()) return "운임 확인 필요";
+        String total = "총 " + PickupFare.display(amounts.total());
+        return amounts.perBox().isEmpty() ? total + " · 박스당 미기재"
+                : "박스당 " + PickupFare.display(amounts.perBox()) + " · " + total;
     }
 
     private String title(PickupBatchItem item) { return shown(item, "s이름") + " → " + shown(item, "r이름"); }

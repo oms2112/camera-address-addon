@@ -24,6 +24,7 @@ final class BatchPickupParser {
         if (source.isBlank()) return new PickupBatchResult(List.of(), List.of("문자를 입력하세요."), false);
         if (source.length() > 240_000)
             return new PickupBatchResult(List.of(), List.of("원문이 너무 깁니다. 일부를 선택해 따로 분석해 주세요."), true);
+        source = PickupImportText.normalized(source);
         var shared = single ? new PickupBatchCommon.Result(source, Map.of(), Set.of(), List.of(), 0, false)
                 : new PickupBatchCommon(rules, SEPARATOR).split(source);
         errors.addAll(shared.warnings());
@@ -57,20 +58,29 @@ final class BatchPickupParser {
                 }
             }
             var segments = split(block, single, separated, marks);
+            if (!single && segments.isEmpty() && marks.size() > 1) {
+                var recovery = recoverExplicit(block, marks);
+                segments = recovery.segments();
+                for (var lost : recovery.excluded()) excluded.add(new PickupRecipientList.Range(range.start() + lost.start(), range.start() + lost.end()));
+                boundaryReview |= !recovery.excluded().isEmpty();
+            }
             if (segments.isEmpty()) {
                 boundaryReview = true;
-                excluded.add(range);
+                if (excluded.stream().noneMatch(lost -> lost.start() >= range.start() && lost.end() <= range.end()))
+                    excluded.add(range);
             }
             for (Segment segment : segments) {
+                var segmentRange = new PickupRecipientList.Range(range.start()+segment.start(),range.start()+segment.end());
                 if (segment.text().length() > 8_000) {
                     errors.add("한 건의 문자가 8,000자를 초과합니다. 원문에서 범위를 확인하세요.");
+                    excluded.add(segmentRange);
                     continue;
                 }
                 var result = PickupText.parse(segment.text(), rules);
                 var item = new PickupBatchItem(result, segment.sharedSender());
                 if (result.ambiguousParties() || !item.hasAnalysis()) {
                     errors.add("송수하인 또는 접수 건을 구분할 수 없습니다. 원문을 확인하세요.");
-                    excluded.add(range);
+                    excluded.add(segmentRange);
                 }
                 else if (!single && result.fields().keySet().stream().anyMatch(key -> key.startsWith("s"))
                         && result.fields().keySet().stream().noneMatch(key -> key.startsWith("r"))) {
@@ -92,7 +102,50 @@ final class BatchPickupParser {
     }
 
     private record Boundary(int offset, boolean sender) {}
-    private record Segment(String text, boolean sharedSender) {}
+    private record Segment(String text, boolean sharedSender, int start, int end) {}
+    private static Segment segment(String block, int start, int end) {
+        return new Segment(block.substring(start,end), false, start, end);
+    }
+    private record Recovery(List<Segment> segments, List<PickupRecipientList.Range> excluded) {}
+
+    private Recovery recoverExplicit(String block, List<Boundary> marks) {
+        int n = marks.size();
+        if (n > 500) return new Recovery(List.of(), List.of());
+        boolean[] pair = new boolean[n];
+        for (int i = 0; i + 1 < n; i++) {
+            if (marks.get(i).sender() == marks.get(i + 1).sender()) continue;
+            int start = i == 0 ? 0 : marks.get(i).offset();
+            int end = i + 2 < n ? marks.get(i + 2).offset() : block.length();
+            if (end - start > 8000) continue;
+            var parsed = PickupText.parse(block.substring(start, end), rules);
+            pair[i] = !parsed.ambiguousParties() && List.of("s이름","s전화번호1","s기본주소","r이름","r전화번호1","r기본주소")
+                    .stream().allMatch(key -> parsed.fields().containsKey(key) && !parsed.uncertain().contains(key));
+        }
+        int[] best = new int[n + 2];
+        for (int i = n - 1; i >= 0; i--) best[i] = Math.max(best[i + 1], pair[i] ? 1 + best[i + 2] : -1);
+        boolean[] reached = new boolean[n + 2], skipped = new boolean[n], possiblePair = new boolean[n];
+        reached[0] = true;
+        for (int i = 0; i < n; i++) if (reached[i]) {
+            if (best[i] == best[i + 1]) { skipped[i] = true; reached[i + 1] = true; }
+            if (pair[i] && best[i] == 1 + best[i + 2]) { possiblePair[i] = true; reached[i + 2] = true; }
+        }
+        var recovered = new ArrayList<Segment>();
+        var excluded = new ArrayList<PickupRecipientList.Range>();
+        for (int i = 0; i < n;) {
+            int start = i == 0 ? 0 : marks.get(i).offset();
+            if (possiblePair[i] && !skipped[i] && (i == 0 || !possiblePair[i - 1])) {
+                i += 2;
+                recovered.add(segment(block, start, i < n ? marks.get(i).offset() : block.length()));
+            } else {
+                i++;
+                int end = i < n ? marks.get(i).offset() : block.length();
+                if (!excluded.isEmpty() && excluded.get(excluded.size() - 1).end() == start)
+                    start = excluded.remove(excluded.size() - 1).start();
+                excluded.add(new PickupRecipientList.Range(start, end));
+            }
+        }
+        return new Recovery(recovered, excluded);
+    }
 
     private List<Boundary> roleBoundaries(String block) {
         var marks = new ArrayList<Boundary>();
@@ -111,21 +164,22 @@ final class BatchPickupParser {
         long receivers = marks.size() - senders;
         if (senders <= 1 && receivers <= 1) {
             if (!single && !separated && marks.isEmpty()) return List.of();
-            return List.of(new Segment(block, false));
+            return List.of(segment(block,0,block.length()));
         }
         if (single) return List.of();
         var segments = new ArrayList<Segment>();
         if (senders == 0 && receivers > 1) {
             for (int i = 0; i < marks.size(); i++)
-                segments.add(new Segment(block.substring(i == 0 ? 0 : marks.get(i).offset(),
-                        i + 1 < marks.size() ? marks.get(i + 1).offset() : block.length()), false));
+                segments.add(segment(block, i == 0 ? 0 : marks.get(i).offset(),
+                        i + 1 < marks.size() ? marks.get(i + 1).offset() : block.length()));
             return segments;
         }
         if (senders == 1 && receivers > 1 && marks.get(0).sender()) {
             String sender = block.substring(0, marks.get(1).offset());
-            for (int i = 1; i < marks.size(); i++)
-                segments.add(new Segment(sender + "\n" + block.substring(marks.get(i).offset(),
-                        i + 1 < marks.size() ? marks.get(i + 1).offset() : block.length()), true));
+            for (int i = 1; i < marks.size(); i++) {
+                int start = marks.get(i).offset(), end = i + 1 < marks.size() ? marks.get(i + 1).offset() : block.length();
+                segments.add(new Segment(sender + "\n" + block.substring(start, end), true, start, end));
+            }
             return segments;
         }
         if (senders > receivers && marks.get(0).sender()) {
@@ -135,20 +189,19 @@ final class BatchPickupParser {
                 if (!next.sender()) {
                     if (++inside > 1) return List.of();
                 } else {
-                    segments.add(new Segment(block.substring(beginning, next.offset()), false));
+                    segments.add(segment(block, beginning, next.offset()));
                     beginning = next.offset();
                     inside = 0;
                 }
             }
-            segments.add(new Segment(block.substring(beginning), false));
+            segments.add(segment(block, beginning, block.length()));
             return segments;
         }
         if (senders != receivers) return List.of();
-        boolean senderFirst = marks.get(0).sender();
         for (int i = 0; i < marks.size(); i += 2) {
-            if (marks.get(i).sender() != senderFirst || marks.get(i + 1).sender() == senderFirst) return List.of();
-            segments.add(new Segment(block.substring(i == 0 ? 0 : marks.get(i).offset(),
-                    i + 2 < marks.size() ? marks.get(i + 2).offset() : block.length()), false));
+            if (marks.get(i).sender() == marks.get(i + 1).sender()) return List.of();
+            segments.add(segment(block, i == 0 ? 0 : marks.get(i).offset(),
+                    i + 2 < marks.size() ? marks.get(i + 2).offset() : block.length()));
         }
         return segments;
     }
