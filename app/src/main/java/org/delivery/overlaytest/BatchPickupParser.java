@@ -29,20 +29,23 @@ final class BatchPickupParser {
         String[] blocks = SEPARATOR.split(shared.recipients());
         boolean separated = SEPARATOR.matcher(shared.recipients()).find();
         boolean recipientList = false;
+        boolean boundaryReview = false;
         for (String block : blocks) {
             if (block.isBlank()) continue;
             var marks = roleBoundaries(block);
             if (!single && marks.isEmpty()) {
                 var recipients = PickupRecipientList.parse(block, rules);
-                if (!recipients.items().isEmpty()) {
+                if (!recipients.items().isEmpty() || recipients.boundaryReview()) {
                     recipientList = true;
                     items.addAll(recipients.items());
-                    if (recipients.needsReview()) errors.add("확인이 필요한 수하인 정보가 있습니다. 원문과 접수 건을 확인하세요.");
+                    boundaryReview |= recipients.boundaryReview();
+                    if (recipients.needsReview() && !recipients.boundaryReview())
+                        errors.add("확인이 필요한 수하인 정보가 있습니다. 원문과 접수 건을 확인하세요.");
                     continue;
                 }
             }
             var segments = split(block, single, separated, marks);
-            if (segments.isEmpty()) errors.add("접수 건 경계가 불명확합니다. 각 건 사이에 ---를 넣거나 개별 추가를 이용하세요.");
+            if (segments.isEmpty()) boundaryReview = true;
             for (Segment segment : segments) {
                 if (segment.text().length() > 8_000) {
                     errors.add("한 건의 문자가 8,000자를 초과합니다. 원문에서 범위를 확인하세요.");
@@ -59,12 +62,14 @@ final class BatchPickupParser {
             }
         }
         for (var item : items) item.inheritImport(shared.values(), shared.uncertain());
+        if (boundaryReview)
+            errors.add("접수 건 경계가 불명확한 부분은 자동으로 합치지 않았습니다. 원문에서 분리·병합을 확인하세요.");
         if (shared.expected() > 0 && shared.expected() != items.size())
             errors.add("원문에 명시된 " + shared.expected() + "건과 분석된 " + items.size() + "건이 다릅니다. 원문을 확인하세요.");
         if (single && items.size() != 1) errors.add("개별 추가에는 접수 문자 한 건만 넣어 주세요.");
         if (items.isEmpty() && errors.isEmpty()) errors.add("분석할 접수 정보가 없습니다.");
         return new PickupBatchResult(List.copyOf(items), List.copyOf(new java.util.LinkedHashSet<>(errors)),
-                !single || !errors.isEmpty(), recipientList, shared.values(), shared.expected(), shared.scoped());
+                !single || !errors.isEmpty(), recipientList, shared.values(), shared.expected(), shared.scoped(), boundaryReview);
     }
 
     private record Boundary(int offset, boolean sender) {}

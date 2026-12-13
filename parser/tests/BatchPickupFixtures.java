@@ -22,6 +22,7 @@ public final class BatchPickupFixtures {
         verifyFreightLabels(rules, parser);
         verifyUnlabeledFive(rules, parser);
         verifyNaturalCommon(rules, parser);
+        verifyPositionAndBoundaries(rules, parser);
         for (int count : new int[]{2, 20, 21}) {
             var shared = parser.parse(group(count, true, false), false);
             check(shared.errors().isEmpty() && shared.items().size() == count && shared.confirmationRequired(), "shared " + count);
@@ -501,6 +502,100 @@ public final class BatchPickupFixtures {
         var notSender = parser.parse("발송인은 전부 동일합니다.\n" + rows, false);
         check(notSender.items().size() == 5 && !notSender.common().containsKey("s이름") && !notSender.errors().isEmpty(),
                 "a generic same-sender reference does not consume a recipient without a separator");
+    }
+
+    private static void verifyPositionAndBoundaries(PickupRules rules, BatchPickupParser parser) {
+        int[][] orders = {{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
+        int combinations = 0;
+        for (int count : new int[]{1, 2, 5, 10, 20}) {
+            for (int senderPosition = 0; senderPosition < 3; senderPosition++) {
+                for (int goodsPosition = 0; goodsPosition < 3; goodsPosition++) {
+                    for (int spacing = 0; spacing < 4; spacing++) {
+                        for (int order = 0; order < orders.length; order++) {
+                            var body = new java.util.ArrayList<String>();
+                            String[] names = new String[count], phones = new String[count], addresses = new String[count];
+                            String[] details = new String[count];
+                            String sender = "보내는 사람은 가상한민수입니다.\n010-0000-9600\n경기 시흥시 예시로 20";
+                            String goods = count + "건 전부 옷이고 모두 선불 4500원입니다.";
+                            int senderAt = senderPosition * count / 2, goodsAt = goodsPosition * count / 2;
+                            for (int i = 0; i <= count; i++) {
+                                if (i == senderAt) body.add(sender);
+                                if (i == goodsAt) body.add(goods);
+                                if (i == count) break;
+                                names[i] = "가상수하" + NAMES.charAt(i) + switch (i % 3) {
+                                    case 0 -> " 님";
+                                    case 1 -> "(가상별칭)";
+                                    default -> " 고객님";
+                                };
+                                String separator = List.of("-", ".", " ").get((i + order) % 3);
+                                phones[i] = phone(700 + i).replace("-", separator);
+                                addresses[i] = i % 2 == 0 ? "서울 중구 예시로 " + (101 + i)
+                                        : "경기 시흥시 예시동 " + (301 + i) + "-2";
+                                details[i] = (201 + i) + "호";
+                                String[] entries = {names[i], phones[i], addresses[i] + "\n" + details[i]};
+                                int[] arrangement = orders[(order + (spacing == 2 ? i : 0)) % orders.length];
+                                if (arrangement[0] == 2 && arrangement[1] == 1 && i % 2 == 0)
+                                    body.add(addresses[i] + "\n" + phones[i] + "\n" + details[i] + "\n" + names[i]);
+                                else body.add(entries[arrangement[0]] + "\n" + entries[arrangement[1]] + "\n" + entries[arrangement[2]]);
+                            }
+                            var source = new StringBuilder(body.get(0));
+                            for (int i = 1; i < body.size(); i++) {
+                                source.append(switch (spacing) {
+                                    case 0 -> "\n---\n";
+                                    case 1 -> "\n\n";
+                                    case 2 -> "\n";
+                                    default -> i % 3 == 0 ? "\n---\n" : i % 3 == 1 ? "\n\n" : "\n";
+                                }).append(body.get(i));
+                            }
+                            String scenario = count + "/" + senderPosition + "/" + goodsPosition + "/" + spacing + "/" + order;
+                            var parsed = parser.parse(source.toString(), false);
+                            check(parsed.items().size() == count && parsed.errors().isEmpty(),
+                                    "position+field order " + scenario + " rows=" + parsed.items().size() + " " + parsed.errors());
+                            var batch = new PickupBatch();
+                            check(batch.add(parsed.items()) && batch.selectedReady() == count, "all complete " + scenario);
+                            int total = 0;
+                            for (int i = 0; i < count; i++) {
+                                var item = parsed.items().get(i);
+                                check(batch.get(item, "r이름").equals(names[i])
+                                        && batch.get(item, "r전화번호1").equals(PickupText.normalizedPhone(phones[i]))
+                                        && batch.get(item, "r기본주소").equals(addresses[i])
+                                        && batch.get(item, "r상세주소").equals(details[i]), "contact isolation " + scenario + " row " + i);
+                                check(batch.get(item, "s이름").equals("가상한민수")
+                                        && batch.get(item, "s전화번호1").equals("01000009600")
+                                        && batch.get(item, "s기본주소").equals("경기 시흥시 예시로 20")
+                                        && batch.get(item, "상품명").equals("옷") && batch.get(item, "박스 수량").equals("1")
+                                        && batch.get(item, "운임구분").equals("선불") && batch.get(item, "운임").equals("4500")
+                                        && batch.duplicate(item).isEmpty(), "scope and defaults " + scenario);
+                                total += Integer.parseInt(batch.get(item, "운임"));
+                            }
+                            check(parsed.expectedCount() == count && total == 4500 * count, "exact count and total " + scenario);
+                            combinations++;
+                        }
+                    }
+                }
+            }
+        }
+        String plain = "가상확실 님 010-0000-9710\n서울 중구 예시로 210";
+        String disputed = "010-0000-9711\n경기 시흥시 예시로 211\n가상미상\n010-0000-9712\n경기 시흥시 예시로 212";
+        var partial = parser.parse("총 3건 모두 선불 4500원으로 해주세요.\n" + plain + "\n" + disputed, false);
+        check(partial.boundaryReview() && partial.items().size() == 1
+                && partial.items().get(0).local("r이름").equals("가상확실 님"), "unambiguous recipient survives disputed ranges");
+        check("4500".equals(partial.common().get("운임")) && partial.expectedCount() == 3, "request suffix and mismatch");
+        var referred = parser.parse("보내는 분 정보는 맨 아래에 있습니다.\n발송인은 모두 동일합니다.\n"
+                + plain + "\n서울 중구 예시로 213\n가상다른\n010-0000-9713\n"
+                + "보내는 사람은 가상한민수입니다.\n010-0000-9600\n경기 시흥시 예시로 20\n"
+                + "위에 적힌 주소로 전부 보내주세요.\n2건 전부 옷이고 모두 선불 4500원이에요.", false);
+        check(referred.items().size() == 2 && referred.errors().isEmpty()
+                && "경기 시흥시 예시로 20".equals(referred.common().get("s기본주소")), "sender location reference and polite suffix");
+        var noBorrow = parser.parse(plain + "\n위에 적힌 주소로 전부 보내주세요.", false);
+        check(noBorrow.items().size() == 1 && !noBorrow.common().containsKey("s기본주소")
+                && !noBorrow.errors().isEmpty(), "never borrow preceding recipient address");
+        var distinct = parser.parse("2건 전부 옷이고 모두 선불 4500원입니다.\n" + group(2, false, false), false);
+        check(distinct.errors().isEmpty() && distinct.items().size() == 2
+                && distinct.items().get(0).local("s이름").equals("예시송가")
+                && distinct.items().get(1).local("s이름").equals("예시송나"), "distinct senders stay local under common cargo");
+        check(combinations == 1080, "full position/order/size grid");
+        System.out.println(combinations + " batch position and layout combinations passed");
     }
 
     private static void verifyFareAndAddress() {

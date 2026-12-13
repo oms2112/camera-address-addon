@@ -6,72 +6,103 @@ import java.util.regex.Pattern;
 
 /** Finds boundaries only. The original substring for each row is analyzed by PickupText. */
 final class PickupRecipientList {
-    record Parsed(List<PickupBatchItem> items, boolean needsReview) {}
-    private record Located(int offset, PickupText.RecipientLine evidence) {}
+    record Parsed(List<PickupBatchItem> items, boolean needsReview, boolean boundaryReview) {}
+    private record Located(int offset, boolean blankBefore, PickupText.RecipientLine evidence) {}
+    private record Edge(int end, int score, boolean contact) {}
     private static final Pattern LINE_BREAK = Pattern.compile("\\R");
+    private static final int MAX_ROW_LINES = 22;
 
     static Parsed parse(String block, PickupRules rules) {
         var engine = new PickupText(rules);
         var lines = new ArrayList<Located>();
         var breaks = LINE_BREAK.matcher(block);
         int offset = 0;
+        boolean blank = false;
         while (offset < block.length()) {
             boolean more = breaks.find();
             String raw = block.substring(offset, more ? breaks.start() : block.length());
-            if (raw.length() > 8_000 || lines.size() >= 2_000) return new Parsed(List.of(), true);
+            if (raw.length() > 8_000 || lines.size() >= 2_000) return new Parsed(List.of(), true, true);
             var evidence = engine.recipientLine(raw);
-            if (!evidence.gap()) lines.add(new Located(offset, evidence));
+            if (!evidence.gap()) {
+                lines.add(new Located(offset, blank, evidence));
+                blank = false;
+            } else blank |= raw.isBlank();
             offset = more ? breaks.end() : block.length();
         }
-        if (lines.isEmpty()) return new Parsed(List.of(), false);
-        var items = new ArrayList<PickupBatchItem>();
-        int from = 0, lastAnchor = -1, address = -1, phone = -1;
-        boolean named = false, review = false;
-        for (int i = 0; i < lines.size(); i++) {
-            var next = lines.get(i).evidence();
-            boolean repeated = (next.address() && address >= 0) || (!next.phone().isEmpty() && phone >= 0);
-            boolean credible = address >= 0 && (phone >= 0 || named) || phone >= 0 && named;
-            if (repeated && credible) {
-                int boundary = findBoundary(lines, i, lastAnchor);
-                if (supportedRight(lines, boundary, i)) {
-                    review |= append(block, rules, lines, from, boundary, items);
-                    from = boundary;
-                    lastAnchor = address = phone = -1;
-                    named = boundary < i && lines.subList(boundary, i).stream().anyMatch(row -> !row.evidence().name().isEmpty());
+        int size = lines.size();
+        if (size == 0) return new Parsed(List.of(), false, false);
+        var graph = new ArrayList<List<Edge>>(size);
+        for (int i = 0; i < size; i++) graph.add(candidates(lines, i, engine));
+        int[] best = new int[size + 1];
+        for (int i = size - 1; i >= 0; i--) {
+            best[i] = graph.get(i).stream().mapToInt(edge -> edge.score() + best[edge.end()]).max().orElseThrow();
+        }
+
+        // A break crossed by any optimal interpretation is not a confirmed break.
+        // Retain complete, agreed ranges outside the disputed portion.
+        boolean[] reachable = new boolean[size + 1];
+        int[] crossing = new int[size + 1];
+        reachable[0] = true;
+        for (int i = 0; i < size; i++) if (reachable[i]) {
+            for (Edge edge : graph.get(i)) if (edge.score() + best[edge.end()] == best[i]) {
+                reachable[edge.end()] = true;
+                if (edge.end() > i + 1) {
+                    crossing[i + 1]++;
+                    crossing[edge.end()]--;
                 }
             }
-            if (next.address()) address = i;
-            if (!next.phone().isEmpty()) phone = i;
-            if (next.hardAnchor()) lastAnchor = i;
-            named |= !next.name().isEmpty();
         }
-        review |= append(block, rules, lines, from, lines.size(), items);
-        return new Parsed(List.copyOf(items), review);
+        var items = new ArrayList<PickupBatchItem>();
+        boolean review = false, boundaryReview = false;
+        int from = 0, active = 0;
+        for (int end = 1; end <= size; end++) {
+            active += crossing[end];
+            if (active != 0) continue;
+            final int last = end, first = from;
+            var edge = graph.get(first).stream().filter(e -> e.end() == last && e.contact()
+                    && e.score() + best[last] == best[first]).findFirst();
+            if (edge.isPresent() && graph.get(from).stream().filter(e -> e.score() + best[e.end()] == best[first]).count() == 1)
+                review |= append(block, rules, lines, from, end, items);
+            else if (lines.subList(from, end).stream().anyMatch(line -> line.evidence().contact()))
+                boundaryReview = true;
+            from = end;
+        }
+        return new Parsed(List.copyOf(items), review || boundaryReview, boundaryReview);
     }
 
-    private static int findBoundary(List<Located> lines, int current, int lastAnchor) {
-        if (!lines.get(current).evidence().name().isEmpty()) return current;
-        int index = current - 1;
-        while (index > lastAnchor && lines.get(index).evidence().postal()
-                && !lines.get(index).evidence().contact()) index--;
-        if (index > lastAnchor && lines.get(index).evidence().bareName()) return index;
-        return index < current - 1 ? index + 1 : current;
-    }
-
-    private static boolean supportedRight(List<Located> lines, int start, int anchor) {
+    private static List<Edge> candidates(List<Located> lines, int from, PickupText engine) {
+        var edges = new ArrayList<Edge>();
+        edges.add(new Edge(from + 1, 0, false));
         boolean address = false, phone = false, name = false;
-        for (int i = start; i < lines.size() && i < start + 20; i++) {
-            var evidence = lines.get(i).evidence();
-            if (i > anchor && (evidence.address() && address || !evidence.phone().isEmpty() && phone)) break;
-            address |= evidence.address();
-            phone |= !evidence.phone().isEmpty();
-            name |= !evidence.name().isEmpty();
-            if (address && phone && name) return true;
-            // A standalone row that already contains a name and a distinct hard anchor is
-            // still useful as a partial item. Do not split at an isolated name.
-            if (evidence.hardAnchor() && !evidence.name().isEmpty()) return true;
+        boolean strongName = false;
+        int nearby = 0;
+        for (int i = from; i < lines.size() && i < from + MAX_ROW_LINES; i++) {
+            var part = lines.get(i).evidence();
+            boolean newPhone = !part.phone().isEmpty(), newName = !part.name().isEmpty();
+            if (address && phone && name && engine.trailingProductCandidate(part,
+                    i + 1 < lines.size() && !lines.get(i + 1).evidence().cargo().isEmpty(), strongName)) {
+                newName = false;
+                nearby += 3;
+            }
+            if (part.address() && address || newPhone && phone || newName && name) break;
+            if (!part.contact()) {
+                if (!part.detail().isEmpty()) nearby += address ? 3 : -2;
+                if (!part.cargo().isEmpty()) nearby += address || phone || name ? 2 : -1;
+                if (part.postal()) nearby += address ? 1 : 2;
+                if (part.detail().isEmpty() && part.cargo().isEmpty() && !part.postal())
+                    nearby += address || phone ? 1 : -1;
+            }
+            address |= part.address();
+            phone |= newPhone;
+            name |= newName;
+            if (newName) strongName = part.named() || part.hardAnchor() || PickupText.structuredName(part.name());
+            if (!address && !phone) continue;
+            int signals = (address ? 1 : 0) + (phone ? 1 : 0) + (name ? 1 : 0);
+            int score = (signals == 3 ? 100 : signals == 2 ? 30 : 5) + nearby;
+            if (from > 0 && lines.get(from).blankBefore() && signals > 1) score++;
+            edges.add(new Edge(i + 1, score, true));
         }
-        return false;
+        return edges;
     }
 
     private static boolean append(String block, PickupRules rules, List<Located> lines, int from, int to,

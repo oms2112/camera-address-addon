@@ -358,7 +358,7 @@ final class PickupText {
         return NAME_SHAPE.matcher(value).matches();
     }
 
-    private static boolean structuredName(String text) {
+    static boolean structuredName(String text) {
         return nameShape(text) && (HONORIFIC_NAME.matcher(text).matches()
                 || text.matches(".*[（(][\\p{L}\\p{M}\\h.·’'\\-]+[）)](?:\\h+(?:고객님|님|귀하|씨))?$"));
     }
@@ -386,6 +386,13 @@ final class PickupText {
         boolean contact() { return !name.isEmpty() || !phone.isEmpty() || address(); }
         boolean hardAnchor() { return address() || !phone.isEmpty(); }
         boolean bareName() { return !name.isEmpty() && !hardAnchor(); }
+    }
+
+    boolean trailingProductCandidate(RecipientLine line, boolean nextCargo, boolean strongName) {
+        if (!line.bareName() || line.named() || structuredName(line.name())) return false;
+        int confidence = productScore(line.name());
+        return nextCargo && confidence >= 2
+                || (nextCargo || strongName) && confidence >= 1 && line.name().matches("[가-힣]{2}");
     }
 
     RecipientLine recipientLine(String raw) {

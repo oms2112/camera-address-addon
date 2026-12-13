@@ -157,16 +157,32 @@ public final class BatchPickupActivity extends Activity {
 
     private void input(int mode) { input(mode, session.raw[mode]); }
 
-    private void input(int mode, String content) {
+    private void input(int mode, String content) { input(mode, content, false); }
+
+    private void input(int mode, String content, boolean reviewBoundaries) {
         var field = new EditText(this);
         field.setSaveEnabled(false);
         field.setText(content);
         field.setMinLines(4);
         field.setMaxLines(9);
         field.setGravity(android.view.Gravity.TOP);
-        field.setHint(mode == ALL ? "접수 문자를 붙여넣으세요. 건 사이에 ---를 넣을 수 있습니다." : "접수 문자 한 건을 붙여넣으세요.");
-        var dialog = new AlertDialog.Builder(this).setTitle(mode == ALL ? "전체 문자 붙여넣기" : "문자 개별 추가")
-                .setView(ui.dialogField(field)).setNegativeButton("닫기", null).setPositiveButton("분석", null).create();
+        field.setHint(mode == ALL ? "여러 건의 접수 문자를 붙여넣으세요." : "접수 문자 한 건을 붙여넣으세요.");
+        var editor = ui.dialogField(field);
+        if (reviewBoundaries) {
+            field.setMaxLines(6);
+            text(editor, "나눌 건의 첫 줄을 선택하거나, 합칠 건 앞의 구분선을 선택하세요.", 13, ui.muted);
+            var actions = row(editor);
+            var split = button(actions, "여기서 분리", R.drawable.ui_crop, BLUE, ui.tonal, () -> changeBoundary(field, true));
+            var merge = button(actions, "구분선 제거", R.drawable.ui_arrow_swap, ui.ink, ui.tonal, () -> changeBoundary(field, false));
+            for (Button action : List.of(split, merge)) {
+                var slot = new LinearLayout.LayoutParams(0, -2, 1);
+                slot.setMargins(ui.dp(3), ui.dp(4), ui.dp(3), 0);
+                action.setLayoutParams(slot);
+            }
+        }
+        var dialog = new AlertDialog.Builder(this).setTitle(reviewBoundaries ? "원문 · 분리 및 병합 검토"
+                        : mode == ALL ? "전체 문자 붙여넣기" : "문자 개별 추가")
+                .setView(editor).setNegativeButton("닫기", null).setPositiveButton("분석", null).create();
         inputDialog = dialog;
         inputField = field;
         dialog.setOnDismissListener(box -> {
@@ -180,7 +196,7 @@ public final class BatchPickupActivity extends Activity {
             String raw = field.getText().toString();
             session.raw[mode] = raw;
             var result = new BatchPickupParser(rules).parse(raw, mode == SINGLE);
-            if (!result.errors().isEmpty() && (mode == SINGLE || result.items().isEmpty())) {
+            if (!result.errors().isEmpty() && (mode == SINGLE || result.items().isEmpty() && !result.boundaryReview())) {
                 field.setError(String.join("\n", result.errors().stream().distinct().toArray(String[]::new)));
                 return;
             }
@@ -194,8 +210,24 @@ public final class BatchPickupActivity extends Activity {
         });
     }
 
+    private void changeBoundary(EditText field, boolean split) {
+        String raw = field.getText().toString();
+        int cursor = Math.max(0, field.getSelectionStart());
+        int start = raw.lastIndexOf('\n', cursor - 1) + 1;
+        int end = raw.indexOf('\n', start);
+        if (end < 0) end = raw.length();
+        if (split && start > 0 && !raw.substring(start, end).isBlank()
+                && !raw.substring(start, end).strip().matches("[-=─]{3,}")) {
+            field.getText().insert(start, "---\n");
+            field.setSelection(start + 4);
+        } else if (!split && raw.substring(start, end).strip().matches("[-=─]{3,}")) {
+            field.getText().delete(start, Math.min(raw.length(), end + 1));
+            field.setSelection(start);
+        } else notice(split ? "다음 접수 건의 첫 줄에 커서를 놓으세요." : "삭제할 구분선에 커서를 놓으세요.");
+    }
+
     private void preview(PickupBatchResult result, int mode) {
-        if (result.commonScope() || result.expectedCount() > 0) {
+        if (result.commonScope() || result.expectedCount() > 0 || result.boundaryReview()) {
             commonPreview(result, mode);
             return;
         }
@@ -215,7 +247,7 @@ public final class BatchPickupActivity extends Activity {
         if (!result.errors().isEmpty()) title += "\n확인 필요 · 원문 유지";
         var builder = new AlertDialog.Builder(this).setTitle(title)
                 .setMultiChoiceItems(labels, checked, (box, index, selected) -> checked[index] = selected)
-                .setNegativeButton("원문 편집", (box, action) -> input(mode))
+                .setNegativeButton("원문 편집", (box, action) -> input(mode, session.raw[mode], mode == ALL))
                 .setPositiveButton("선택 건 추가", null);
         if (available > 0 && items.size() > available) builder.setNeutralButton("앞 " + available + "건 선택", null);
         var dialog = builder.create();
@@ -277,6 +309,8 @@ public final class BatchPickupActivity extends Activity {
             TextView notice = text(sheet.body, warning, 13, ui.warning);
             notice.setPadding(0, 0, 0, ui.dp(8));
         }
+        if (result.boundaryReview())
+            text(sheet.body, "경계 확인 필요 · 아래에는 분리된 접수 건만 표시합니다.", 13, ui.warning);
         if (items.size() > available)
             text(sheet.body, "추가할 " + available + "건 이하를 선택하세요. 초과 원문은 보존됩니다.", 13, ui.warning);
 
@@ -289,7 +323,7 @@ public final class BatchPickupActivity extends Activity {
         var totalLabel = text(footerSummary, "", 15, ui.ink);
         totalLabel.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         totalLabel.setTypeface(null, android.graphics.Typeface.BOLD);
-        var add = sheet.configureFooter("원문 편집", () -> { sheet.dismiss(); input(mode); }, BLUE, footerSummary);
+        var add = sheet.configureFooter("원문 편집", () -> { sheet.dismiss(); input(mode, session.raw[mode], mode == ALL); }, BLUE, footerSummary);
         var checks = new ArrayList<CheckBox>();
         var statuses = new ArrayList<TextView>();
         Runnable refresh = () -> {

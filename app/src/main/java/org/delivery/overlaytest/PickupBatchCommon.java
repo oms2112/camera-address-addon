@@ -19,9 +19,16 @@ final class PickupBatchCommon {
             + ")\\h*건(?=$|\\h|[은는이가,.;:：])");
     private static final Pattern HEADER = Pattern.compile("^(?:[■●•*]\\h*)?공통\\h*(?:정보|화물\\h*정보|송하인\\h*정보)\\h*[:：]?$");
     private static final Pattern SAME_ADDRESS = Pattern.compile("(?:같은\\h*주소|주소(?:는|가)?\\h*(?:같|동일))");
+    private static final Pattern LOCATED_ADDRESS = Pattern.compile(
+            "(?:위|아래|상단|하단)(?:에)?\\h*(?:적힌|기재된|쓴|있는)?\\h*주소");
+    private static final Pattern SENDER_POINTER = Pattern.compile(
+            "^(?:(?:송하인|발송인|보내는\\h*(?:사람|분))\\h*)?정보[은는이가]?\\h*"
+                    + "(?:맨\\h*)?(?:위|아래|상단|하단|중간)(?:에)?\\h*(?:있(?:습니다|어요)|적혀\\h*있(?:습니다|어요)|기재되어\\h*있습니다)[.!。]?$");
     private static final Pattern REFERENCE = Pattern.compile("^(?:(?:아래|위|다음)(?:의)?\\h*)?(?:정보(?:로)?\\h*)?"
             + "(?:동일(?:합니다|해요|입니다)?|같습니다|같아요|같은\\h*사람(?:입니다)?)$");
     private static final Pattern POLITE = Pattern.compile("(?:입니다|이에요|예요|이고|이며)(?:[.!。])?$");
+    private static final Pattern PAYMENT_REQUEST = Pattern.compile(
+            "^(?<payment>.*(?:선불|착불|택배비|배송비|운임).+?)\\h*(?:으로|로)?\\h*(?:해\\h*주세요|부탁드립니다)[.!。]?$");
     private static final Pattern CARGO_LABEL = Pattern.compile("^(상품명|상품|품목|내용물|"
             + PickupText.VALUE_LABEL + "|박스\\h*규격|규격|박스\\h*수량|수량|박스|운임\\h*구분|결제\\h*방식|"
             + PickupText.FEE_LABEL + "|신선\\h*식품|배송\\h*유형|특화\\h*배송|배송\\h*요청사항|배송\\h*메모)"
@@ -40,7 +47,7 @@ final class PickupBatchCommon {
 
     private final PickupRules rules;
     private final PickupText engine;
-    private final Pattern sender, partyStart, separator;
+    private final Pattern sender, receiver, partyStart, separator;
     private final Map<String, String> values = new LinkedHashMap<>();
     private final Set<String> uncertain = new LinkedHashSet<>();
     private final Set<String> warnings = new LinkedHashSet<>();
@@ -52,6 +59,8 @@ final class PickupBatchCommon {
         this.engine = new PickupText(rules);
         this.separator = separator;
         sender = Pattern.compile("(?<!\\p{L})(?:" + rules.roleAlternatives(true)
+                + ")(?=$|\\h|[:：=은는이가])");
+        receiver = Pattern.compile("^(?:[■●•*]\\h*)?(?:" + rules.roleAlternatives(false)
                 + ")(?=$|\\h|[:：=은는이가])");
         partyStart = Pattern.compile("^(?:[■●•*]\\h*)?(?:" + rules.roleAlternatives(true) + "|"
                 + rules.roleAlternatives(false) + ")(?=$|\\h|[:：=은는이가])");
@@ -68,6 +77,7 @@ final class PickupBatchCommon {
             start = more ? breaks.end() : source.length();
         }
         char[] recipientText = source.toCharArray();
+        int plainSender = unpairedSender(lines);
         boolean header = false;
         for (int i = 0; i < lines.size(); i++) {
             Line line = lines.get(i);
@@ -92,7 +102,13 @@ final class PickupBatchCommon {
 
             var role = sender.matcher(text);
             boolean senderFound = role.find();
-            if (senderFound && (header || quantifier || REFERENCE.matcher(stripSender(text.substring(role.end()))).matches())) {
+            if (senderFound && SENDER_POINTER.matcher(text.substring(role.end()).strip()).matches()) {
+                scoped = senderReference = true;
+                mask(line, recipientText);
+                continue;
+            }
+            if (senderFound && (header || quantifier || i == plainSender
+                    || REFERENCE.matcher(stripSender(text.substring(role.end()))).matches())) {
                 scoped = true;
                 String before = text.substring(0, role.start()).strip();
                 if (!before.isEmpty() && !readCargo(before))
@@ -107,10 +123,13 @@ final class PickupBatchCommon {
                     i = readSender(lines, i, recipientText, reference ? "" : payload, false);
                 continue;
             }
-            if (quantifier && SAME_ADDRESS.matcher(text).find() && !partyStart.matcher(text).find()) {
+            if (quantifier && (SAME_ADDRESS.matcher(text).find() || LOCATED_ADDRESS.matcher(text).find())
+                    && !partyStart.matcher(text).find()) {
                 scoped = addressReference = true;
                 mask(line, recipientText);
-                i = readSender(lines, i, recipientText, "", true);
+                var direction = LOCATED_ADDRESS.matcher(text);
+                if (direction.find() && direction.group().matches("^(?:위|상단).*")) readPreviousAddress(lines, i, recipientText);
+                else i = readSender(lines, i, recipientText, "", true);
                 continue;
             }
             if (quantifier || header) {
@@ -139,6 +158,65 @@ final class PickupBatchCommon {
         int expected = counts.size() == 1 ? counts.iterator().next() : 0;
         return new Result(new String(recipientText), Map.copyOf(values), Set.copyOf(uncertain),
                 List.copyOf(warnings), expected, scoped);
+    }
+
+    private int unpairedSender(List<Line> lines) {
+        int candidate = -1;
+        boolean commonHint = false, receiverInSenderBlock = false, receiverInBlock = false;
+        int addresses = 0, phones = 0, block = 0, senderBlock = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String text = lines.get(i).raw().strip();
+            if (text.isEmpty() || text.length() > 700) continue;
+            if (separator.matcher(text).matches()) {
+                receiverInBlock = false;
+                block++;
+                continue;
+            }
+            boolean isReceiver = receiver.matcher(text).find() && !PickupText.isTableHeader(text);
+            if (isReceiver) receiverInBlock = true;
+            // A receiver in the same block may be the sender's own explicit order.
+            if (isReceiver && senderBlock == block) receiverInSenderBlock = true;
+            var role = sender.matcher(text);
+            if (role.find() && role.start() == 0) {
+                String payload = text.substring(role.end()).strip();
+                if (SENDER_POINTER.matcher(payload).matches() || REFERENCE.matcher(stripSender(payload)).matches())
+                    commonHint = true;
+                else {
+                    if (candidate >= 0) return -1;
+                    candidate = i;
+                    senderBlock = block;
+                    receiverInSenderBlock |= receiverInBlock;
+                }
+                continue;
+            }
+            commonHint |= SCOPE.matcher(text).find() || HEADER.matcher(text).matches();
+            var part = engine.recipientLine(text);
+            if (part.address()) addresses++;
+            if (!part.phone().isEmpty()) phones++;
+        }
+        return candidate >= 0 && !receiverInSenderBlock && addresses >= 2 && phones >= 2
+                && (commonHint || addresses >= 3 && phones >= 3) ? candidate : -1;
+    }
+
+    private void readPreviousAddress(List<Line> lines, int directive, char[] remaining) {
+        int prev = directive - 1;
+        while (prev >= 0 && lines.get(prev).raw().isBlank()) prev--;
+        if (prev < 0) return;
+        String text = lines.get(prev).raw().strip();
+        var part = engine.recipientLine(text);
+        if (!part.address() || !part.phone().isEmpty() || !part.name().isEmpty() || !part.cargo().isEmpty()) return;
+        // A recipient's own address directly above the instruction is not proof that it
+        // is a shared sender address. Only borrow a separately marked address paragraph.
+        int before = prev - 1;
+        if (before >= 0 && !separator.matcher(lines.get(before).raw().strip()).matches()
+                && !HEADER.matcher(lines.get(before).raw().strip()).matches()) return;
+        var parsed = PickupText.parse("보내는 사람:\n" + text, rules);
+        if (parsed.uncertain().contains("s기본주소")) return;
+        if (parsed.fields().containsKey("s기본주소")) {
+            mask(lines.get(prev), remaining);
+            for (String field : List.of("s기본주소", "s상세주소"))
+                if (parsed.fields().containsKey(field)) add(field, parsed.fields().get(field));
+        }
     }
 
     private int readSender(List<Line> lines, int last, char[] remaining, String payload, boolean onlyAddress) {
@@ -209,12 +287,12 @@ final class PickupBatchCommon {
                 default -> key;
             };
             String payload = normalized.substring(label.end()).strip();
-            if (!key.matches("배송요청사항|배송메모")) payload = POLITE.matcher(payload).replaceFirst("").strip();
+            if (!key.matches("배송요청사항|배송메모")) payload = valuePhrase(payload);
             if (payload.isBlank() && !key.equals("특화배송")) return false;
             if (payload.isBlank()) payload = "예";
             input = key + ": " + payload;
         } else {
-            normalized = POLITE.matcher(normalized).replaceFirst("").strip().replaceFirst("[.!。]$", "");
+            normalized = valuePhrase(normalized);
             if (normalized.isEmpty()) return false;
             var direct = PickupText.parse(normalized, rules);
             if (containsCargo(direct)) return mergeCargo(direct);
@@ -227,6 +305,12 @@ final class PickupBatchCommon {
             }
         }
         return mergeCargo(PickupText.parse(input, rules));
+    }
+
+    private static String valuePhrase(String text) {
+        var request = PAYMENT_REQUEST.matcher(text);
+        if (request.matches()) text = request.group("payment");
+        return POLITE.matcher(text).replaceFirst("").strip().replaceFirst("[.!。]$", "").strip();
     }
 
     private static boolean containsCargo(PickupText.Result result) {
