@@ -63,7 +63,7 @@ final class BatchPickupParser {
         while (matcher.find()) {
             int end = matcher.end();
             while (end < block.length() && block.charAt(end) != '\n' && block.charAt(end) != '\r') end++;
-            if (!PickupRecipientList.isTableHeader(block.substring(matcher.start(), end)))
+            if (!PickupText.isTableHeader(block.substring(matcher.start(), end)))
                 marks.add(new Boundary(matcher.start(), matcher.group(1) != null));
         }
         return marks;

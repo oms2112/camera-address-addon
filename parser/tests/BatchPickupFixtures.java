@@ -20,6 +20,7 @@ public final class BatchPickupFixtures {
         verifyNames(rules, parser);
         verifyMoneyBoundaries(rules, parser);
         verifyFreightLabels(rules, parser);
+        verifyUnlabeledFive(rules, parser);
         for (int count : new int[]{2, 20, 21}) {
             var shared = parser.parse(group(count, true, false), false);
             check(shared.errors().isEmpty() && shared.items().size() == count && shared.confirmationRequired(), "shared " + count);
@@ -327,6 +328,88 @@ public final class BatchPickupFixtures {
         check(batch.get(edited, "운임").equals("5261"), "manually edited fare beats common fare");
         check(PickupText.resolve(PickupText.parse(cases[1][0], rules), "운임", "5261", true, "4000").equals("5261"),
                 "reanalysis preserves manual single fare");
+    }
+
+    private static void verifyUnlabeledFive(PickupRules rules, BatchPickupParser parser) {
+        String[] names = {"가상민수 님", "가상영희", "가상정훈(가상민호)", "가상수진 고객님", "가상지민 귀하"};
+        String[] bases = {"서울 중구 세종대로 110", "경기 시흥시 예시로 120", "대전광역시 서구 둔산로 100",
+                "부산 연제구 예시로 40", "인천 서구 예시로 50"};
+        String[] details = {"1층 안내실", "101동 501호", "1층 안내실", "2층 가상상회", "3층 가상상점"};
+        String[] goods = {"의류", "생활용품", "서류", "잡화", "의류"};
+        String[] fare = {"4000", "5250", "4321", "6700", "4500"};
+        String[] pay = {"선불", "착불", "선불", "착불", "선불"};
+        String[] declared = {"50000", "100000", "400000", "200000", "400000"};
+        String[] phones = {"010-0000-9501", "010.0000-9502", "010-0000.9503", "010 0000 9504", "01000009505"};
+        String[] body = {
+                names[0] + "\n" + phones[0] + "\n" + bases[0] + " " + details[0] + " 의류 5만원 선불 4000원",
+                phones[1] + " " + names[1] + " (01234) " + bases[1] + " " + details[1] + "\n생활용품 10만원 착불 5250원",
+                bases[2] + "\n" + details[2] + "\n" + names[2] + "\n" + phones[2] + "\n서류\n선불 4321원",
+                phones[3] + "\n" + bases[3] + " " + details[3] + "\n" + names[3] + "\n잡화 20만원\n착불 6700원",
+                names[4] + " " + bases[4] + " " + details[4] + " " + phones[4] + "\n의류 4500원 선불"
+        };
+        String all = String.join("\n---\n", body);
+        String mixed = body[0] + "\n---\n" + body[1] + "\n" + body[2] + "\n---\n" + body[3] + "\n" + body[4];
+        for (String input : List.of(all, mixed, String.join("\n", body), PickupImportText.normalized(mixed))) {
+            var result = parser.parse(input, false);
+            check(result.items().size() == 5, "role-free contact structure creates five rows, got " + result.items().size());
+            check(result.errors().isEmpty(), "role-free contact and cargo not flagged");
+            var batch = new PickupBatch();
+            batch.add(result.items());
+            batch.setCommon("s이름", "가상송하");
+            batch.setCommon("s전화번호1", phone(0));
+            batch.setCommon("s기본주소", "경기 시흥시 예시로 20");
+            int total = 0;
+            for (int i = 0; i < 5; i++) {
+                var item = batch.items().get(i);
+                check(batch.get(item, "r이름").equals(names[i]), "unlabeled name " + i);
+                check(batch.get(item, "r전화번호1").equals(PickupText.normalizedPhone(phones[i])), "unlabeled phone " + i);
+                check(batch.get(item, "r기본주소").equals(bases[i]) && batch.get(item, "r상세주소").equals(details[i]), "unlabeled address " + i);
+                check(batch.get(item, "상품명").equals(goods[i]), "unlabeled goods " + i);
+                check(batch.get(item, "운임구분").equals(pay[i]) && batch.get(item, "운임").equals(fare[i]), "unlabeled freight " + i);
+                check(batch.get(item, "화물가액").equals(declared[i]), "unlabeled declared value " + i);
+                total += Integer.parseInt(batch.get(item, "운임"));
+            }
+            check(total == 24771 && batch.selectedReady() == 5, "unlabeled exact total and all eligible");
+        }
+        for (int i = 0; i < 5; i++) {
+            var direct = PickupText.parse(body[i], rules);
+            var singleRow = parser.parse(body[i], true);
+            var bulkRow = parser.parse(body[i] + "\n---\n" + body[(i + 1) % 5], false);
+            check(singleRow.items().size() == 1 && bulkRow.items().size() == 2, "same recipient in both modes " + i);
+            for (String key : List.of("r이름", "r전화번호1", "r기본주소", "r상세주소", "상품명", "화물가액", "운임구분", "운임"))
+                check(direct.fields().getOrDefault(key, "").equals(singleRow.items().get(0).local(key))
+                        && direct.fields().getOrDefault(key, "").equals(bulkRow.items().get(0).local(key)),
+                        "shared engine parity " + i + " " + key);
+            check(names[i].equals(direct.fields().get("r이름")) && goods[i].equals(direct.fields().get("상품명")),
+                    "unlabeled single separates name and product " + i);
+            check(details[i].equals(direct.fields().get("r상세주소")) && fare[i].equals(direct.fields().get("운임")),
+                    "unlabeled single separates address and freight " + i);
+        }
+        for (int[] order : new int[][]{{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}}) {
+            String[] parts = {names[2], bases[2] + "\n" + details[2], phones[2]};
+            String source = parts[order[0]] + "\r\n" + parts[order[1]] + "\r\n" + parts[order[2]]
+                    + "\r\n서류\r\n선불 4321원";
+            String[] following = {bases[3], phones[3], names[3]};
+            var list = parser.parse(source + "\n" + following[order[0]] + "\n" + following[order[1]]
+                    + "\n" + following[order[2]] + "\n잡화 20만원\n착불 6700원", false);
+            check(list.items().size() == 2 && list.errors().isEmpty(), "alternate orders do not create false rows");
+            check(names[2].equals(list.items().get(0).local("r이름")) && "서류".equals(list.items().get(0).local("상품명"))
+                    && names[3].equals(list.items().get(1).local("r이름")), "alias and document survive alternate order");
+        }
+        String annotated = "받는 사람: 가상수하 님 010-0000-0007\n" + bases[0]
+                + " 1층 안내실 의류 5만원 선불 4000원";
+        var inline = PickupText.parse(annotated, rules);
+        check("1층 안내실".equals(inline.fields().get("r상세주소")) && "50000".equals(inline.fields().get("화물가액")),
+                "explicit role recovers inline cargo with an exact source range");
+        check(inline.spans().stream().anyMatch(s -> s.field().equals("r기본주소") && s.end() <= annotated.indexOf("의류")),
+                "address consumption does not cross the cargo suffix");
+        var unclear = PickupText.parse(body[0] + "\n배송 안내는 확인해 주세요", rules);
+        check(details[0].equals(unclear.fields().get("r상세주소"))
+                && "50000".equals(unclear.fields().get("화물가액")), "unclassified text is not appended to the address");
+        String documentOnly = body[2].replace("\n선불 4321원", "");
+        check("서류".equals(PickupText.parse(documentOnly, rules).fields().get("상품명"))
+                && "서류".equals(parser.parse(documentOnly, false).items().get(0).local("상품명")),
+                "a strongly identified recipient can have a standalone cargo noun without a fare");
     }
 
     private static void verifyFareAndAddress() {
