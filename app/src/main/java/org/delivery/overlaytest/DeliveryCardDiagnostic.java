@@ -11,12 +11,16 @@ final class DeliveryCardDiagnostic {
     void limited() { limited = true; }
 
     void node(CharSequence originalText, CharSequence originalDescription, boolean visible) {
-        visits++;
         int a = DeliveryProgressReader.diagnosticFields(originalText);
         int b = DeliveryProgressReader.diagnosticFields(originalDescription);
+        nodeMasks(a,b,visible,originalText == null || originalText.length() == 0);
+    }
+
+    void nodeMasks(int a,int b,boolean visible,boolean usesDescription) {
+        visits++;
         increment(text,a);
         increment(description,b);
-        if (visible) increment(input,originalText == null || originalText.length() == 0 ? b : a);
+        if (visible) increment(input,usesDescription ? b : a);
         else increment(excluded,a | b);
     }
 
@@ -45,6 +49,13 @@ final class DeliveryCardDiagnostic {
                 .append(" / 형제 ").append(trace.siblingCandidates)
                 .append(" / 위치 기반 시간 ").append(trace.spatialTimeCandidates)
                 .append(" / 위치 기반 묶음 ").append(trace.spatialMatched);
+        if (trace.horizontalClipped != 0) out.append("\n가로 줄에서 잘린 후보 ").append(trace.horizontalClipped);
+        if (trace.siblingCandidates > 0) {
+            out.append("\n형제 후보는 이름·시간·수량을 해석한 카드 · 화면 안 ")
+                    .append(trace.siblingVisible).append(" / 잘린 후보 ").append(trace.siblingClipped);
+            out.append("\n행 정렬 제외 ").append(trace.siblingMisaligned).append(" / 헤더 조건 제외 ")
+                    .append(trace.siblingFilterRejected).append(" / 중복 키 제외 ").append(trace.siblingDuplicate);
+        }
         out.append("\n카드 필터 결과 · ").append(trace.path).append(" · ")
                 .append(reading.cards().size()).append("개");
         if (trace.conflictingStrips != 0) out.append(" · 줄 충돌 ").append(trace.conflictingStrips);

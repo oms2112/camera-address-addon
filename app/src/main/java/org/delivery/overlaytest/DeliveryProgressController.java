@@ -133,7 +133,8 @@ final class DeliveryProgressController {
         try {
             if (coveredByActiveWindow()) { leave(); return; }
             var viewport = viewport();
-            var reader = new Tree(viewport);
+            boolean diagnosing = diagnosticWindow == currentWindow && uptime <= diagnosticUntil;
+            var reader = new Tree(viewport,diagnosing);
             var tree = reader.read(root, 0);
             if (tree == null) { deliveryHidden(); evidence = null; return; }
             var day = store.today(now);
@@ -143,7 +144,6 @@ final class DeliveryProgressController {
                 return;
             }
             deliveryPage = true;
-            boolean diagnosing = diagnosticWindow == currentWindow && uptime <= diagnosticUntil;
             var trace = diagnosing ? new DeliveryProgressReader.Trace() : null;
             var reading = DeliveryProgressReader.read(tree, viewport, trace);
             var keys = new LinkedHashMap<String, DeliveryProgress.Zone>();
@@ -152,7 +152,7 @@ final class DeliveryProgressController {
             for (var card : reading.cards()) {
                 String key = store.token(today, card.name(), card.schedule());
                 if (key == null || keys.put(key, new DeliveryProgress.Zone(card.remaining(), card.initial())) != null) {
-                    if (diagnosing) copyCardDiagnostic(root,tree,viewport,trace,reading,0,0,
+                    if (diagnosing) copyCardDiagnostic(reader,tree,viewport,trace,reading,0,0,
                             key == null ? "구역 식별 키 사용 불가" : "동일 구역 키 충돌");
                     deliveryHidden();
                     return;
@@ -162,7 +162,7 @@ final class DeliveryProgressController {
             var sample = new DeliveryProgress.Sample(keys, reading.allZones() && !reader.missingNodes, reading.explicitZero());
             if (diagnosing) {
                 long sum = keys.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum();
-                copyCardDiagnostic(root,tree,viewport,trace,reading,keys.size(),sum,
+                copyCardDiagnostic(reader,tree,viewport,trace,reading,keys.size(),sum,
                         keys.isEmpty() ? "묶인 카드 없음" : "현재 화면 집계 입력 통과");
             }
             if (sweep == null && requestedUntil != 0) {
@@ -228,14 +228,13 @@ final class DeliveryProgressController {
         }
     }
 
-    private void copyCardDiagnostic(AccessibilityNodeInfo root, DeliveryProgressReader.Node tree,
+    private void copyCardDiagnostic(Tree reader, DeliveryProgressReader.Node tree,
                                     DeliveryProgressReader.Box viewport, DeliveryProgressReader.Trace trace,
                                     DeliveryProgressReader.Reading reading, int accepted, long sum, String state) {
         diagnosticWindow = -1;
-        var audit = new DeliveryCardDiagnostic();
         var band = DeliveryProgressReader.diagnosticBand(tree,viewport);
         try {
-            if (band != null) captureCardNodes(root,root.getWindowId(),band,0,new int[]{0},audit);
+            var audit = reader.audit(band);
             String commit = BuildConfig.SOURCE_COMMIT;
             String build = BuildConfig.VERSION_NAME + " · " + commit.substring(0,Math.min(7,commit.length()));
             var report = audit.report(build,band != null,trace,reading,sum,accepted,state);
@@ -248,31 +247,6 @@ final class DeliveryProgressController {
         } catch (RuntimeException unavailable) {
             Toast.makeText(service,"카드 진단을 복사하지 못했어요. 다시 시도해 주세요.",Toast.LENGTH_SHORT).show();
         }
-    }
-
-    private static void captureCardNodes(AccessibilityNodeInfo node, int targetWindow,
-                                         DeliveryProgressReader.Box band, int depth, int[] budget,
-                                         DeliveryCardDiagnostic audit) {
-        if (++budget[0] > 1_200 || depth > 42) { audit.limited(); return; }
-        if (node.getWindowId() != targetWindow || node.getPackageName() == null
-                || !DeliveryService.MALPS.contentEquals(node.getPackageName())) return;
-        var rect = new Rect();
-        node.getBoundsInScreen(rect);
-        var bounds = new DeliveryProgressReader.Box(rect.left,rect.top,rect.right,rect.bottom);
-        if (bounds.width() > 0 && bounds.height() > 0 && !bounds.visibleIn(band)) return;
-        if (bounds.width() > 0 && bounds.height() > 0 && bounds.top() >= band.top()
-                && bounds.bottom() <= band.bottom() && !node.isPassword() && !node.isEditable()) {
-            if (bounds.left() >= band.left() && bounds.right() <= band.right())
-                audit.node(node.getText(),node.getContentDescription(),node.isVisibleToUser());
-            else audit.clipped();
-        }
-        for (int i=0; i<node.getChildCount() && budget[0]<=1_200; i++) {
-            var child = node.getChild(i);
-            if (child == null) { audit.missingChild(); continue; }
-            try { captureCardNodes(child,targetWindow,band,depth+1,budget,audit); }
-            finally { child.recycle(); }
-        }
-        if (budget[0] > 1_200) audit.limited();
     }
 
     private boolean guardTouches(DeliveryProgressReader.Box viewport) {
@@ -458,24 +432,54 @@ final class DeliveryProgressController {
 
     private static final class Tree {
         private final DeliveryProgressReader.Box viewport;
+        private final ArrayList<AuditNode> auditNodes;
         private int nodes;
         private boolean missingNodes;
-        Tree(DeliveryProgressReader.Box viewport) { this.viewport = viewport; }
+        private record AuditNode(DeliveryProgressReader.Box box,int textMask,int descriptionMask,
+                                 boolean visible,boolean usesDescription) {}
+        Tree(DeliveryProgressReader.Box viewport, boolean diagnosing) {
+            this.viewport = viewport;
+            auditNodes = diagnosing ? new ArrayList<>() : null;
+        }
+
+        DeliveryCardDiagnostic audit(DeliveryProgressReader.Box band) {
+            var audit = new DeliveryCardDiagnostic();
+            if (band == null || auditNodes == null) return audit;
+            for (var node : auditNodes) {
+                var box = node.box();
+                int center = box.top() + box.height()/2;
+                if (!box.visibleIn(band) || center < band.top() || center >= band.bottom()
+                        || box.height() > band.height()) continue;
+                if (box.left() < band.left() || box.right() > band.right()) audit.clipped();
+                else audit.nodeMasks(node.textMask(),node.descriptionMask(),node.visible(),node.usesDescription());
+            }
+            if (missingNodes) audit.missingChild();
+            return audit;
+        }
 
         DeliveryProgressReader.Node read(AccessibilityNodeInfo info, int depth) {
             if (++nodes > 2000 || depth > 42) throw new IllegalStateException("Incomplete window");
             CharSequence owner = info.getPackageName();
-            if (owner == null || !DeliveryService.MALPS.contentEquals(owner) || !info.isVisibleToUser()) return null;
+            if (owner == null || !DeliveryService.MALPS.contentEquals(owner)) return null;
+            boolean visible = info.isVisibleToUser();
+            if (!visible && auditNodes == null) return null;
             var screen = new Rect();
             info.getBoundsInScreen(screen);
             var box = new DeliveryProgressReader.Box(screen.left, screen.top, screen.right, screen.bottom);
             if (depth > 0 && !box.visibleIn(viewport)) return null;
             String text = "";
             if (!info.isPassword() && !info.isEditable()) {
-                CharSequence value = info.getText();
-                if (value == null || value.length() == 0) value = info.getContentDescription();
+                CharSequence raw = info.getText();
+                boolean usesDescription = raw == null || raw.length() == 0;
+                boolean auditHere = auditNodes != null && box.width() > 0 && box.height() > 0
+                        && box.top() >= viewport.top() && box.bottom() <= viewport.top()+viewport.height()/3;
+                CharSequence description = usesDescription || auditHere ? info.getContentDescription() : null;
+                if (auditHere) auditNodes.add(new AuditNode(box,DeliveryProgressReader.diagnosticFields(raw),
+                        DeliveryProgressReader.diagnosticFields(description),visible,usesDescription));
+                CharSequence value = usesDescription ? description : raw;
                 if (value != null && value.length() <= 160) text = value.toString().strip();
             }
+            if (!visible) return null;
             var collection = info.getCollectionInfo();
             int columns = collection != null && collection.getRowCount() == 1 ? collection.getColumnCount() : -1;
             var item = info.getCollectionItemInfo();

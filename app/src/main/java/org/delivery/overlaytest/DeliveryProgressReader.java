@@ -25,6 +25,7 @@ final class DeliveryProgressReader {
     private record Cell(String text, Box box, boolean selected) {}
     static final class Trace {
         int horizontalCandidates, siblingCandidates, spatialTimeCandidates, spatialMatched, conflictingStrips;
+        int horizontalClipped, siblingVisible, siblingClipped, siblingMisaligned, siblingFilterRejected, siblingDuplicate;
         String path = "미결정";
     }
 
@@ -87,7 +88,9 @@ final class DeliveryProgressReader {
         }
         var controlKinds = new HashSet<Integer>();
         int top = controlsTop(root, null, bottom, viewport, controlKinds);
-        int header = Math.max(bottom, headerBottom(root, bottom, viewport, null));
+        var filters = new HashSet<String>();
+        int header = Math.max(bottom,headerBottom(root,bottom,viewport,filters));
+        if (!structuralHeader(filters)) header = Math.max(header,verifiedHeaderBottom(root,viewport,cards));
         return new Reading(cards, strip.entire(), explicitZero, header, controlKinds.size() == 3 ? top : -1);
     }
 
@@ -229,35 +232,105 @@ final class DeliveryProgressReader {
             if (candidate != null) candidates.add(candidate);
         }
         if (trace != null) trace.siblingCandidates = Math.max(trace.siblingCandidates,candidates.size());
-        if (candidates.size() >= 2 && aligned(candidates)) {
+        var visible = visibleSiblings(candidates, node.box(), viewport);
+        if (trace != null && candidates.size() >= 2) {
+            trace.siblingVisible = Math.max(trace.siblingVisible,visible.size());
+            trace.siblingClipped = Math.max(trace.siblingClipped,candidates.size()-visible.size());
+        }
+        if (visible.size() >= 2 && aligned(visible,true)) {
             var ids = new HashSet<String>();
             var controls = new HashSet<String>();
-            int bottom = candidates.stream().mapToInt(c -> c.box().bottom()).max().orElse(-1);
+            int bottom = visible.stream().mapToInt(c -> c.box().bottom()).max().orElse(-1);
             headerBottom(root, bottom, viewport, controls);
-            if (controls.contains("구분") && controls.contains("구역") && controls.size() >= 3
-                    && candidates.stream().allMatch(c -> ids.add(c.name() + "\n" + c.schedule()))) {
-                candidates.sort(Comparator.comparingInt(c -> c.box().left()));
-                strips.add(new Strip(List.copyOf(candidates), false));
+            boolean filters = structuralHeader(controls) || verifiedHeaderBottom(root, viewport, visible) >= 0;
+            if (filters && visible.stream().allMatch(c -> ids.add(c.name() + "\n" + c.schedule()))) {
+                visible.sort(Comparator.comparingInt(c -> c.box().left()));
+                strips.add(new Strip(List.copyOf(visible), false));
                 return;
             }
+            if (trace != null) {
+                if (!filters) trace.siblingFilterRejected++;
+                else trace.siblingDuplicate++;
+            }
+        } else if (trace != null && visible.size() >= 2) {
+            trace.siblingMisaligned++;
         }
         for (Node child : node.children()) findHeaderCards(child, root, viewport, strips,trace);
+    }
+
+    private static ArrayList<Card> visibleSiblings(List<Card> candidates, Box parent, Box viewport) {
+        var result = new ArrayList<Card>();
+        boolean useParent = parent.width() * 2L >= viewport.width();
+        int left = useParent ? Math.max(parent.left(),viewport.left()) : viewport.left();
+        int right = useParent ? Math.min(parent.right(),viewport.right()) : viewport.right();
+        if (right <= left) return result;
+        // Accessibility sometimes clips a partly visible end card to the strip's bounds.
+        // Use the middle card width to identify a clipped sliver, not counts or names.
+        var widths = candidates.stream().map(c -> c.box().width()).sorted().toList();
+        int typical = widths.isEmpty() ? 0 : widths.get(widths.size()/2);
+        int edge = Math.max(2,(right-left)/100);
+        for (Card card : candidates) {
+            Box box = card.box();
+            if (box.left() < left || box.right() > right) continue;
+            boolean atEdge = box.left()-left <= edge || right-box.right() <= edge;
+            if (widths.size() >= 3 && atEdge && box.width()*3L < typical*2L) continue;
+            result.add(card);
+        }
+        return result;
+    }
+
+    private static boolean structuralHeader(Set<String> controls) {
+        return controls.contains("구분") && controls.contains("구역") && controls.size() >= 3;
+    }
+
+    private static int verifiedHeaderBottom(Node root, Box viewport, List<Card> cards) {
+        // Some virtual card rectangles include padding into the filter row. Prove the
+        // screen and both filter labels independently instead of requiring every
+        // filter rectangle to begin after the deepest virtual card rectangle.
+        int title = headingBottom(root,viewport.top()+viewport.height()/5);
+        if (title < viewport.top()) return -1;
+        int centerFloor = cards.stream().mapToInt(c -> centerY(c.box())).max().orElse(Integer.MAX_VALUE);
+        if (cards.stream().anyMatch(card -> centerY(card.box()) <= title)) return -1;
+        int limit = viewport.top()+viewport.height()*2/5;
+        var controls = new HashSet<String>();
+        int bottom = collectControlCenters(root,viewport,centerFloor,limit,controls);
+        return structuralHeader(controls) ? bottom : -1;
+    }
+
+    private static int centerY(Box box) { return box.top()+box.height()/2; }
+
+    private static int collectControlCenters(Node node, Box viewport, int floor, int limit, Set<String> controls) {
+        int bottom = -1;
+        Box box = node.box();
+        if (box.visibleIn(viewport) && centerY(box) > floor && box.bottom() <= limit) {
+            String label = clean(node.text()).replaceAll("\\s+", "");
+            if (HEADER_CONTROL.matcher(label).matches()) {
+                controls.add(label);
+                bottom = box.bottom();
+            }
+        }
+        for (Node child : node.children()) bottom = Math.max(bottom,collectControlCenters(child,viewport,floor,limit,controls));
+        return bottom;
     }
 
     private static void findStrips(Node node, Box viewport, List<Strip> strips, Trace trace) {
         if (node.horizontal() && node.box().visibleIn(viewport)) {
             var candidates = new ArrayList<Card>();
             for (Node child : node.children()) findCards(child, viewport, candidates, false, -1);
-            if (trace != null) trace.horizontalCandidates = Math.max(trace.horizontalCandidates,candidates.size());
-            if (!candidates.isEmpty() && aligned(candidates)) {
-                candidates.sort(Comparator.comparingInt(c -> c.box().left()));
+            var visible = visibleSiblings(candidates,node.box(),viewport);
+            if (trace != null) {
+                trace.horizontalCandidates = Math.max(trace.horizontalCandidates,candidates.size());
+                trace.horizontalClipped = Math.max(trace.horizontalClipped,candidates.size()-visible.size());
+            }
+            if (!visible.isEmpty() && aligned(visible)) {
+                visible.sort(Comparator.comparingInt(c -> c.box().left()));
                 Set<String> identities = new HashSet<>();
-                if (candidates.stream().anyMatch(card -> !identities.add(card.name() + "\n" + card.schedule()))) return;
+                if (visible.stream().anyMatch(card -> !identities.add(card.name() + "\n" + card.schedule()))) return;
                 Set<Integer> columns = new HashSet<>();
-                boolean all = candidates.size() == node.columns() && node.columns() > 0
-                        && candidates.stream().allMatch(c -> c.column() >= 0 && c.column() < node.columns()
+                boolean all = visible.size() == candidates.size() && visible.size() == node.columns() && node.columns() > 0
+                        && visible.stream().allMatch(c -> c.column() >= 0 && c.column() < node.columns()
                         && columns.add(c.column()));
-                strips.add(new Strip(List.copyOf(candidates), all));
+                strips.add(new Strip(List.copyOf(visible), all));
                 return;
             }
         }
@@ -293,12 +366,19 @@ final class DeliveryProgressReader {
     }
 
     private static boolean aligned(List<Card> cards) {
+        return aligned(cards,false);
+    }
+
+    private static boolean aligned(List<Card> cards, boolean allowVirtualPadding) {
         int low = cards.stream().mapToInt(c -> c.box().top()).max().orElse(0);
         int high = cards.stream().mapToInt(c -> c.box().bottom()).min().orElse(0);
         if (high <= low) return false;
         var sorted = cards.stream().sorted(Comparator.comparingInt(c -> c.box().left())).toList();
-        for (int i = 1; i < sorted.size(); i++)
-            if (sorted.get(i - 1).box().right() > sorted.get(i).box().left()) return false;
+        for (int i = 1; i < sorted.size(); i++) {
+            Box previous = sorted.get(i-1).box(), current = sorted.get(i).box();
+            int allowed = allowVirtualPadding ? Math.min(previous.width(),current.width())/10 : 0;
+            if (previous.right()-current.left() > allowed) return false;
+        }
         return true;
     }
 

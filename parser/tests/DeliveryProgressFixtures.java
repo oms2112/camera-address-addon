@@ -16,6 +16,7 @@ public final class DeliveryProgressFixtures {
     public static void main(String[] args) throws Exception {
         extraction();
         crowdedDeliveryScreen();
+        clippedSiblingCardDoesNotDropVisibleCards();
         flatCardBandAndLoading();
         cardDiagnostic();
         oneTapSweep();
@@ -25,6 +26,34 @@ public final class DeliveryProgressFixtures {
         reconciliation();
         preview(args);
         System.out.println(checks + " delivery progress checks passed");
+    }
+
+    private static void clippedSiblingCardDoesNotDropVisibleCards() {
+        var title = text("배달완료",108,25,294,57);
+        var filter = text("구분",8,151,53,174);
+        var zone = text("구역",8,204,53,228);
+        var sort = text("일반정렬",318,203,398,231);
+        var bottom = text("지도 문자 사진/서명 스캔 전송",0,722,410,794);
+        var row = group(0,71,410,182,
+                text("가상 A, 08~10시, 4",8,75,97,155),
+                text("가상 B, 08~10시, 5",105,75,196,155),
+                text("가상 C, 08~10시, 1",203,75,294,155),
+                text("가상 D, 09~11시, 11",301,75,394,155),
+                text("가상 E, 09~11시, 8",400,77,410,181));
+        var trace = new DeliveryProgressReader.Trace();
+        var result = DeliveryProgressReader.read(root(title,row,filter,zone,sort,bottom),VIEW,trace);
+        check(trace.siblingCandidates == 5 && trace.siblingVisible == 4 && trace.siblingClipped == 1,
+                "fifth clipped sibling is kept in diagnostics but excluded from the four visible cards");
+        check(result.cards().stream().map(DeliveryProgressReader.Card::remaining).toList().equals(List.of(4,5,1,11))
+                && result.cards().stream().mapToInt(DeliveryProgressReader.Card::remaining).sum() == 21,
+                "known complete visible siblings yield 4 cards / 21 without scrolling");
+        check(!result.allZones() && result.headerBottom() == 231 && result.controlsTop() == 722,
+                "clipped layout stays partial and the overlay still avoids filter and footer controls");
+        check(DeliveryProgressReader.read(root(row,filter,zone,sort,bottom),VIEW).cards().isEmpty(),
+                "virtual overlap fallback requires a verified delivery heading");
+        var audit = new DeliveryCardDiagnostic().report("test",true,trace,result,21,4,"현재 화면 집계 입력 통과");
+        check(audit.contains("화면 안 4 / 잘린 후보 1") && audit.contains("보이는 4개 구역 · 남은 21건")
+                && !audit.contains("가상 A"), "audit reports parser-confirmed fields even if raw counters are empty");
     }
 
     private static void cardDiagnostic() {
