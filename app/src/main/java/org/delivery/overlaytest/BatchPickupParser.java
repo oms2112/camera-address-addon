@@ -24,6 +24,7 @@ final class BatchPickupParser {
         if (source.isBlank()) return new PickupBatchResult(List.of(), List.of("문자를 입력하세요."), false);
         if (source.length() > 240_000)
             return new PickupBatchResult(List.of(), List.of("원문이 너무 깁니다. 일부를 선택해 따로 분석해 주세요."), true);
+        String original = source;
         source = PickupImportText.normalized(source);
         var shared = single ? new PickupBatchCommon.Result(source, Map.of(), Set.of(), List.of(), 0, false)
                 : new PickupBatchCommon(rules, SEPARATOR).split(source);
@@ -101,7 +102,13 @@ final class BatchPickupParser {
                 }
             }
         }
-        for (var item : items) item.inheritImport(shared.values(), shared.uncertain());
+        for (var item : items) {
+            item.inheritImport(shared.values(), shared.uncertain());
+            if (item.sourceRange != null && item.sourceRange.end() <= original.length()) {
+                var range = item.sourceRange;
+                if (range.end() - range.start() <= 8000) item.sourceText = original.substring(range.start(), range.end()).strip();
+            }
+        }
         if (boundaryReview)
             errors.add("접수 건 경계가 불명확한 부분은 자동으로 합치지 않았습니다. 원문에서 분리·병합을 확인하세요.");
         if (shared.expected() > 0 && shared.expected() != items.size())

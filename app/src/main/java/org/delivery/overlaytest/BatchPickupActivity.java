@@ -29,7 +29,15 @@ public final class BatchPickupActivity extends Activity {
     private static final class Session {
         final PickupBatch batch = new PickupBatch();
         final String[] raw = {"", ""};
+        final List<PhotoCard> photoCards = new ArrayList<>();
+        final java.util.Map<String, List<String>> photoNotes = new LinkedHashMap<>();
+        final java.util.Map<String, android.net.Uri> photoSources = new LinkedHashMap<>();
+        final java.util.Set<String> partlyAdded = new java.util.HashSet<>();
+        int photoImports;
+        String retrySource;
+        boolean photoOpen;
     }
+    private record PhotoCard(String source, PickupBatchItem item) {}
 
     private Session session;
     private DashboardUi ui;
@@ -37,7 +45,7 @@ public final class BatchPickupActivity extends Activity {
     private ScrollView scroll;
     private TextView count, readyCount, reviewCount, prepaid, footer;
     private CheckBox selectAll;
-    private Button start, paste, single, direct, deleteSelection;
+    private Button start, paste, direct, deleteSelection, pendingPhotos;
     private boolean updatingSelection;
     private AlertDialog inputDialog;
     private EditText inputField;
@@ -55,9 +63,9 @@ public final class BatchPickupActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         LinearLayout title = row(root);
         title.setPadding(ui.dp(12), 0, ui.dp(12), 0);
-        Button back = button(title, "단건", R.drawable.ui_back, BLUE, BACKGROUND, this::finish);
-        back.setContentDescription("단건 접수로 돌아가기");
-        TextView heading = text(title, "다건 접수", 22, INK);
+        Button back = button(title, "뒤로", R.drawable.ui_back, BLUE, BACKGROUND, this::finish);
+        back.setContentDescription("대시보드로 돌아가기");
+        TextView heading = text(title, "택배 접수", 22, INK);
         heading.setGravity(android.view.Gravity.CENTER);
         heading.setTypeface(null, android.graphics.Typeface.BOLD);
         heading.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
@@ -70,17 +78,16 @@ public final class BatchPickupActivity extends Activity {
         var page = column();
         page.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(6));
         scroll.addView(page);
-        paste = button(page, "전체 붙여넣기", R.drawable.ui_clipboard_paste, PAPER, BLUE, () -> input(ALL));
+        paste = button(page, "문자 붙여넣기", R.drawable.ui_clipboard_paste, PAPER, BLUE, () -> input(ALL));
         paste.getLayoutParams().width = -1;
         LinearLayout shortcuts = row(page);
-        single = button(shortcuts, "문자 추가", R.drawable.ui_chat, BLUE, PAPER, () -> input(SINGLE));
         direct = button(shortcuts, "직접 추가", R.drawable.ui_box_add, BLUE, PAPER, () -> edit(new PickupBatchItem(), true, false));
-        equal(single);
         equal(direct);
         equal(button(shortcuts, "공통 정보", R.drawable.ui_settings, BLUE, PAPER, () -> edit(null, false, true)));
         LinearLayout photos = row(page);
         equal(button(photos, "사진 촬영", R.drawable.ui_camera, BLUE, PAPER, () -> openPickupPhoto(true)));
         equal(button(photos, "사진 불러오기", R.drawable.ui_photo, BLUE, PAPER, () -> openPickupPhoto(false)));
+        pendingPhotos = button(page, "", R.drawable.ui_photo, BLUE, PAPER, this::previewPhotos);
         LinearLayout summaryCard = card(page);
         LinearLayout metrics = row(summaryCard);
         count = metric(metrics, "전체 접수", INK);
@@ -124,13 +131,31 @@ public final class BatchPickupActivity extends Activity {
     @Override public Object onRetainNonConfigurationInstance() { return session; }
 
     private void openPickupPhoto(boolean camera) {
-        startActivityForResult(PickupPhotoActivity.intent(this, camera), PickupShareActivity.REQUEST_PHOTO);
+        openPickupPhoto(PickupPhotoActivity.quickIntent(this, camera));
+    }
+
+    private void openPickupPhoto(Intent intent) {
+        if (session.photoOpen) { notice("진행 중인 사진 분석을 먼저 마쳐 주세요."); return; }
+        try {
+            session.photoOpen = true;
+            startActivityForResult(intent, PickupShareActivity.REQUEST_PHOTO);
+        } catch (RuntimeException invalid) {
+            session.photoOpen = false;
+            notice("사진 접근 권한을 확인하거나 앱에서 직접 불러오세요.");
+        }
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == PickupShareActivity.REQUEST_PHOTO && result == RESULT_OK && data != null)
-            offerImportedText(data.getStringExtra(PickupShareActivity.RESULT_TEXT));
+        if (request != PickupShareActivity.REQUEST_PHOTO) return;
+        session.photoOpen = false;
+        String retrySource = session.retrySource;
+        session.retrySource = null;
+        if (result == RESULT_OK && data != null) {
+            var photos = PickupImportInbox.takePhotos(data.getStringExtra(PickupShareActivity.RESULT_PHOTOS));
+            if (photos.isEmpty()) { notice("사진 결과를 가져오지 못했습니다. 사진을 다시 선택해 주세요."); return; }
+            collectPhotos(photos, data, retrySource);
+        } else if (retrySource != null) previewPhotos();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -140,6 +165,17 @@ public final class BatchPickupActivity extends Activity {
 
     private void receiveImport(Intent intent) {
         if (intent == null) return;
+        if (intent.getBooleanExtra(PickupShareActivity.SHARED_PHOTOS, false)) {
+            try {
+                var images = PickupShareActivity.images(intent);
+                if (!images.isEmpty()) openPickupPhoto(PickupShareActivity.withImages(PickupPhotoActivity.quickIntent(this, false), images)
+                        .putExtra(PickupShareActivity.SHARED_PHOTOS, true));
+            } catch (RuntimeException invalid) { notice("공유된 사진을 열 수 없습니다."); }
+            finally {
+                intent.removeExtra(PickupShareActivity.SHARED_PHOTOS);
+                intent.setClipData(null);
+            }
+        }
         String imported = PickupImportInbox.take(intent.getStringExtra(PickupShareActivity.RESULT_TOKEN));
         intent.removeExtra(PickupShareActivity.RESULT_TOKEN);
         if (imported != null) offerImportedText(imported);
@@ -171,7 +207,7 @@ public final class BatchPickupActivity extends Activity {
         field.setMinLines(4);
         field.setMaxLines(9);
         field.setGravity(android.view.Gravity.TOP);
-        field.setHint(mode == ALL ? "여러 건의 접수 문자를 붙여넣으세요." : "접수 문자 한 건을 붙여넣으세요.");
+        field.setHint("한 건 또는 여러 건의 접수 문자를 붙여넣으세요.");
         var editor = ui.dialogField(field);
         View contentView = editor;
         if (mode == ALL) {
@@ -217,7 +253,7 @@ public final class BatchPickupActivity extends Activity {
             contentView = scrollableEditor;
         }
         var dialog = new AlertDialog.Builder(this).setTitle(reviewBoundaries ? "원문 · 분리 및 병합 검토"
-                        : mode == ALL ? "전체 문자 붙여넣기" : "문자 개별 추가")
+                        : "접수 문자 붙여넣기")
                 .setView(contentView).setNegativeButton("닫기", null).setPositiveButton("분석", null).create();
         inputDialog = dialog;
         inputField = field;
@@ -311,6 +347,99 @@ public final class BatchPickupActivity extends Activity {
             render();
         });
         if (items.size() > available) notice("최대 20건까지 추가할 수 있습니다. 원문은 유지됩니다.");
+    }
+
+    @SuppressWarnings("deprecation")
+    private void collectPhotos(List<PickupPhotoImport.Photo> photos, Intent data, String retrySource) {
+        int group = retrySource == null ? ++session.photoImports : session.photoImports;
+        for (var photo : photos) {
+            String source = retrySource == null
+                    ? (group == 1 ? "" : "가져오기 " + group + " · ") + "사진 " + photo.number() : retrySource;
+            android.net.Uri original = data.getParcelableExtra("pickup.photo." + photo.number());
+            if (original != null) session.photoSources.put(source, original);
+            if (retrySource != null && !photo.items().isEmpty())
+                session.photoCards.removeIf(candidate -> candidate.source().equals(source));
+            for (var item : photo.items()) session.photoCards.add(new PhotoCard(source, item));
+            if (photo.notes().isEmpty()) session.photoNotes.remove(source);
+            else session.photoNotes.put(source, photo.notes());
+        }
+        render();
+        previewPhotos();
+    }
+
+    private void previewPhotos() {
+        var candidates = List.copyOf(session.photoCards);
+        var preview = new DashboardSheet(ui, "사진 접수 카드 미리보기", R.drawable.ui_photo, ui.info, "선택 건 추가");
+        int available = PickupBatch.LIMIT - session.batch.items().size();
+        text(preview.body, "현재 목록 " + session.batch.items().size() + "건 · 추가 가능 " + available + "건", 14, ui.ink);
+        if (candidates.size() > available)
+            text(preview.body, "추가할 건을 선택하세요. 선택하지 않은 결과는 ‘사진 결과 검토’에 남습니다.", 13, ui.warning);
+        for (var note : session.photoNotes.entrySet())
+            text(preview.body, note.getKey() + " · " + String.join(" · ", note.getValue()), 13, ui.warning);
+        for (var source : session.photoSources.entrySet()) {
+            if (session.partlyAdded.contains(source.getKey())) continue;
+            button(preview.body, source.getKey() + " 원본 보기 · 다시 분석", R.drawable.ui_crop, BLUE, PAPER, () -> {
+                if (session.photoOpen) return;
+                session.retrySource = source.getKey();
+                preview.dismiss();
+                openPickupPhoto(PickupPhotoActivity.retryIntent(this, source.getValue()));
+                if (!session.photoOpen) { session.retrySource = null; previewPhotos(); }
+            });
+        }
+        var choices = new LinkedHashMap<PhotoCard, CheckBox>();
+        var effective = session.batch.withPreview(candidates.stream().map(PhotoCard::item).toList());
+        for (var candidate : candidates) {
+            var item = candidate.item();
+            LinearLayout card = card(preview.body);
+            var select = checkbox(candidate.source() + " 접수 선택");
+            select.setText(candidate.source() + " · " + effective.get(item, "r이름"));
+            select.setChecked(candidates.size() <= available);
+            card.addView(select);
+            choices.put(candidate, select);
+            var lines = new ArrayList<String>();
+            for (String key : List.of("r전화번호1", "r전화번호2", "r기본주소", "r상세주소", "s이름", "상품명")) {
+                String value = effective.get(item, key);
+                if (!value.isBlank()) lines.add((key.equals("상품명") ? key : key.equals("s이름") ? "보내는 사람" : key.substring(1))
+                        + " · " + value);
+            }
+            text(card, String.join("\n", lines), 14, ui.ink);
+            var issues = new ArrayList<>(effective.issues(item));
+            if (requestTooLong(effective, item) && !issues.contains("배송요청사항")) issues.add("배송요청사항");
+            for (String issue : issues)
+                text(card, issue + " · " + issueReason(effective, item, issue), 12, ui.warning);
+        }
+        button(preview.body, "사진 결과 지우기", R.drawable.ui_trash, RED, PAPER,
+                () -> new AlertDialog.Builder(this).setTitle("아직 추가하지 않은 사진 결과를 지울까요?")
+                        .setMessage("접수 목록과 갤러리 원본은 유지됩니다.").setNegativeButton("취소", null)
+                        .setPositiveButton("지우기", (d, w) -> {
+                            session.photoCards.clear();
+                            session.photoNotes.clear();
+                            session.photoSources.clear();
+                            session.partlyAdded.clear();
+                            preview.dismiss();
+                            render();
+                        }).show());
+        preview.open(() -> {
+            var selected = choices.entrySet().stream().filter(e -> e.getValue().isChecked()).map(java.util.Map.Entry::getKey).toList();
+            if (selected.isEmpty() || !session.batch.add(selected.stream().map(PhotoCard::item).toList())) {
+                notice(available == 0 ? "목록이 가득 찼습니다. 사진 결과는 남겨 둡니다."
+                        : "추가할 건을 " + available + "건 이하로 선택하세요.");
+                return;
+            }
+            session.photoCards.removeAll(selected);
+            for (var entry : selected) {
+                if (session.photoCards.stream().anyMatch(other -> other.source().equals(entry.source()))) {
+                    session.partlyAdded.add(entry.source());
+                } else {
+                    session.photoNotes.remove(entry.source());
+                    session.photoSources.remove(entry.source());
+                    session.partlyAdded.remove(entry.source());
+                }
+            }
+            preview.dismiss();
+            render();
+            if (!session.photoCards.isEmpty()) notice("미리보기에서 선택하지 않은 " + session.photoCards.size() + "건은 그대로 남았습니다.");
+        }, () -> false);
     }
 
     private void commonPreview(PickupBatchResult result, int mode) {
@@ -471,7 +600,7 @@ public final class BatchPickupActivity extends Activity {
         var items = session.batch.items();
         count.setText(items.size() + " / 20건");
         List<List<String>> issues = new ArrayList<>(items.size());
-        for (PickupBatchItem item : items) issues.add(session.batch.issues(item));
+        for (PickupBatchItem item : items) issues.add(listIssues(item));
         long ready = issues.stream().filter(List::isEmpty).count();
         readyCount.setText(ready + "건");
         reviewCount.setText((items.size() - ready) + "건");
@@ -480,24 +609,28 @@ public final class BatchPickupActivity extends Activity {
                 : "선불 " + settlement.orders() + "건 · " + settlement.boxes() + "박스　" + PickupFare.display(settlement.won()));
         long selected = items.stream().filter(item -> item.selected).count();
         updatingSelection = true;
-        selectAll.setEnabled(!items.isEmpty());
+        boolean multiple = items.size() >= 2;
+        selectAll.setVisibility(multiple ? View.VISIBLE : View.GONE);
+        selectAll.setEnabled(multiple);
         selectAll.setChecked(!items.isEmpty() && selected == items.size());
         selectAll.setText(selectAll.isChecked() ? "전체 선택 해제" : "전체 선택");
         updatingSelection = false;
-        deleteSelection.setEnabled(selected > 0 && !PickupBatchFlow.active());
+        deleteSelection.setVisibility(multiple ? View.VISIBLE : View.GONE);
+        deleteSelection.setEnabled(multiple && selected > 0 && !PickupBatchFlow.active());
         deleteSelection.setAlpha(deleteSelection.isEnabled() ? 1f : .45f);
         long selectedReady = readyEntries().size();
-        footer.setText("선택 " + selected + "건 · 입력 가능 " + selectedReady + "건 · 확인 필요 " + (selected - selectedReady) + "건");
-        start.setText("입력 가능한 " + selectedReady + "건 접수 시작");
+        footer.setText((multiple ? "선택 " + selected + "건 · " : "") + "입력 가능 " + selectedReady
+                + "건 · 확인 필요 또는 처리 제외 " + (selected - selectedReady) + "건");
+        start.setText(PickupBatch.startLabel(selectedReady));
         start.setContentDescription(start.getText());
         start.setEnabled(selectedReady > 0 && !PickupBatchFlow.active() && !PickupFlow.active());
         ui.action(start, start.isEnabled() ? android.graphics.Color.WHITE : MUTED,
                 start.isEnabled() ? BLUE : BORDER, false);
         boolean canAdd = items.size() < PickupBatch.LIMIT;
-        for (Button addition : new Button[]{paste, single, direct}) {
-            addition.setEnabled(canAdd);
-            addition.setAlpha(canAdd ? 1f : 0.48f);
-        }
+        direct.setEnabled(canAdd);
+        direct.setAlpha(canAdd ? 1f : 0.48f);
+        pendingPhotos.setVisibility(session.photoCards.isEmpty() && session.photoNotes.isEmpty() ? View.GONE : View.VISIBLE);
+        pendingPhotos.setText("사진 결과 검토" + (session.photoCards.isEmpty() ? "" : " · " + session.photoCards.size() + "건"));
         list.setGravity(items.isEmpty() ? Gravity.CENTER : Gravity.TOP);
         if (items.isEmpty()) emptyList();
         for (int i = 0; i < items.size(); i++) showItem(items.get(i), i, items.size(), issues.get(i));
@@ -538,6 +671,41 @@ public final class BatchPickupActivity extends Activity {
                 .map(item -> PickupBatchFlow.entry(session.batch, item)).filter(PickupBatchFlow::eligible).toList();
     }
 
+    private List<String> listIssues(PickupBatchItem item) {
+        var issues = new ArrayList<>(session.batch.issues(item));
+        if (requestTooLong(session.batch, item) && !issues.contains("배송요청사항")) issues.add("배송요청사항");
+        if (!PickupBatchFlow.eligible(PickupBatchFlow.entry(session.batch, item)) && issues.isEmpty())
+            issues.add(PickupBatchFlow.status(item.id).equals("접수 성공") ? "접수 완료"
+                    : "실행 상태");
+        return issues;
+    }
+
+    private boolean requestTooLong(PickupBatch batch, PickupBatchItem item) {
+        String value = batch.requestForForm(item);
+        return value.length() > PickupCargoTest.REQUEST_MAX_LENGTH && PickupCargoTest.requestOption(value) == null;
+    }
+
+    private String issueReason(PickupBatch batch, PickupBatchItem item, String label) {
+        String key = PickupBatch.issueKey(label);
+        if (key.startsWith("s") || key.startsWith("r")) return batch.contactIssue(item, key);
+        if (label.equals("접수 완료")) return "이미 접수한 건으로 다시 실행하지 않습니다.";
+        if (label.equals("실행 상태")) return "이전 접수 실행 결과를 확인해 주세요.";
+        if (batch.missing(item, label)) return "미입력";
+        String reason = switch (key) {
+            case "상품명" -> batch.get(item, key).length() > 20 ? "상품명을 20자 이내로 입력해 주세요." : null;
+            case "박스 수량" -> PickupFare.quantityIssue(batch.get(item, key));
+            case "운임" -> batch.fares(item).issue();
+            case "화물가액" -> "화물가액을 10,000원 이상 정확히 입력해 주세요.";
+            case "운임구분" -> "선불 또는 착불을 선택해 주세요.";
+            case "박스 규격" -> "선택한 규격과 화물중량을 확인해 주세요.";
+            case "배송요청사항" -> requestTooLong(batch, item)
+                    ? "기타 배송요청사항은 20자까지 입력할 수 있습니다." : null;
+            case "중복 후보" -> "같은 수하인·주소·상품·수량의 접수 건이 있습니다.";
+            default -> null;
+        };
+        return reason == null ? "원문과 대조해 값을 확인해 주세요." : reason;
+    }
+
     private void confirmBatchStart() {
         var ready = readyEntries();
         long selected = session.batch.items().stream().filter(item -> item.selected).count();
@@ -565,12 +733,14 @@ public final class BatchPickupActivity extends Activity {
     private void showItem(PickupBatchItem item, int index, int total, List<String> issues) {
         LinearLayout card = card(list);
         LinearLayout header = row(card);
-        CheckBox selected = checkbox((index + 1) + "번째 접수 선택");
-        selected.setGravity(Gravity.CENTER);
-        selected.setPadding(ui.dp(5), 0, 0, 0);
-        selected.setChecked(item.selected);
-        header.addView(selected, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        selected.setOnCheckedChangeListener((button, checked) -> { item.selected = checked; render(); });
+        if (total >= 2) {
+            CheckBox selected = checkbox((index + 1) + "번째 접수 선택");
+            selected.setGravity(Gravity.CENTER);
+            selected.setPadding(ui.dp(5), 0, 0, 0);
+            selected.setChecked(item.selected);
+            header.addView(selected, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+            selected.setOnCheckedChangeListener((button, checked) -> { item.selected = checked; render(); });
+        }
         String order = String.format(java.util.Locale.ROOT, "%02d", index + 1);
         TextView number = text(header, order, 12, MUTED);
         number.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
@@ -589,20 +759,8 @@ public final class BatchPickupActivity extends Activity {
                 item.expanded ? R.drawable.ui_chevron_up : R.drawable.ui_chevron, MUTED, toggle);
         text(card, shown(item, "r기본주소") + (session.batch.get(item, "r상세주소").isEmpty() ? "" :
                 " " + session.batch.get(item, "r상세주소")), 13, MUTED);
-        if (!issues.isEmpty() && !item.expanded) {
-            var missing = issues.stream().filter(issue -> session.batch.missing(item, issue)).toList();
-            var review = issues.stream().filter(issue -> !session.batch.missing(item, issue)).toList();
-            if (!missing.isEmpty()) text(card, String.join(" · ", missing) + " 미입력", 12, WARNING);
-            if (!review.isEmpty()) text(card, String.join(" · ", review) + " 확인 필요", 12, WARNING);
-            if (review.contains(PickupFare.FIELD)) {
-                String message = session.batch.fares(item).issue();
-                if (message != null && !session.batch.get(item, PickupFare.FIELD).isBlank()) text(card, message, 12, WARNING);
-            }
-            if (review.contains("박스 수량")) {
-                String message = PickupFare.quantityIssue(session.batch.get(item, "박스 수량"));
-                if (message != null) text(card, message, 12, WARNING);
-            }
-        }
+        if (!item.expanded) for (String issue : issues)
+            text(card, issue + " · " + issueReason(session.batch, item, issue), 12, WARNING);
         LinearLayout detail = row(card);
         TextView cargo = text(detail, shown(item, "상품명") + " · " + shown(item, "박스 수량") + "박스 · " + shown(item, "운임구분") + " · " + fareLabel(item), 13, INK);
         cargo.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
@@ -625,20 +783,30 @@ public final class BatchPickupActivity extends Activity {
                     item.reviewedDuplicate = duplicate;
                     render();
                 }).show());
-        LinearLayout actions = row(card);
-        Button up = button(actions, "위로", R.drawable.ui_chevron_up, BLUE, BACKGROUND, () -> { session.batch.move(item, -1); render(); });
-        up.setContentDescription("위로 이동");
-        up.setEnabled(index > 0);
-        Button down = button(actions, "아래로", R.drawable.ui_chevron, BLUE, BACKGROUND, () -> { session.batch.move(item, 1); render(); });
-        down.setContentDescription("아래로 이동");
-        down.setEnabled(index + 1 < total);
+        if (total >= 2) {
+            LinearLayout actions = row(card);
+            Button up = button(actions, "위로", R.drawable.ui_chevron_up, BLUE, BACKGROUND, () -> { session.batch.move(item, -1); render(); });
+            up.setContentDescription("위로 이동");
+            up.setEnabled(index > 0);
+            Button down = button(actions, "아래로", R.drawable.ui_chevron, BLUE, BACKGROUND, () -> { session.batch.move(item, 1); render(); });
+            down.setContentDescription("아래로 이동");
+            down.setEnabled(index + 1 < total);
+        }
         String group = "";
         for (var entry : fields(false).entrySet()) {
             String key = entry.getKey();
             String nextGroup = key.startsWith("s") ? "송하인" : key.startsWith("r") ? "수하인" : "화물정보";
             if (!group.equals(nextGroup)) {
                 group = nextGroup;
-                text(card, group, 14, INK).setTypeface(null, android.graphics.Typeface.BOLD);
+                if (group.equals("송하인") || group.equals("수하인")) {
+                    var actions = row(card);
+                    String side = key.substring(0, 1), who = side.equals("s") ? "보내는 사람" : "받는 사람";
+                    var heading = text(actions, who, 14, INK);
+                    heading.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+                    heading.setTypeface(null, android.graphics.Typeface.BOLD);
+                    iconButton(actions, who + " 수정", R.drawable.ui_edit, BLUE,
+                            () -> edit(item, false, false, false, side));
+                } else text(card, group, 14, INK).setTypeface(null, android.graphics.Typeface.BOLD);
             }
             String label = key.startsWith("s") || key.startsWith("r") ? entry.getValue().substring(4) : entry.getValue();
             String issueLabel = key.startsWith("s") || key.startsWith("r") ? entry.getValue() : key;
@@ -655,7 +823,7 @@ public final class BatchPickupActivity extends Activity {
                     origin = "명시된 총 운임";
                 }
             }
-            text(card, label + "  " + shown + "  ·  " + (issue ? "확인 필요" : origin),
+            text(card, label + "  " + shown + "  ·  " + (issue ? issueReason(session.batch, item, issueLabel) : origin),
                     13, issue ? WARNING : MUTED);
         }
     }
@@ -665,9 +833,14 @@ public final class BatchPickupActivity extends Activity {
     }
 
     private void edit(PickupBatchItem item, boolean adding, boolean common, boolean cargoOnly) {
+        edit(item, adding, common, cargoOnly, "");
+    }
+
+    private void edit(PickupBatchItem item, boolean adding, boolean common, boolean cargoOnly, String partyOnly) {
         if (adding && session.batch.items().size() >= PickupBatch.LIMIT) { notice("최대 20건까지 추가할 수 있습니다."); return; }
         String number = common || adding ? "" : String.format(java.util.Locale.ROOT, "%02d번 ", session.batch.items().indexOf(item) + 1);
-        var edit = new DashboardSheet(ui, common ? "공통 화물정보" : adding ? "직접 접수 추가"
+        var edit = new DashboardSheet(ui, !partyOnly.isEmpty() ? (partyOnly.equals("s") ? "보내는 사람 수정" : "받는 사람 수정")
+                : common ? "공통 화물정보" : adding ? "직접 접수 추가"
                 : number + (cargoOnly ? "화물정보 수정" : "접수 정보 수정"),
                 R.drawable.ui_box_add, ui.info, common ? "공통 정보 적용" : "수정 완료");
         if (common) {
@@ -676,30 +849,58 @@ public final class BatchPickupActivity extends Activity {
             note.setBackground(ui.shape(ui.tonal, 10, false));
             ((LinearLayout.LayoutParams) note.getLayoutParams()).bottomMargin = ui.dp(10);
         }
-        var cargo = batchCargoEditor(edit, item, common);
-        if (common || cargoOnly) cargo.addAll();
+        if (!common && !adding && !cargoOnly && !item.sourceText.isEmpty())
+            button(edit.body, "인식 원문 보기", R.drawable.ui_note, ui.info, ui.tonal, () ->
+                    new AlertDialog.Builder(this).setTitle("이 접수 건의 원문")
+                            .setMessage(item.sourceText).setPositiveButton("닫기", null).show());
+        if (!common && !adding && !cargoOnly && java.util.Arrays.stream(PickupText.PARTY_FIELDS).anyMatch(field ->
+                (partyOnly.isEmpty() || partyOnly.equals("s")) && item.uncertain("s" + field)
+                        || (partyOnly.isEmpty() || partyOnly.equals("r")) && item.uncertain("r" + field)))
+            text(edit.body, "값이 맞으면 해당 항목의 ‘원문 대조 완료’를 누른 뒤 저장하세요.", 13, ui.muted);
+        var cargo = partyOnly.isEmpty() ? batchCargoEditor(edit, item, common) : null;
+        if (cargo != null && (common || cargoOnly)) cargo.addAll();
         var entries = new LinkedHashMap<String, EditText>();
         var initial = new LinkedHashMap<String, String>();
         var inherit = new LinkedHashMap<String, Boolean>();
         var originalMode = new LinkedHashMap<String, Boolean>();
+        var reviewed = new java.util.HashSet<String>();
+        var refreshModes = new LinkedHashMap<String, Runnable>();
         String section = "";
         for (var entry : fields(common).entrySet()) {
             String key = entry.getKey(), label = entry.getValue();
-            if (cargoOnly || !(key.startsWith("s") || key.startsWith("r"))) continue;
+            if (cargoOnly || !(key.startsWith("s") || key.startsWith("r"))
+                    || !partyOnly.isEmpty() && !key.startsWith(partyOnly)) continue;
             String next = key.startsWith("s") ? (common ? "공통 송하인 정보" : "보내는 사람") : "받는 사람";
             if (!section.equals(next)) {
                 section = next;
                 sectionHeading(edit.body, section,
                         key.startsWith("s") ? R.drawable.ui_person : key.startsWith("r") ? R.drawable.ui_contact : R.drawable.ui_box_add);
+                String side = key.substring(0, 1);
+                button(edit.body, "고정송수하주", R.drawable.ui_contact, ui.info, ui.tonal,
+                        () -> PickupPartySlots.show(ui, side, () -> {
+                            var values = new LinkedHashMap<String, String>();
+                            entries.forEach((k, v) -> values.put(k, Boolean.TRUE.equals(inherit.get(k))
+                                    ? fallbackValue(item, k) : v.getText().toString().trim()));
+                            return values;
+                        }, values -> values.forEach((k, v) -> {
+                            var input = entries.get(k);
+                            if (input == null) return;
+                            if (inherit.containsKey(k)) inherit.put(k, false);
+                            input.setText(v);
+                            if (!common && item.uncertain(k) && !v.isEmpty()
+                                    && PickupPartyEdit.valueIssue(k.substring(1), v) == null) reviewed.add(k);
+                            refreshModes.get(k).run();
+                        })));
             }
             LinearLayout group = edit.group(edit.body);
             ((LinearLayout.LayoutParams) group.getLayoutParams()).bottomMargin = ui.dp(6);
             LinearLayout caption = row(group);
             TextView fieldTitle = text(caption, label, 14, ui.ink);
             fieldTitle.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-            int type = key.contains("전화번호") ? android.text.InputType.TYPE_CLASS_PHONE
-                    : android.text.InputType.TYPE_CLASS_TEXT;
-            EditText field = edit.input(group, label, type, 1);
+            boolean address = key.endsWith("주소");
+            EditText field = edit.input(group, label, android.text.InputType.TYPE_CLASS_TEXT
+                    | (address ? android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0), address ? 2 : 1);
+            if (key.contains("전화번호")) field.setRawInputType(android.text.InputType.TYPE_CLASS_PHONE);
             field.setMinHeight(ui.dp(48));
             field.setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(5));
             field.setSaveEnabled(false);
@@ -707,6 +908,7 @@ public final class BatchPickupActivity extends Activity {
             initial.put(key, value);
             field.setText(value);
             entries.put(key, field);
+            Runnable updateSource;
             if (!common && key.startsWith("s")) {
                 boolean useFallback = !item.explicit(key) && !item.uncertain(key);
                 inherit.put(key, useFallback);
@@ -714,10 +916,11 @@ public final class BatchPickupActivity extends Activity {
                 String fallback = fallbackValue(item, key);
                 String source = fallbackSource(item, key);
                 Button mode = button(caption, "", R.drawable.ui_chevron, ui.info, ui.tonal, null);
-                Runnable updateMode = () -> {
+                updateSource = () -> {
                     boolean usingFallback = inherit.get(key);
                     String local = !field.getText().toString().isBlank() ? "개별값"
                             : item.uncertain(key) ? "확인 필요" : "개별 · 비움";
+                    if (reviewed.contains(key)) local = "사용자 확인";
                     mode.setText(usingFallback ? source : local);
                     mode.setContentDescription(label + " 출처 · " + mode.getText());
                     field.setEnabled(!usingFallback);
@@ -729,37 +932,64 @@ public final class BatchPickupActivity extends Activity {
                                 ? "개별값 해제 · 미입력" : source + " 적용"}, inherit.get(key) ? 1 : 0,
                                 (dialog, selected) -> {
                                     inherit.put(key, selected == 1);
-                                    updateMode.run();
+                                    reviewed.remove(key);
+                                    refreshModes.get(key).run();
                                     dialog.dismiss();
                                 }).setNegativeButton("취소", null).show());
-                field.addTextChangedListener(new android.text.TextWatcher() {
-                    @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                    @Override public void onTextChanged(CharSequence s, int start, int before, int count) { updateMode.run(); }
-                    @Override public void afterTextChanged(android.text.Editable s) {}
-                });
-                updateMode.run();
             } else {
                 TextView source = text(caption, common ? (value.isEmpty() ? "미입력" : "공통값")
                         : session.batch.origin(item, key), 12, ui.muted);
                 source.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+                updateSource = () -> source.setText(reviewed.contains(key) ? "사용자 확인"
+                        : !field.getText().toString().trim().equals(initial.get(key)) ? "직접 수정"
+                        : common ? (value.isEmpty() ? "미입력" : "공통값") : session.batch.origin(item, key));
             }
+            TextView reason = text(group, "", 12, ui.warning);
+            Button confirm = button(group, "원문 대조 완료", R.drawable.ui_check, ui.info, ui.tonal, () -> {
+                reviewed.add(key);
+                refreshModes.get(key).run();
+            });
+            confirm.setContentDescription(label + " 원문 대조 완료");
+            Runnable refresh = () -> {
+                updateSource.run();
+                String draft = field.getText().toString().trim();
+                boolean active = !common && !Boolean.TRUE.equals(inherit.get(key));
+                boolean candidate = active && item.uncertain(key) && draft.equals(initial.get(key)) && !reviewed.contains(key);
+                String invalid = active ? PickupPartyEdit.issue(key.substring(1), draft, candidate) : null;
+                reason.setText(invalid);
+                reason.setVisibility(invalid == null ? View.GONE : View.VISIBLE);
+                edit.outline(field, invalid != null);
+                confirm.setVisibility(candidate && !draft.isEmpty() && PickupPartyEdit.valueIssue(key.substring(1), draft) == null
+                        ? View.VISIBLE : View.GONE);
+            };
+            refreshModes.put(key, refresh);
+            field.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    reviewed.remove(key);
+                    refresh.run();
+                }
+                @Override public void afterTextChanged(android.text.Editable s) {}
+            });
+            refresh.run();
         }
-        if (!common && !cargoOnly) {
+        if (cargo != null && !common && !cargoOnly) {
             sectionHeading(edit.body, "화물정보", R.drawable.ui_box_add);
             cargo.addAll();
         }
         edit.open(() -> {
-            if (!cargo.validateBatch()) return;
+            if (cargo != null && !cargo.validateBatch()) return;
             for (var entry : entries.entrySet()) {
                 String key = entry.getKey(), value = entry.getValue().getText().toString().trim();
                 if (common) {
                     if (!value.equals(initial.get(key))) session.batch.setCommon(key, value);
                 } else if (Boolean.TRUE.equals(inherit.get(key))) {
                     if (!originalMode.get(key)) item.inherit(key);
-                } else if (!value.equals(initial.get(key)) || Boolean.TRUE.equals(originalMode.get(key)))
+                } else if (Boolean.TRUE.equals(originalMode.get(key)) && value.equals(initial.get(key))) {
                     item.edit(key, value);
+                } else item.saveContact(key, value, reviewed.contains(key));
             }
-            cargo.changes((key, field) -> {
+            if (cargo != null) cargo.changes((key, field) -> {
                 boolean reset = field.mode() == PickupCargoDraft.Mode.INHERIT;
                 if (common) session.batch.setCommon(key, reset ? "" : field.value());
                 else if (reset) item.inherit(key);
@@ -768,7 +998,7 @@ public final class BatchPickupActivity extends Activity {
             if (adding && !session.batch.add(List.of(item))) { notice("최대 20건까지 추가할 수 있습니다."); return; }
             edit.dismiss();
             render();
-        }, () -> cargo.dirty()
+        }, () -> cargo != null && cargo.dirty() || !reviewed.isEmpty()
                 || entries.entrySet().stream().anyMatch(entry -> !entry.getValue().getText().toString().equals(initial.get(entry.getKey())))
                 || !inherit.equals(originalMode));
     }

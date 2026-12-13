@@ -33,7 +33,7 @@ final class PickupPartyEdit {
         if (invalid != null) return invalid;
         if (!analysisReview) return null;
         return value.isEmpty() ? "분석에서 이 항목을 추출하지 못했습니다. 원문을 확인해 주세요."
-                : "자동 분석한 값입니다. 원문과 대조한 뒤 수정 완료를 눌러 주세요.";
+                : "자동 분석한 값입니다. 원문과 대조해 주세요.";
     }
 
     static Decision decision(String field, String saved, String draft, boolean analysisReview) {

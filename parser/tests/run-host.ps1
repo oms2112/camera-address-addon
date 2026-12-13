@@ -26,7 +26,8 @@ $cp = "$output$([IO.Path]::PathSeparator)$dependencies"
 $source = Join-Path $repo 'app/src/main/java/org/delivery/overlaytest'
 $classes = @('PickupText','PickupRules','PickupRulePatterns','PickupRuleManifest','BatchPickupParser',
     'PickupBatchCommon','PickupRecipientList','PickupImportText','PickupBatch','PickupBatchItem',
-    'PickupBatchResult','PickupAddress','PickupRegions','PickupFare','PickupBatchRunState','PickupRuleSignature','PickupCargoDraft','PickupPartyEdit')
+    'PickupBatchResult','PickupAddress','PickupRegions','PickupFare','PickupBatchRunState','PickupRuleSignature','PickupCargoDraft','PickupPartyEdit',
+    'PickupDeliveryTable','PickupPhotoImport')
 $production = $classes | ForEach-Object { Join-Path $source "$_.java" }
 $tests = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*Fixtures.java' -File | ForEach-Object FullName)
 $tests += Join-Path $PSScriptRoot 'PickupReviewReplay.java'
@@ -60,6 +61,7 @@ Check-Fixtures 'PickupFollowupFixtures' @($bundled)
 Check-Fixtures 'PickupThirdFixtures' @($bundled)
 Check-Fixtures 'PickupCargoDraftFixtures'
 Check-Fixtures 'PickupPartyEditFixtures'
+Check-Fixtures 'PickupUnifiedFixtures' @($bundled)
 Check-Fixtures 'BatchPickupRunFixtures'
 Check-Review $bundled
 foreach ($channel in @(@($LiveBundle, 'parser-live'), @($StagingBundle, 'parser-staging'))) {
@@ -70,6 +72,7 @@ foreach ($channel in @(@($LiveBundle, 'parser-live'), @($StagingBundle, 'parser-
     Check-Fixtures 'PickupIntegratedFixtures' @($channel[0])
     Check-Fixtures 'PickupFollowupFixtures' @($channel[0])
     Check-Fixtures 'PickupThirdFixtures' @($channel[0])
+    Check-Fixtures 'PickupUnifiedFixtures' @($channel[0])
     Check-Review $channel[0]
 }
 if ($failures.Count) {

@@ -65,6 +65,12 @@ public final class PickupActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (!BuildConfig.PICKUP_NODE_PROBE) {
+            startActivity(new Intent(this, BatchPickupActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            finish();
+            return;
+        }
         ui = new DashboardUi(this);
         boolean night = (getResources().getConfiguration().uiMode & 48) == 32;
         canvas = night ? ui.background : 0xFFF2F4F6;
@@ -300,6 +306,7 @@ public final class PickupActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (!BuildConfig.PICKUP_NODE_PROBE) return;
         developerDiagnostics.onResume();
         refreshSummary();
         if (fixedParty != null || fixedError != null) reviewFixedParty();

@@ -34,6 +34,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.core.content.FileProvider;
 import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions;
 import java.io.ByteArrayInputStream;
@@ -54,6 +55,11 @@ public final class PickupPhotoActivity extends Activity {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private final ArrayDeque<Uri> queue = new ArrayDeque<>();
     private final ArrayList<String> results = new ArrayList<>();
+    private final java.util.TreeMap<Integer, PickupPhotoImport.Photo> quickResults = new java.util.TreeMap<>();
+    private final java.util.Map<Integer, Uri> retrySources = new java.util.HashMap<>();
+    private final java.util.EnumMap<PickupOcrPreprocess.Mode, Text> recognition =
+            new java.util.EnumMap<>(PickupOcrPreprocess.Mode.class);
+    private boolean quick, retrying, manualRetry;
     private DashboardUi ui;
     private LinearLayout photoPage, body, controls;
     private Button moveTool, cropTool;
@@ -83,8 +89,19 @@ public final class PickupPhotoActivity extends Activity {
         return new Intent(context, PickupPhotoActivity.class).putExtra("pickup.camera", camera);
     }
 
+    static Intent quickIntent(Context context, boolean camera) {
+        return intent(context, camera).putExtra("pickup.quick", true);
+    }
+    static Intent retryIntent(Context context, Uri source) {
+        return PickupShareActivity.withImages(quickIntent(context, false), java.util.List.of(source))
+                .putExtra(PickupShareActivity.SHARED_PHOTOS, true).putExtra("pickup.manualRetry", true);
+    }
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        quick = getIntent().getBooleanExtra("pickup.quick", false);
+        manualRetry = quick && getIntent().getBooleanExtra("pickup.manualRetry", false);
+        if (quick) PickupRuleStore.initialize(this);
         ui = new DashboardUi(this);
         photoPage = column();
         photoPage.setBackgroundColor(ui.surface);
@@ -149,9 +166,18 @@ public final class PickupPhotoActivity extends Activity {
             return;
         }
         try {
-            var supplied = sharedImages(getIntent());
+            var supplied = getIntent().getBooleanExtra(PickupShareActivity.SHARED_PHOTOS, false)
+                    ? PickupShareActivity.images(getIntent()) : sharedImages(getIntent());
             getIntent().removeExtra(PickupShareActivity.IMAGES);
-            if (!supplied.isEmpty()) enqueue(supplied);
+            getIntent().removeExtra(PickupShareActivity.SHARED_PHOTOS);
+            getIntent().setClipData(null);
+            if (manualRetry && supplied.size() == 1) {
+                current = supplied.get(0);
+                position = total = 1;
+                retrying = true;
+                retrySources.put(1, current);
+                load();
+            } else if (!supplied.isEmpty()) enqueue(supplied);
             else if (getIntent().getBooleanExtra("pickup.camera", false)) camera();
             else pick();
         } catch (RuntimeException invalid) { idle("사진을 열 수 없습니다. 다른 파일을 선택하세요."); }
@@ -300,14 +326,107 @@ public final class PickupPhotoActivity extends Activity {
 
     private void next() {
         clearPreview();
+        if (quick && retrying) {
+            retrying = false;
+            current = null;
+            quickReview();
+            return;
+        }
         current = queue.poll();
         if (current == null) {
+            if (quick && !quickResults.isEmpty()) { quickReview(); return; }
             idle(results.isEmpty() ? "인식한 문자가 없습니다. 다시 촬영하거나 사진을 선택하세요."
                     : "분석 완료 · 사진 " + results.size() + "장" + (failed == 0 ? "" : " · 확인 필요 " + failed + "장"));
             return;
         }
         position++;
-        load();
+        if (quick) scanQuick(); else load();
+    }
+
+    private void scanQuick() {
+        Uri uri = current;
+        int number = position, id = ++generation;
+        setBusy("사진 " + number + "/" + total + " 문자 인식 중");
+        WORKER.execute(() -> {
+            Bitmap decoded;
+            try { decoded = decode(uri, OCR_SIDE, OCR_PIXELS); }
+            catch (IOException | RuntimeException failure) { decoded = null; }
+            Bitmap ready = decoded;
+            runOnUiThread(() -> {
+                if (destroyed || id != generation) { if (ready != null) ready.recycle(); return; }
+                if (ready == null) {
+                    quickDone(id, uri, PickupPhotoImport.Photo.failed(number, "이미지를 열 수 없습니다. 형식, 접근 권한 및 용량을 확인하세요."));
+                    return;
+                }
+                runOcr(ready, result -> {
+                    if (destroyed || id != generation) return;
+                    var rules = PickupRuleStore.rules();
+                    WORKER.execute(() -> {
+                        var photo = analyzeQuick(number, result == null ? "" : result.getText(), result, rules);
+                        runOnUiThread(() -> quickDone(id, uri, photo));
+                    });
+                });
+            });
+        });
+    }
+
+    private static PickupPhotoImport.Photo analyzeQuick(int number, String value, Text result, PickupRules rules) {
+        try {
+            return PickupPhotoImport.analyze(number, value, result == null ? java.util.List.of() : words(result), rules);
+        } catch (RuntimeException failure) {
+            return PickupPhotoImport.Photo.failed(number, "접수 정보 분석에 실패했습니다. 사진을 대조해 다시 인식하세요.");
+        }
+    }
+
+    private static java.util.List<PickupDeliveryTable.Word> words(Text result) {
+        var words = new ArrayList<PickupDeliveryTable.Word>();
+        for (var block : result.getTextBlocks()) for (var line : block.getLines()) {
+            for (var element : line.getElements()) {
+                var box = element.getBoundingBox();
+                if (box != null) words.add(new PickupDeliveryTable.Word(element.getText(), box.left, box.top, box.right, box.bottom));
+            }
+            if (line.getElements().isEmpty() && line.getBoundingBox() != null) {
+                var box = line.getBoundingBox();
+                words.add(new PickupDeliveryTable.Word(line.getText(), box.left, box.top, box.right, box.bottom));
+            }
+        }
+        return words;
+    }
+
+    private void quickDone(int id, Uri uri, PickupPhotoImport.Photo photo) {
+        if (destroyed || id != generation) return;
+        busy = false;
+        quickResults.put(photo.number(), photo);
+        retrySources.put(photo.number(), uri);
+        // An unrecognized camera image must stay available for a retry until this activity closes.
+        next();
+    }
+
+    private void quickReview() {
+        if (quickResults.isEmpty()) { finish(); return; }
+        if (manualRetry || cameraFile == null) {
+            finishText();
+            return;
+        }
+        busy = false;
+        status(quickResults.values().stream().anyMatch(PickupPhotoImport.Photo::needsRetry)
+                ? "사진 분석 완료 · 확인이 필요한 사진이 있습니다." : "사진 분석 완료");
+        resetControls();
+        button("접수 카드 미리보기", true, this::finishText);
+        for (var result : quickResults.values()) {
+            if (!result.needsRetry() && cameraFile == null) continue;
+            if (!result.notes().isEmpty())
+                spaced(controls, text("사진 " + result.number() + " · " + String.join(" · ", result.notes()), 13, ui.warning), 8);
+            Uri source = retrySources.get(result.number());
+            if (source != null) button("사진 " + result.number() + " 확인 · 다시 분석", false, () -> {
+                current = source;
+                position = result.number();
+                retrying = true;
+                load();
+            });
+        }
+        cancelAction();
+        photoScreen.post(() -> photoScreen.scrollTo(0, 0));
     }
 
     private void load() {
@@ -559,7 +678,7 @@ public final class PickupPhotoActivity extends Activity {
     }
 
     private boolean canSkip() {
-        return current != null && (total > 1 || !results.isEmpty() || image == null);
+        return current != null && (retrying || total > 1 || !results.isEmpty() || image == null);
     }
 
     private void skipPhoto() {
@@ -568,6 +687,10 @@ public final class PickupPhotoActivity extends Activity {
     }
 
     private void photoActions() {
+        if (retrying) {
+            button("기존 결과로 돌아가기", false, this::next);
+            return;
+        }
         var divider = new View(this);
         divider.setBackgroundColor(ui.outline);
         var dividerParams = new LinearLayout.LayoutParams(-1, ui.dp(1));
@@ -613,6 +736,7 @@ public final class PickupPhotoActivity extends Activity {
     private void recognize(PickupOcrPreprocess.Mode selected) {
         if (busy || image == null || current == null) return;
         variants.clear();
+        recognition.clear();
         durations.clear();
         displayed = null;
         RectF crop = new RectF(preview.selection);
@@ -649,10 +773,13 @@ public final class PickupPhotoActivity extends Activity {
             Bitmap toRead = bitmap;
             runOnUiThread(() -> {
                 if (destroyed || id != generation) { if (toRead != null) toRead.recycle(); return; }
-                java.util.function.Consumer<String> done = raw -> {
+                java.util.function.Consumer<Text> done = result -> {
                     if (destroyed || id != generation) return;
                     durations.put(mode, android.os.SystemClock.elapsedRealtime() - started);
-                    if (raw != null && !raw.isBlank()) variants.put(mode, raw);
+                    if (result != null && !result.getText().isBlank()) {
+                        variants.put(mode, result.getText());
+                        if (quick) recognition.put(mode, result);
+                    }
                     if (mode == PickupOcrPreprocess.Mode.ORIGINAL && selected != mode) {
                         readVariant(id, uri, turn, crop, selected, selected);
                     } else {
@@ -672,14 +799,14 @@ public final class PickupPhotoActivity extends Activity {
         return next;
     }
 
-    private static void runOcr(Bitmap input, java.util.function.Consumer<String> done) {
+    private static void runOcr(Bitmap input, java.util.function.Consumer<Text> done) {
         try {
             var recognizer = TextRecognition.getClient(new KoreanTextRecognizerOptions.Builder().build());
             try {
                 recognizer.process(InputImage.fromBitmap(input, 0)).addOnCompleteListener(task -> {
                     recognizer.close();
                     input.recycle();
-                    done.accept(task.isSuccessful() ? task.getResult().getText() : null);
+                    done.accept(task.isSuccessful() ? task.getResult() : null);
                 });
                 return;
             } catch (RuntimeException failure) { recognizer.close(); }
@@ -704,9 +831,8 @@ public final class PickupPhotoActivity extends Activity {
                     false, () -> review(alternative));
         }
         button(queue.isEmpty() ? "이 문자 확인" : "확인하고 다음 사진", true, () -> {
-            if (!addRecognizedText(review.getText().toString())) {
-                status("문자가 비었거나 최대 길이를 넘었습니다. 필요한 부분만 남겨 주세요.");
-            } else next();
+            acceptRecognizedText(review.getText().toString(), this::next,
+                    () -> status("문자가 비었거나 최대 길이를 넘었습니다. 필요한 부분만 남겨 주세요."));
         });
         actions(controls, new PhotoAction("외부 문자 인식", R.drawable.ui_scan_text, this::showExternal),
                 new PhotoAction("복사한 문자 가져오기", R.drawable.ui_clipboard_paste, () -> { showExternal(); offerClipboard(); }));
@@ -717,12 +843,33 @@ public final class PickupPhotoActivity extends Activity {
         cancelAction();
     }
 
-    private boolean addRecognizedText(String raw) {
+    private void acceptRecognizedText(String raw, Runnable accepted, Runnable invalid) {
+        if (quick) {
+            if (busy) return;
+            if (raw.isBlank() || raw.length() > PickupShareActivity.MAX_TEXT) { invalid.run(); return; }
+            Text result = displayed == null ? null : recognition.get(displayed);
+            int number = position, id = ++generation;
+            var rules = PickupRuleStore.rules();
+            setBusy("사진 접수 정보 분석 중");
+            WORKER.execute(() -> {
+                var corrected = analyzeQuick(number, raw, result != null && raw.equals(result.getText()) ? result : null, rules);
+                runOnUiThread(() -> {
+                    if (destroyed || id != generation) return;
+                    busy = false;
+                    var existing = quickResults.get(number);
+                    if (corrected.items().isEmpty() && existing != null && !existing.items().isEmpty()) {
+                        quickResults.put(number, new PickupPhotoImport.Photo(number, existing.items(), corrected.notes()));
+                    } else quickResults.put(number, corrected);
+                    accepted.run();
+                });
+            });
+            return;
+        }
         String value = PickupImportText.normalized(raw);
         int length = results.stream().mapToInt(String::length).sum() + value.length() + results.size() * 5;
-        if (value.isBlank() || length > PickupShareActivity.MAX_TEXT) return false;
+        if (value.isBlank() || length > PickupShareActivity.MAX_TEXT) { invalid.run(); return; }
         results.add(value);
-        return true;
+        accepted.run();
     }
 
     private void showExternal() {
@@ -858,22 +1005,31 @@ public final class PickupPhotoActivity extends Activity {
         clipboardDialog = dialog;
         dialog.setOnDismissListener(d -> { clipboardDialog = null; refreshClipboardOffer(); });
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (!addRecognizedText(field.getText().toString())) {
-                field.setError("문자가 비었거나 최대 길이를 넘었습니다.");
-                return;
-            }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> acceptRecognizedText(field.getText().toString(), () -> {
             usedClipboard.add(key);
             leaveExternal();
             dialog.dismiss();
-            if (queue.isEmpty()) finishText();
+            if (quick) next();
+            else if (queue.isEmpty()) finishText();
             else next();
-        });
+        }, () -> field.setError("문자가 비었거나 최대 길이를 넘었습니다.")));
     }
 
     private void finishText() {
         status("접수 정보 분석 준비 중");
-        setResult(RESULT_OK, new Intent().putExtra(PickupShareActivity.RESULT_TEXT, String.join("\n---\n", results)));
+        if (quick) {
+            var result = new Intent().putExtra(PickupShareActivity.RESULT_PHOTOS,
+                    PickupImportInbox.offerPhotos(new ArrayList<>(quickResults.values())));
+            var sources = new ArrayList<Uri>();
+            for (var entry : retrySources.entrySet()) {
+                if (getPackageName().concat(".pickup.photo").equals(entry.getValue().getAuthority())) continue;
+                result.putExtra("pickup.photo." + entry.getKey(), entry.getValue());
+                sources.add(entry.getValue());
+            }
+            if (!sources.isEmpty()) PickupShareActivity.withImages(result, sources);
+            setResult(RESULT_OK, result);
+        }
+        else setResult(RESULT_OK, new Intent().putExtra(PickupShareActivity.RESULT_TEXT, String.join("\n---\n", results)));
         finish();
     }
 
@@ -886,10 +1042,11 @@ public final class PickupPhotoActivity extends Activity {
 
     private void clearPreview() {
         if (image != null) { image.recycle(); image = null; }
-        if (cameraFile != null && current != null && current.equals(cameraUri())) cleanCamera();
+        if (!quick && cameraFile != null && current != null && current.equals(cameraUri())) cleanCamera();
         preview.reset();
         quarterTurns = 0;
         variants.clear();
+        recognition.clear();
         durations.clear();
         displayed = null;
         preview.setVisibility(View.GONE);
@@ -921,6 +1078,8 @@ public final class PickupPhotoActivity extends Activity {
         if (image != null) image.recycle();
         if (!isChangingConfigurations()) cleanCamera();
         results.clear();
+        quickResults.clear();
+        retrySources.clear();
         queue.clear();
         super.onDestroy();
     }

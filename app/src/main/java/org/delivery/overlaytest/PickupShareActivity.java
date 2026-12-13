@@ -1,7 +1,7 @@
 package org.delivery.overlaytest;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -9,16 +9,16 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 
-/** The only external entry point. No parser or submission is triggered by an Intent. */
+/** Validates shared data and forwards it to the same review flow as an in-app import. */
 public final class PickupShareActivity extends Activity {
     static final int REQUEST_PHOTO = 840;
     static final String RESULT_TEXT = "pickup.import.text";
     static final String RESULT_TOKEN = "pickup.import.token";
     static final String IMAGES = "pickup.import.images";
+    static final String SHARED_PHOTOS = "pickup.import.shared.photos";
+    static final String RESULT_PHOTOS = "pickup.import.photo.result";
     static final int MAX_TEXT = 120_000;
     static final int MAX_IMAGES = 20;
-    private AlertDialog chooser;
-    private boolean photoPending;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -28,11 +28,6 @@ public final class PickupShareActivity extends Activity {
 
     @Override protected void onNewIntent(Intent incoming) {
         super.onNewIntent(incoming);
-        if (photoPending) {
-            Toast.makeText(this, "열려 있는 사진 검토를 먼저 마쳐 주세요.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (chooser != null) chooser.dismiss();
         handle(incoming);
     }
 
@@ -46,9 +41,7 @@ public final class PickupShareActivity extends Activity {
             if (mime != null && mime.startsWith("image/")) {
                 ArrayList<Uri> uris = images(incoming);
                 if (uris.isEmpty()) { reject(); return; }
-                Intent photo = PickupPhotoActivity.intent(this, false).putParcelableArrayListExtra(IMAGES, uris);
-                photoPending = true;
-                startActivityForResult(photo, REQUEST_PHOTO);
+                open(withImages(screen(), uris).putExtra(SHARED_PHOTOS, true));
             } else if ("text/plain".equals(mime)) {
                 var incomingText = new LinkedHashSet<String>();
                 Object supplied = incoming.getExtras() == null ? null : incoming.getExtras().get(Intent.EXTRA_TEXT);
@@ -67,7 +60,7 @@ public final class PickupShareActivity extends Activity {
                 }
                 String text = String.join("\n---\n", incomingText);
                 if (text.isBlank() || text.length() > MAX_TEXT) reject();
-                else choose(PickupImportText.normalized(text));
+                else open(screen().putExtra(RESULT_TOKEN, PickupImportInbox.offer(text)));
             } else reject();
         } catch (RuntimeException malformed) { reject(); }
     }
@@ -109,32 +102,20 @@ public final class PickupShareActivity extends Activity {
         uris.add(uri);
     }
 
-    @Override protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        photoPending = false;
-        if (request == REQUEST_PHOTO && result == RESULT_OK && data != null) choose(data.getStringExtra(RESULT_TEXT));
-        else finish();
+    static Intent withImages(Intent intent, java.util.List<Uri> uris) {
+        var grants = ClipData.newRawUri("pickup photos", uris.get(0));
+        for (int i = 1; i < uris.size(); i++) grants.addItem(new ClipData.Item(uris.get(i)));
+        intent.setClipData(grants);
+        return intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
     }
 
-    private void choose(String text) {
-        if (text == null || text.isBlank() || text.length() > MAX_TEXT) { reject(); return; }
-        chooser = new AlertDialog.Builder(this).setTitle("가져온 접수 정보")
-                .setMessage("단건 또는 다건 접수에서 원문을 검토하세요. 기존 카드와 목록은 자동으로 바뀌지 않습니다.")
-                .setNegativeButton("취소", (d, w) -> finish())
-                .setNeutralButton("다건 접수", (d, w) -> open(BatchPickupActivity.class, text))
-                .setPositiveButton("단건 접수", (d, w) -> {
-                    if (text.length() > 8_000) {
-                        Toast.makeText(this, "단건 입력 한도를 넘었습니다. 다건 접수를 선택하세요.", Toast.LENGTH_LONG).show();
-                        choose(text);
-                    } else open(PickupActivity.class, text);
-                }).setOnCancelListener(d -> finish()).show();
+    private Intent screen() {
+        return new Intent(this, BatchPickupActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     }
 
-    private void open(Class<?> screen, String text) {
-        // Pass only an in-memory token to exported PickupActivity, not caller-controlled text extras.
-        String token = PickupImportInbox.offer(text);
-        startActivity(new Intent(this, screen).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(RESULT_TOKEN, token));
+    private void open(Intent intent) {
+        startActivity(intent);
         finish();
     }
 

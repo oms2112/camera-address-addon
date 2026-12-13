@@ -158,7 +158,8 @@ public final class MainActivity extends Activity {
         LinearLayout management = section(body, "배송 관리");
         LinearLayout managementGrid = compactRow(management);
         menuAction(managementGrid, "택배 접수", R.drawable.ui_box_add, ui.info, getColor(R.color.dashboard_memo_tile),
-                () -> startActivity(new Intent(this, PickupActivity.class)));
+                () -> startActivity(new Intent(this, BatchPickupActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
         menuAction(managementGrid, "주소 등록", R.drawable.ui_pin, ui.accent, getColor(R.color.dashboard_address_tile),
                 () -> startActivity(new Intent(this, AddressAliasesActivity.class)));
         menuAction(managementGrid, "배송 메모", R.drawable.ui_note, ui.info, getColor(R.color.dashboard_memo_tile),

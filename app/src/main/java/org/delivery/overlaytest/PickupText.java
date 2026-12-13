@@ -1,6 +1,7 @@
 package org.delivery.overlaytest;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
@@ -1506,6 +1507,45 @@ final class PickupText {
 
     private static String trimPart(String text) {
         return LINE_PADDING.matcher(text.trim()).replaceAll("");
+    }
+
+    /** Cell ownership was already established spatially. Do not infer roles or search other cells. */
+    PickupBatchItem deliveryTableRecipient(Map<String, String> cells) {
+        Map<String, String> values = new LinkedHashMap<>();
+        Set<String> review = new HashSet<>();
+        String name = cells.getOrDefault("이름", "").strip();
+        if (!name.isEmpty()) {
+            values.put("r이름", name);
+            if (!usableName(name)) review.add("r이름");
+        }
+        for (String field : List.of("전화번호1", "전화번호2")) {
+            String raw = cells.getOrDefault(field, "").strip();
+            if (raw.isEmpty() || raw.matches("[-–—]|없음|미입력")) continue;
+            raw = PickupAddress.plain(PickupImportText.normalized(raw));
+            String phone = normalizedPhone(raw);
+            if (phone.isEmpty()) {
+                review.add("r" + field);
+                phone = normalizedPhone(PickupImportText.phoneCandidate(raw));
+            }
+            values.put("r" + field, phone.isEmpty() ? raw : phone);
+        }
+        String rawAddress = PickupAddress.plain(PickupImportText.normalized(cells.getOrDefault("주소", "")))
+                .replaceFirst("^(?:우편번호\\s*[:：]?\\s*)?(?:[0-9]{5}\\s+|[(\\[]\\s*[0-9]{5}\\s*[)\\]]\\s*)", "");
+        if (!rawAddress.isEmpty()) {
+            var parsed = addressMatch(rawAddress);
+            String base = parsed == null ? rawAddress : normalizedAddressBase(parsed.group(1), rawAddress);
+            values.put("r기본주소", base);
+            if (PickupPartyEdit.valueIssue("기본주소", base) != null) review.add("r기본주소");
+            if (parsed != null && !trimPart(parsed.group(2)).isEmpty()) values.put("r상세주소", trimPart(parsed.group(2)));
+        }
+        String message = PickupAddress.plain(cells.getOrDefault("배송요청사항", ""));
+        if (!message.isEmpty() && !message.matches("[-–—]")) {
+            String option = deliveryOption(message, rules);
+            values.put("배송요청사항", option == null ? message : option);
+        }
+        var item = PickupBatchItem.recipient(values, review);
+        if (!values.containsKey("배송요청사항")) item.emptyDeliveryMessage();
+        return item;
     }
 
     private String paymentOf(String line) {
