@@ -17,6 +17,9 @@ import org.json.JSONObject;
 /** Private, no-backup daily records. The only per-zone identifier is a keyed digest. */
 final class DeliveryProgressStore {
     static final String ENABLED = "deliveryProgressEnabled";
+    static boolean bannerEnabled(android.content.SharedPreferences settings) {
+        return settings.getBoolean(ENABLED, false);
+    }
     private static DeliveryProgressStore instance;
     private final File directory;
     private byte[] key;

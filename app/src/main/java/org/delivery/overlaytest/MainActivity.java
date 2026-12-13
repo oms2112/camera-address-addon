@@ -156,30 +156,31 @@ public final class MainActivity extends Activity {
         licenseRow.addView(license, new LinearLayout.LayoutParams(-2, -2));
 
         LinearLayout management = section(body, "배송 관리");
-        LinearLayout managementGrid = compactRow(management);
-        menuAction(managementGrid, "택배 접수", R.drawable.ui_box_add, ui.info, getColor(R.color.dashboard_memo_tile),
+        LinearLayout managementGrid = managementRow(management);
+        managementAction(managementGrid, "주소 등록", R.drawable.ui_pin, ui.accent, getColor(R.color.dashboard_address_tile),
+                () -> startActivity(new Intent(this, AddressAliasesActivity.class)));
+        managementAction(managementGrid, "배송 메모", R.drawable.ui_note, ui.info, getColor(R.color.dashboard_memo_tile),
+                () -> startActivity(new Intent(this, DeliveryMemosActivity.class)));
+        managementAction(managementGrid, "오류 내역", R.drawable.ui_warning, ui.warning, getColor(R.color.dashboard_error_tile),
+                this::showAddressErrors);
+        LinearLayout progressGrid = managementRow(management);
+        managementAction(progressGrid, "택배 접수", R.drawable.ui_box_add, ui.info, getColor(R.color.dashboard_memo_tile),
                 () -> startActivity(new Intent(this, BatchPickupActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
-        menuAction(managementGrid, "주소 등록", R.drawable.ui_pin, ui.accent, getColor(R.color.dashboard_address_tile),
-                () -> startActivity(new Intent(this, AddressAliasesActivity.class)));
-        menuAction(managementGrid, "배송 메모", R.drawable.ui_note, ui.info, getColor(R.color.dashboard_memo_tile),
-                () -> startActivity(new Intent(this, DeliveryMemosActivity.class)));
-        menuAction(managementGrid, "오류 내역", R.drawable.ui_warning, ui.warning, getColor(R.color.dashboard_error_tile),
-                this::showAddressErrors);
-        LinearLayout progressGrid = compactRow(management);
-        menuAction(progressGrid, "오늘 배송", R.drawable.ui_play, ui.info, getColor(R.color.dashboard_memo_tile),
+        managementAction(progressGrid, "오늘 배송", R.drawable.ui_progress_gauge, ui.info, getColor(R.color.dashboard_memo_tile),
                 () -> startActivity(new Intent(this, DeliveryProgressActivity.class)));
-        menuAction(progressGrid, "배송 기록", R.drawable.ui_history, ui.info, getColor(R.color.dashboard_address_tile),
-                () -> startActivity(new Intent(this, DeliveryProgressActivity.class).putExtra(DeliveryProgressActivity.HISTORY, true)));
+        View blankColumn = new View(this);
+        blankColumn.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        progressGrid.addView(blankColumn, managementCell(progressGrid));
 
         LinearLayout features = section(body, "기능 설정");
-        LinearLayout progressOptions = collapsibleSection(features, "배송 진행", "배달완료 화면 · 배송 기록",
-                R.drawable.ui_history, ui.info, 1, () -> enabledCount(settings.getBoolean(DeliveryProgressStore.ENABLED, false)));
+        LinearLayout progressOptions = collapsibleSection(features, "배송 진행 배너", "배달완료 화면 · 배송 기록",
+                R.drawable.ui_progress_gauge, ui.info, 1, () -> enabledCount(DeliveryProgressStore.bannerEnabled(settings)));
         android.widget.CheckBox showProgress = new android.widget.CheckBox(this);
         showProgress.setText("배송 진행 배너 표시");
         showProgress.setTextColor(ui.ink);
         showProgress.setMinHeight(dp(48));
-        showProgress.setChecked(settings.getBoolean(DeliveryProgressStore.ENABLED, false));
+        showProgress.setChecked(DeliveryProgressStore.bannerEnabled(settings));
         showProgress.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(DeliveryProgressStore.ENABLED, checked).apply());
         place(progressOptions, showProgress, 2);
@@ -457,6 +458,32 @@ public final class MainActivity extends Activity {
         return row;
     }
 
+    private LinearLayout managementRow(LinearLayout parent) {
+        var row = new LinearLayout(this);
+        row.setBaselineAligned(false);
+        place(parent, row, 8);
+        return row;
+    }
+
+    private LinearLayout.LayoutParams managementCell(LinearLayout row) {
+        var params = new LinearLayout.LayoutParams(0, -1, 1);
+        if (row.getChildCount() > 0) params.setMarginStart(dp(6));
+        return params;
+    }
+
+    private void managementAction(LinearLayout row, String title, int icon, int tint, int fill, Runnable action) {
+        var button = new Button(this);
+        ui.action(button, ui.ink, Color.TRANSPARENT, false);
+        button.setText(title);
+        button.setTextSize(14);
+        button.setMinHeight(dp(64));
+        button.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        button.setPadding(dp(3), dp(8), dp(3), dp(6));
+        button.setOnClickListener(view -> action.run());
+        setMenuIcon(button, icon, tint, fill);
+        row.addView(button, managementCell(row));
+    }
+
     private Button compactAction(LinearLayout row, int textSize, Runnable action) {
         Button button = new Button(this);
         ui.action(button, ui.ink, Color.TRANSPARENT, false);
@@ -475,6 +502,10 @@ public final class MainActivity extends Activity {
     private void menuAction(LinearLayout row, String title, int icon, int tint, int fill, Runnable action) {
         Button button = compactAction(row, 14, action);
         button.setText(title);
+        setMenuIcon(button, icon, tint, fill);
+    }
+
+    private void setMenuIcon(Button button, int icon, int tint, int fill) {
         var badge = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {
                 ui.shape(fill, 11, false), ui.icon(icon, tint)
         });
@@ -753,25 +784,25 @@ public final class MainActivity extends Activity {
         header.setFocusable(true);
         header.setBackground(new android.graphics.drawable.RippleDrawable(
                 ColorStateList.valueOf(0x22384957), ui.shape(ui.surface, 16, false), null));
-        String heading = title + "\n" + summary;
-        android.text.SpannableString text = new android.text.SpannableString(heading);
-        text.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, title.length(), 0);
-        text.setSpan(new android.text.style.ForegroundColorSpan(ui.muted), title.length() + 1, heading.length(), 0);
-        text.setSpan(new android.text.style.RelativeSizeSpan(.87f), title.length() + 1, heading.length(), 0);
         header.setPadding(dp(4), dp(4), dp(4), dp(4));
-        TextView headingView = label("", 15, ui.ink, false);
-        headingView.setText(text);
-        headingView.setCompoundDrawablePadding(dp(12));
-        headingView.setCompoundDrawablesRelativeWithIntrinsicBounds(ui.icon(icon, tint), null, null, null);
-        header.addView(headingView, new LinearLayout.LayoutParams(0, -2, 1));
+        var featureIcon = new ImageView(this);
+        featureIcon.setImageDrawable(ui.icon(icon, tint));
+        featureIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(featureIcon, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        TextView headingView = label(title, 15, ui.ink, true);
+        var titleSlot = new LinearLayout.LayoutParams(0, -2, 1);
+        titleSlot.setMarginStart(dp(10));
+        header.addView(headingView, titleSlot);
         TextView badge = label("", 12, ui.muted, true);
         badge.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        badge.setMaxWidth(dp(92));
         badge.setPadding(dp(6), dp(3), dp(6), dp(3));
         badge.setCompoundDrawablePadding(dp(3));
-        LinearLayout.LayoutParams badgeLayout = new LinearLayout.LayoutParams(-2, -2);
+        int badgeWidth = Math.max(76, Math.min(114, getResources().getConfiguration().screenWidthDp / 3));
+        var badgeColumn = new android.widget.FrameLayout(this);
+        LinearLayout.LayoutParams badgeLayout = new LinearLayout.LayoutParams(dp(badgeWidth), -2);
         badgeLayout.setMarginStart(dp(4));
-        header.addView(badge, badgeLayout);
+        badgeColumn.addView(badge, new android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
+        header.addView(badgeColumn, badgeLayout);
         featureBadges.add(new FeatureBadge(badge, active, total));
         ImageView arrow = new ImageView(this);
         arrow.setImageDrawable(ui.icon(R.drawable.ui_chevron, ui.muted));
@@ -783,6 +814,7 @@ public final class MainActivity extends Activity {
         content.setPadding(dp(14), 0, dp(14), dp(12));
         content.setVisibility(View.GONE);
         place(card, content, 0);
+        place(content, label(summary, 13, ui.muted, false), 2);
         header.setOnClickListener(view -> {
             boolean open = content.getVisibility() != View.VISIBLE;
             content.setVisibility(open ? View.VISIBLE : View.GONE);

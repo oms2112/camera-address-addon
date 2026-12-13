@@ -32,7 +32,7 @@ final class DeliveryProgress {
             if (zones.size() > 100) throw new IllegalArgumentException("Too many delivery zones");
         }
     }
-    record Change(long at, String key, int count, boolean working) {}
+    record Change(long at, String key, int count, boolean working, int measuredInterval) {}
     record Break(long from, long to) {}
     record Metrics(long first, long last, long completed, long workingCompleted, long workMs, long breakMs) {
         double rate() { return workMs == 0 ? 0 : workingCompleted * (double) HOUR / workMs; }
@@ -40,6 +40,7 @@ final class DeliveryProgress {
     record Period(long completed, long workingCompleted, long workMs) {
         double rate() { return workMs == 0 ? 0 : workingCompleted * (double) HOUR / workMs; }
     }
+    record SpeedSample(long completed, long workMs) {}
     record Scope(int areaCount, long remaining, Long initial, boolean entire) {}
     record Comparison(Integer departed, long completed, Long difference, Integer withoutDeparture, boolean partial) {}
     record Observation(boolean stable, boolean changed, Sample sample) {}
@@ -93,12 +94,15 @@ final class DeliveryProgress {
         private long pausedAt;
         private boolean started, partial, finished;
         private Integer departed, matchedWithoutDeparture;
+        private int measuredInterval;
 
         Day(LocalDate date) { this.date = date; }
         boolean paused() { return pausedAt != 0; }
         boolean partial() { return partial; }
         boolean finished() { return finished; }
         boolean observed() { return started || departed != null || paused() || !breaks.isEmpty(); }
+        boolean detected() { return started; }
+        boolean hasDeliveryRecord() { return started || departed != null || matchedWithoutDeparture != null; }
 
         boolean pause(long when) {
             if (paused() || when <= 0 || !date(when).equals(date)) return false;
@@ -129,6 +133,12 @@ final class DeliveryProgress {
         private boolean accept(Sample sample, boolean continuous, long now) {
             if (!date(now).equals(date)) return false;
             for (String key : sample.zones().keySet()) if (!key.matches(KEY)) return false;
+            // An additional statistics-only boundary. Existing completion and pause calculations are unchanged.
+            if (!continuous || measuredInterval == 0 || sample.zones().entrySet().stream().anyMatch(entry -> {
+                Zone old = zones.get(entry.getKey()), next = entry.getValue();
+                return old == null || next.remaining() > old.remaining()
+                        || old.initial() != null && next.initial() != null && !old.initial().equals(next.initial());
+            })) measuredInterval++;
             boolean changed = !started;
             if (!started) {
                 partial = !sample.allZones() || sample.zones().values().stream()
@@ -146,7 +156,7 @@ final class DeliveryProgress {
                     changed = true;
                     if (old != null && old.remaining() > current.remaining() && continuous && !changedInitial) {
                         if (changes.isEmpty() || now >= changes.get(changes.size() - 1).at()) {
-                            changes.add(new Change(now, key, old.remaining() - current.remaining(), !paused()));
+                            changes.add(new Change(now, key, old.remaining() - current.remaining(), !paused(), measuredInterval));
                         } else partial = true;
                     } else if (old == null ? started : changedInitial || old.remaining() != current.remaining()) {
                         partial = true;
@@ -224,6 +234,30 @@ final class DeliveryProgress {
                     && metrics(now, true).workMs() >= MIN_ETA_WORK;
         }
 
+        SpeedSample verifiedWeekdaySpeed(long now) {
+            if (!partial) {
+                var metrics = metrics(now, false);
+                return speedReady(metrics.last()) ? new SpeedSample(metrics.workingCompleted(), metrics.workMs())
+                        : new SpeedSample(0, 0);
+            }
+            // Older partial records have totals and timestamps but no evidence that the
+            // gap between them was monitored. Do not treat those times as continuous.
+            var groups = new LinkedHashMap<Integer, List<Change>>();
+            for (Change change : changes) if (change.working() && change.measuredInterval() > 0)
+                groups.computeIfAbsent(change.measuredInterval(), key -> new ArrayList<>()).add(change);
+            long count = 0, duration = 0;
+            for (var group : groups.values()) {
+                long first = group.get(0).at(), last = group.get(group.size() - 1).at();
+                long work = last - first;
+                for (Break stop : breaks) work -= intersection(first, last, stop.from(), stop.to());
+                if (paused()) work -= intersection(first, last, pausedAt, last);
+                if (work < MIN_ETA_WORK) continue;
+                count += group.stream().mapToLong(Change::count).sum();
+                duration += work;
+            }
+            return new SpeedSample(count, duration);
+        }
+
         Comparison comparison() {
             long complete = changes.stream().mapToLong(Change::count).sum();
             Long difference = finished && !partial && departed != null ? complete - departed : null;
@@ -235,7 +269,11 @@ final class DeliveryProgress {
             for (var e : zones.entrySet()) counts.put(e.getKey(), new JSONObject().put("left", e.getValue().remaining())
                     .put("initial", e.getValue().initial()));
             var done = new JSONArray();
-            for (Change c : changes) done.put(new JSONArray().put(c.at()).put(c.key()).put(c.count()).put(c.working()));
+            for (Change c : changes) {
+                var row = new JSONArray().put(c.at()).put(c.key()).put(c.count()).put(c.working());
+                if (c.measuredInterval() > 0) row.put(c.measuredInterval());
+                done.put(row);
+            }
             var rest = new JSONArray();
             for (Break b : breaks) rest.put(new JSONArray().put(b.from()).put(b.to()));
             return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
@@ -256,6 +294,7 @@ final class DeliveryProgress {
             }
             var changes = value.getJSONArray("changes");
             long previous = 0;
+            boolean validIntervals = true;
             for (int i = 0; i < changes.length(); i++) {
                 var c = changes.getJSONArray(i);
                 long at = c.getLong(0);
@@ -263,8 +302,16 @@ final class DeliveryProgress {
                 String key = c.getString(1);
                 if (at < previous || !date(at).equals(date) || n < 1 || n > 999_999 || !day.zones.containsKey(key))
                     throw new IllegalArgumentException("Invalid delivery observation");
-                day.changes.add(new Change(at, key, n, c.getBoolean(3)));
+                int interval = c.length() > 4 ? c.optInt(4, -1) : 0;
+                if (interval < 0 || interval > 1_000_000_000 || interval < day.measuredInterval) validIntervals = false;
+                day.measuredInterval = interval;
+                day.changes.add(new Change(at, key, n, c.getBoolean(3), interval));
                 previous = at;
+            }
+            if (!validIntervals) {
+                // Missing or invalid optional provenance must never discard an existing delivery record.
+                day.measuredInterval = 0;
+                day.changes.replaceAll(c -> new Change(c.at(), c.key(), c.count(), c.working(), 0));
             }
             var rest = value.getJSONArray("breaks");
             long lastRest = 0;
