@@ -16,12 +16,16 @@ import android.widget.TextView;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 
 /** Today controls and a day-by-day view of the saved delivery ledger. */
 public final class DeliveryProgressActivity extends Activity {
     private static final String[] METRICS = {"완료 건수", "실제 배송 시간", "시간당 평균"};
+    // This screen uses a light palette without changing any other dashboard screen.
+    private static final int BACKGROUND = 0xFFF7F8FA, SURFACE = 0xFFFFFFFF, OUTLINE = 0xFFE5E7EB,
+            INK = 0xFF1F2937, MUTED = 0xFF4B5563, TONAL = 0xFFF3F4F6,
+            SELECTED = 0xFFFFF1F2, RED = 0xFFC91D2E, RECORD = 0xFF2563EB,
+            WARNING = 0xFF9A430B, SUCCESS = 0xFF166534;
     private DashboardUi ui;
     private DeliveryProgressStore store;
     private SharedPreferences settings;
@@ -36,6 +40,10 @@ public final class DeliveryProgressActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         ui = new DashboardUi(this);
+        getWindow().setStatusBarColor(BACKGROUND);
+        getWindow().setNavigationBarColor(BACKGROUND);
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         store = DeliveryProgressStore.get(this);
         settings = AddonState.preferences(this);
         history = state != null && state.getBoolean("history");
@@ -73,11 +81,11 @@ public final class DeliveryProgressActivity extends Activity {
         LocalDate today = DeliveryProgress.date(now);
         var current = store.today(now);
         var root = column();
-        root.setBackgroundColor(ui.background);
+        root.setBackgroundColor(BACKGROUND);
         root.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), 0);
         var header = row(root);
         icon(header, R.drawable.ui_back, "뒤로", this::finish);
-        TextView title = text(header, "배송 현황", 22, ui.ink);
+        TextView title = text(header, "배송 현황", 22, INK);
         title.setTypeface(null, Typeface.BOLD);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         title.setPadding(ui.dp(6), 0, 0, 0);
@@ -100,11 +108,11 @@ public final class DeliveryProgressActivity extends Activity {
             calendar(page, today, now);
             var day = store.day(selected);
             detail = card(page);
-            if (day.hasDeliveryRecord()) summary(detail, day, now, selected.equals(today), true);
-            else text(detail, DeliveryProgressDashboard.NO_RECORD, 15, ui.muted);
+            if (DeliveryProgressDashboard.hasDisplayRecord(day)) summary(detail, day, now, selected.equals(today), true);
+            else text(detail, DeliveryProgressDashboard.NO_RECORD, 15, MUTED);
             weekdays(page, today, now);
         } else today(page, current, now);
-        if (store.saveError()) text(page, "기기 배송 기록을 읽거나 저장하지 못했습니다.", 13, ui.warning);
+        if (store.saveError()) text(page, "기기 배송 기록을 읽거나 저장하지 못했습니다.", 13, WARNING);
         if (showDate && detail != null) {
             View anchor = detail;
             scroll.post(() -> scroll.smoothScrollTo(0, anchor.getTop()));
@@ -112,18 +120,26 @@ public final class DeliveryProgressActivity extends Activity {
     }
 
     private void today(LinearLayout page, DeliveryProgress.Day day, long now) {
-        var status = DeliveryProgressDashboard.today(DeliveryProgressStore.bannerEnabled(settings), day);
+        boolean enabled = DeliveryProgressStore.bannerEnabled(settings);
+        var status = DeliveryProgressDashboard.today(enabled, day);
         var box = card(page);
-        summary(box, day, now, true, false);
-        var divider = new View(this);
-        divider.setBackgroundColor(ui.outline);
-        box.addView(divider, new LinearLayout.LayoutParams(-1, ui.dp(1)));
-        bold(box, status.status(), 14);
+        if (status.waiting()) {
+            bold(box, DeliveryProgressText.WAITING, 16);
+            String additional = day.paused() ? "휴식 중" : enabled ? "배너 켜짐" : "배너 꺼짐";
+            text(box, additional + " · " + DeliveryProgressText.FIRST_DELIVERY_HINT, 13, MUTED);
+        } else {
+            summary(box, day, now, true, false);
+            var divider = new View(this);
+            divider.setBackgroundColor(OUTLINE);
+            box.addView(divider, new LinearLayout.LayoutParams(-1, ui.dp(1)));
+            int tint = day.paused() ? WARNING : day.finished() ? SUCCESS : INK;
+            text(box, status.status(), 14, tint).setTypeface(null, Typeface.BOLD);
+        }
         switch (status.action()) {
-            case PAUSE -> fullAction(box, "일시정지", ui.tonal, ui.ink, () -> changePause(true));
+            case PAUSE -> fullAction(box, "일시정지", TONAL, INK, () -> changePause(true));
             case RESUME -> {
-                text(box, "휴식 중 완료 건수는 기록하고 평균 속도에서는 제외해요.", 13, ui.muted);
-                fullAction(box, "재개", DashboardUi.NAVY, Color.WHITE, () -> changePause(false));
+                text(box, "휴식 중 완료 건수는 기록하고 평균 속도에서는 제외해요.", 13, MUTED);
+                fullAction(box, "재개", SELECTED, RED, () -> changePause(false));
             }
             case NONE -> { }
         }
@@ -140,27 +156,30 @@ public final class DeliveryProgressActivity extends Activity {
 
     private void periods(LinearLayout page, LocalDate today, long now) {
         var box = card(page);
+        var week = DeliveryProgressDashboard.period(store.range(DeliveryProgress.firstOfWeek(today), today), now);
+        var month = DeliveryProgressDashboard.period(store.range(today.withDayOfMonth(1), today), now);
+        if (!week.hasRecord() && !month.hasRecord()) {
+            text(box, DeliveryProgressDashboard.NO_PERIOD_RECORD, 15, MUTED);
+            return;
+        }
         var columns = row(box);
         columns.setGravity(Gravity.TOP);
-        period(columns, "이번 주", store.range(DeliveryProgress.firstOfWeek(today), today), now);
-        period(columns, "이번 달", store.range(today.withDayOfMonth(1), today), now);
-        text(box, "확인된 기록 기준", 12, ui.muted);
+        period(columns, "이번 주", week);
+        period(columns, "이번 달", month);
+        text(box, "확인된 기록 기준", 12, MUTED);
     }
 
-    private void period(LinearLayout row, String name, List<DeliveryProgress.Day> days, long now) {
+    private void period(LinearLayout row, String name, DeliveryProgressDashboard.PeriodSummary data) {
         var column = column();
         var params = new LinearLayout.LayoutParams(0, -1, 1);
         if (row.getChildCount() > 0) params.setMarginStart(ui.dp(8));
         row.addView(column, params);
         column.setPadding(ui.dp(6), ui.dp(3), ui.dp(5), ui.dp(3));
-        column.setBackground(ui.shape(ui.tonal, 12, false));
-        var data = DeliveryProgress.aggregate(days, now);
-        bold(column, name, 14);
-        String completed = data.completed() > 0 || days.stream().anyMatch(d -> d.detected() && !d.partial() && d.finished())
-                ? DeliveryProgressText.orders(data.completed()) : DeliveryProgressDashboard.INSUFFICIENT;
-        bold(column, completed, 17);
-        text(column, "평균 " + (data.workMs() <= 0 || data.workingCompleted() <= 0
-                ? DeliveryProgressDashboard.INSUFFICIENT : DeliveryProgressText.rate(data.rate())), 12, ui.muted);
+        column.setBackground(ui.shape(TONAL, 12, false));
+        text(column, name, 14, MUTED);
+        if (data.hasRecord()) bold(column, data.completed(), 17);
+        else text(column, data.completed(), 14, MUTED);
+        if (!data.rate().isEmpty()) text(column, data.rate(), 12, MUTED);
     }
 
     private void summary(LinearLayout box, DeliveryProgress.Day day, long now, boolean live, boolean forHistory) {
@@ -171,11 +190,11 @@ public final class DeliveryProgressActivity extends Activity {
         for (int i = 0; i < METRICS.length; i++) {
             var cell = column();
             cell.setPadding(ui.dp(5), ui.dp(4), ui.dp(4), ui.dp(4));
-            cell.setBackground(ui.shape(ui.tonal, 10, false));
+            cell.setBackground(ui.shape(TONAL, 10, false));
             var params = new LinearLayout.LayoutParams(0, -1, 1);
             if (i != 0) params.setMarginStart(ui.dp(5));
             columns.addView(cell, params);
-            var label = text(cell, METRICS[i], 12, ui.muted);
+            var label = text(cell, METRICS[i], 12, MUTED);
             var configuration = getResources().getConfiguration();
             if (configuration.fontScale >= 1.65f) label.setMinLines(3);
             else if (configuration.fontScale >= 1.25f || configuration.screenWidthDp < 355) label.setMinLines(2);
@@ -186,21 +205,21 @@ public final class DeliveryProgressActivity extends Activity {
         pair(box, "휴식 시간", summary.times().get(2));
         if (!forHistory) return;
         var divider = new View(this);
-        divider.setBackgroundColor(ui.outline);
+        divider.setBackgroundColor(OUTLINE);
         box.addView(divider, new LinearLayout.LayoutParams(-1, ui.dp(1)));
         bold(box, "출발·완료 비교", 14);
         for (String line : DeliveryProgressText.comparison(day)) {
             String displayed = summary.values().get(0).equals(DeliveryProgressDashboard.UNKNOWN)
                     ? line.replace("배송완료 0건 (확인분)", "배송완료 확인 전").replace("배송완료 0건", "배송완료 확인 전") : line;
-            text(box, displayed, 13, ui.muted);
+            text(box, displayed, 13, MUTED);
         }
     }
 
     private void pair(LinearLayout box, String name, String value) {
         var row = row(box);
-        var label = text(row, name, 14, ui.ink);
+        var label = text(row, name, 14, INK);
         label.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1.2f));
-        var item = text(row, value, 14, ui.ink);
+        var item = text(row, value, 14, INK);
         item.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         var params = new LinearLayout.LayoutParams(0, -2, 1);
         params.setMarginStart(ui.dp(8));
@@ -211,7 +230,7 @@ public final class DeliveryProgressActivity extends Activity {
         var box = card(page);
         var bar = row(box);
         icon(bar, R.drawable.ui_back, "이전 달", () -> goMonth(-1, today));
-        var heading = text(bar, month.getYear() + "년 " + month.getMonthValue() + "월", 17, ui.ink);
+        var heading = text(bar, month.getYear() + "년 " + month.getMonthValue() + "월", 17, INK);
         heading.setGravity(Gravity.CENTER);
         heading.setTypeface(null, Typeface.BOLD);
         heading.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
@@ -221,10 +240,10 @@ public final class DeliveryProgressActivity extends Activity {
         next.setAlpha(next.isEnabled() ? 1 : .4f);
         var markers = new LinkedHashMap<LocalDate, Boolean>();
         for (var day : store.range(month.atDay(1), month.atEndOfMonth()))
-            if (day.hasDeliveryRecord()) markers.put(day.date, day.partial());
+            if (DeliveryProgressDashboard.hasDisplayRecord(day)) markers.put(day.date, day.partial());
         var weekdays = row(box);
         for (String weekday : new String[]{"일", "월", "화", "수", "목", "금", "토"}) {
-            var label = text(weekdays, weekday, 12, ui.muted);
+            var label = text(weekdays, weekday, 12, MUTED);
             label.setGravity(Gravity.CENTER);
             label.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
         }
@@ -241,13 +260,13 @@ public final class DeliveryProgressActivity extends Activity {
             cell.setGravity(Gravity.CENTER_HORIZONTAL);
             cell.setMinimumHeight(ui.dp(48));
             cell.setPadding(0, ui.dp(4), 0, ui.dp(6));
-            if (active) cell.setBackground(ui.shape(DashboardUi.NAVY, 12, false));
-            var number = text(cell, Integer.toString(n), 14, active ? Color.WHITE : day.isAfter(today) ? ui.muted : ui.ink);
+            if (active) cell.setBackground(ui.shape(SELECTED, 12, false));
+            var number = text(cell, Integer.toString(n), 14, active ? RED : day.isAfter(today) ? MUTED : INK);
             number.setGravity(Gravity.CENTER);
             number.setPadding(0, 0, 0, ui.dp(2));
             if (active) number.setTypeface(null, Typeface.BOLD);
             if (hasRecord) {
-                int tint = active ? Color.WHITE : partial ? ui.warning : ui.info;
+                int tint = partial ? WARNING : RECORD;
                 GradientDrawable shape = new GradientDrawable();
                 shape.setShape(GradientDrawable.OVAL);
                 shape.setColor(partial ? Color.TRANSPARENT : tint);
@@ -267,13 +286,13 @@ public final class DeliveryProgressActivity extends Activity {
             }
             line.addView(cell, slot);
         }
-        text(box, "● 배송 기록   ○ 부분 기록", 12, ui.muted);
+        text(box, "● 배송 기록   ○ 부분 기록", 12, MUTED);
     }
 
     private void weekdays(LinearLayout page, LocalDate today, long now) {
         var box = card(page);
         var toggle = new Button(this);
-        ui.action(toggle, ui.ink, ui.surface, false);
+        ui.action(toggle, INK, SURFACE, false);
         toggle.setPadding(0, ui.dp(6), 0, ui.dp(6));
         toggle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         toggle.setText("요일별 통계");
@@ -283,20 +302,20 @@ public final class DeliveryProgressActivity extends Activity {
         box.addView(content);
         LocalDate from = today.minusDays(DeliveryProgressDashboard.WEEKDAY_DAYS - 1L);
         text(content, String.format(Locale.KOREA, "최근 4주 · %d/%d~%d/%d",
-                from.getMonthValue(), from.getDayOfMonth(), today.getMonthValue(), today.getDayOfMonth()), 13, ui.muted);
-        text(content, "하루 평균은 전체 배송을 확인한 날만, 속도는 휴식을 뺀 유효 측정 구간만 집계해요.", 12, ui.muted);
+                from.getMonthValue(), from.getDayOfMonth(), today.getMonthValue(), today.getDayOfMonth()), 13, MUTED);
+        text(content, "하루 평균은 전체 배송을 확인한 날만, 속도는 휴식을 뺀 유효 측정 구간만 집계해요.", 12, MUTED);
         for (var weekday : DeliveryProgressDashboard.weekdays(store.range(from, today), now)) {
             var line = new View(this);
-            line.setBackgroundColor(ui.outline);
+            line.setBackgroundColor(OUTLINE);
             content.addView(line, new LinearLayout.LayoutParams(-1, ui.dp(1)));
             bold(content, weekday.title(), 14);
-            text(content, weekday.volumeLine() + " · " + weekday.speedLine(), 13, ui.ink);
-            text(content, weekday.basisLine(), 12, ui.muted);
-            if (!weekday.partialLine().isEmpty()) text(content, weekday.partialLine(), 12, ui.muted);
+            text(content, weekday.volumeLine() + " · " + weekday.speedLine(), 13, INK);
+            text(content, weekday.basisLine(), 12, MUTED);
+            if (!weekday.partialLine().isEmpty()) text(content, weekday.partialLine(), 12, MUTED);
         }
         Runnable refresh = () -> {
             toggle.setCompoundDrawablesRelative(null, null, ui.smallIcon(
-                    weekdayOpen ? R.drawable.ui_chevron_up : R.drawable.ui_chevron, ui.muted, 20), null);
+                    weekdayOpen ? R.drawable.ui_chevron_up : R.drawable.ui_chevron, MUTED, 20), null);
             if (Build.VERSION.SDK_INT >= 30) toggle.setStateDescription(weekdayOpen ? "펼쳐짐" : "접힘");
             content.setVisibility(weekdayOpen ? View.VISIBLE : View.GONE);
         };
@@ -312,7 +331,9 @@ public final class DeliveryProgressActivity extends Activity {
 
     private LinearLayout card(LinearLayout parent) {
         var view = column();
-        view.setBackground(ui.shape(ui.surface, 16, true));
+        var shape = ui.shape(SURFACE, 16, false);
+        shape.setStroke(ui.dp(1), OUTLINE);
+        view.setBackground(shape);
         view.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
         var slot = new LinearLayout.LayoutParams(-1, -2);
         slot.bottomMargin = ui.dp(10);
@@ -331,14 +352,14 @@ public final class DeliveryProgressActivity extends Activity {
     }
 
     private void bold(LinearLayout parent, String value, int size) {
-        text(parent, value, size, ui.ink).setTypeface(null, Typeface.BOLD);
+        text(parent, value, size, INK).setTypeface(null, Typeface.BOLD);
     }
 
     private Button icon(LinearLayout parent, int icon, String label, Runnable action) {
         var view = new Button(this);
-        ui.action(view, ui.ink, Color.TRANSPARENT, false);
+        ui.action(view, INK, Color.TRANSPARENT, false);
         view.setPadding(ui.dp(12), 0, ui.dp(12), 0);
-        view.setCompoundDrawablesRelative(ui.smallIcon(icon, ui.ink, 22), null, null, null);
+        view.setCompoundDrawablesRelative(ui.smallIcon(icon, INK, 22), null, null, null);
         view.setContentDescription(label);
         view.setOnClickListener(v -> action.run());
         parent.addView(view, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
@@ -347,7 +368,7 @@ public final class DeliveryProgressActivity extends Activity {
 
     private void tab(LinearLayout parent, String name, boolean active, Runnable action) {
         var tab = new Button(this);
-        ui.action(tab, active ? Color.WHITE : ui.ink, active ? DashboardUi.NAVY : ui.tonal, false);
+        ui.action(tab, active ? RED : INK, active ? SELECTED : TONAL, false);
         tab.setSelected(active);
         tab.setText(name);
         tab.setOnClickListener(v -> action.run());

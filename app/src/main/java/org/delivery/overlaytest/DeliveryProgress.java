@@ -102,7 +102,10 @@ final class DeliveryProgress {
         boolean finished() { return finished; }
         boolean observed() { return started || departed != null || paused() || !breaks.isEmpty(); }
         boolean detected() { return started; }
-        boolean hasDeliveryRecord() { return started || departed != null || matchedWithoutDeparture != null; }
+        boolean hasDeliveryRecord() { return started || hasReconciliation(); }
+        boolean hasReconciliation() { return departed != null || matchedWithoutDeparture != null; }
+        boolean hasFirstDelivery() { return !changes.isEmpty(); }
+        boolean hasKnownRemaining() { return zones.values().stream().anyMatch(zone -> zone.remaining() > 0); }
 
         boolean pause(long when) {
             if (paused() || when <= 0 || !date(when).equals(date)) return false;

@@ -19,7 +19,9 @@ import android.widget.TextView;
 
 /** Non-modal overlay restricted to the gap between the card strip and the footer. */
 final class DeliveryProgressBanner {
-    private static final int INK = 0xFF152634, MUTED = 0xFF425563, RED = 0xFFC8202C;
+    private static final int INK = 0xFF1F2937, MUTED = 0xFF4B5563, RED = 0xFFC91D2E;
+    private static final int OUTLINE = 0xFFE5E7EB, WAITING = 0xFF4B5563,
+            PAUSED = 0xFF9A430B, COMPLETE = 0xFF166534;
     private final Context context;
     private final WindowManager manager;
     private LinearLayout window, header, details;
@@ -27,6 +29,7 @@ final class DeliveryProgressBanner {
     private TextView compact, detail, zoneTitle, schedule;
     private ImageView arrow;
     private Gauge gauge;
+    private GradientDrawable background;
     private ProgressBar zoneProgress;
     private WindowManager.LayoutParams params;
     private DeliveryProgressReader.Box safe, position;
@@ -64,18 +67,17 @@ final class DeliveryProgressBanner {
     private void makeView() {
         window = new LinearLayout(context);
         window.setOrientation(LinearLayout.VERTICAL);
-        var shape = new GradientDrawable();
-        shape.setColor(0xEEFFFFFF);
-        shape.setCornerRadius(dp(16));
-        shape.setStroke(dp(1), 0xFFDDE3EA);
-        window.setBackground(shape);
+        background = new GradientDrawable();
+        background.setCornerRadius(dp(16));
+        background.setStroke(dp(1), OUTLINE);
+        window.setBackground(background);
         window.setElevation(dp(3));
         header = new LinearLayout(context);
         header.setPadding(dp(12), 0, dp(10), 0);
         header.setGravity(Gravity.CENTER_VERTICAL);
         window.addView(header, new LinearLayout.LayoutParams(-1, dp(48)));
         gauge = new Gauge();
-        header.addView(gauge, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        header.addView(gauge, new LinearLayout.LayoutParams(dp(16), dp(16)));
         compact = label(14, INK);
         compact.setPadding(dp(8), 0, dp(6), 0);
         compact.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -155,25 +157,41 @@ final class DeliveryProgressBanner {
 
     private void apply() {
         if (window == null || safe == null || data == null) return;
-        int width = Math.min(safe.width(), dp(expanded ? 326 : data.compact().contains("일시정지") ? 218 : 146));
-        boolean showDetails = expanded && safe.height() >= dp(78);
-        compact.setText(showDetails ? data.compact().startsWith("일시정지") ? data.compact() : "배송 진행" : data.compact());
-        header.setContentDescription((showDetails ? "배송 진행 · " : "") + data.compact()
-                + (showDetails ? " · 배너 접기" : " · 배너 펼치기"));
+        int headerHeight = Math.max(dp(48), (int) Math.ceil(compact.getPaint().getFontSpacing()) + dp(12));
+        boolean showDetails = expanded && safe.height() >= headerHeight + dp(30);
+        int color = switch (data.state()) {
+            case WAITING -> WAITING;
+            case PAUSED -> PAUSED;
+            case COMPLETE -> COMPLETE;
+            case ACTIVE -> INK;
+        };
+        boolean showGauge = !showDetails && data.state() == DeliveryProgressText.State.ACTIVE;
+        String title = showDetails ? data.expandedTitle() : data.compact();
+        int needed = Math.max(dp(146), (int) Math.ceil(compact.getPaint().measureText(title))
+                + dp(showGauge ? 70 : 54));
+        int width = Math.min(safe.width(), showDetails ? dp(326) : needed);
+        header.getLayoutParams().height = Math.min(headerHeight, safe.height());
+        background.setColor(showDetails ? 0xFFFFFFFF : 0xF2FFFFFF);
+        compact.setText(title);
+        compact.setTextColor(color);
+        compact.setPadding(showGauge ? dp(8) : 0, 0, dp(6), 0);
+        header.setContentDescription(data.compact() + (showDetails ? " · 배너 접기" : " · 배너 펼치기"));
+        arrow.setColorFilter(color);
         arrow.setRotation(showDetails ? 180 : 0);
         gauge.value = data.gauge();
         gauge.invalidate();
-        gauge.setVisibility(showDetails ? View.GONE : View.VISIBLE);
+        gauge.setVisibility(showGauge ? View.VISIBLE : View.GONE);
         scroll.setVisibility(showDetails ? View.VISIBLE : View.GONE);
         zoneTitle.setText(data.zoneLine());
         zoneTitle.setVisibility(data.zoneLine().isEmpty() ? View.GONE : View.VISIBLE);
         schedule.setText("배달예정 " + data.schedule());
         schedule.setVisibility(data.schedule().isEmpty() ? View.GONE : View.VISIBLE);
         zoneProgress.update(data.zoneProgress(), data.progressLabel());
+        detail.setPadding(0, data.state() == DeliveryProgressText.State.WAITING ? 0 : dp(8), 0, 0);
         detail.setText(String.join("\n", data.details()));
         details.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        int height = dp(48);
+        int height = Math.min(headerHeight, safe.height());
         if (showDetails) {
             int visible = Math.min(details.getMeasuredHeight(), safe.height() - height);
             scroll.getLayoutParams().height = visible;
@@ -211,7 +229,7 @@ final class DeliveryProgressBanner {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(dp(2));
             paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(0xFFD6E0E6);
+            paint.setColor(value == null ? 0xFFDC6B75 : OUTLINE);
             canvas.drawOval(inset, inset, getWidth() - inset, getHeight() - inset, paint);
             if (value == null) return;
             paint.setColor(RED);
@@ -248,7 +266,7 @@ final class DeliveryProgressBanner {
             int width = getWidth(), height = getHeight();
             float corner = dp(6), inset = dp(7);
             var track = new RectF(0, 0, width, height);
-            paint.setColor(0xFFE1E6EB);
+            paint.setColor(OUTLINE);
             canvas.drawRoundRect(track, corner, corner, paint);
             float filled = (float)(width * Math.max(0, Math.min(1, value)));
             var visible = android.text.TextUtils.ellipsize(label, paint, Math.max(0, width - 2 * inset),

@@ -10,22 +10,42 @@ import java.util.Locale;
 final class DeliveryProgressText {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT).withZone(DeliveryProgress.ZONE);
     private static final DateTimeFormatter NEXT = DateTimeFormatter.ofPattern("M/d HH:mm", Locale.ROOT).withZone(DeliveryProgress.ZONE);
+    static final String WAITING = "배송 감지 대기";
+    static final String FIRST_DELIVERY_HINT = "첫 배송이 확인되면 기록을 시작해요";
+    enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
 
-    record Banner(String compact, List<String> details, Double gauge, String zoneLine, String schedule,
+    record Banner(State state, String compact, List<String> details, Double gauge, String zoneLine, String schedule,
                   String progressLabel, Double zoneProgress) {
-        Banner(String compact, List<String> details, Double gauge) {
-            this(compact, details, gauge, "", "", "", null);
+        String expandedTitle() { return state == State.ACTIVE ? "배송 진행" : compact; }
+    }
+
+    private static Banner waiting() {
+        return new Banner(State.WAITING, WAITING, List.of(FIRST_DELIVERY_HINT), null, "", "", "", null);
+    }
+
+    static Banner checking(DeliveryProgress.Day day, DeliveryProgress.Sample sample, long now) {
+        if (!day.paused() && !day.hasFirstDelivery() && !day.hasKnownRemaining()
+                && sample.zones().values().stream().noneMatch(zone -> zone.remaining() > 0)) return waiting();
+        if (!day.paused() && day.hasFirstDelivery() && day.finished()
+                && sample.zones().values().stream().noneMatch(zone -> zone.remaining() > 0)) {
+            return banner(day, sample, null, "", "", now);
         }
+        return new Banner(day.paused() ? State.PAUSED : State.ACTIVE,
+                day.paused() ? "일시정지 · 수량 확인 중" : "수량 확인 중",
+                List.of("구역 카드의 남은 수량을 확인하고 있어요."), null, "", "", "", null);
     }
 
     static Banner banner(DeliveryProgress.Day day, DeliveryProgress.Sample sample,
                          DeliveryProgress.Zone selected, String name, String schedule, long now) {
         var scope = day.scope(sample);
+        if (!day.paused() && !day.hasFirstDelivery() && scope.remaining() == 0) return waiting();
         var metrics = day.metrics(now, true);
+        State state = day.paused() ? State.PAUSED
+                : day.finished() && day.hasFirstDelivery() && scope.remaining() == 0 ? State.COMPLETE : State.ACTIVE;
         String count = scope.entire() ? "남은 " + orders(scope.remaining())
                 : "확인 " + orders(scope.remaining());
         String compact = day.paused() ? "일시정지 · " + (scope.entire() ? count : "남은 " + orders(scope.remaining()) + " (확인)")
-                : count;
+                : state == State.COMPLETE ? "배송 완료" : count;
         var details = new ArrayList<String>();
         Double gauge = null;
         Double zoneProgress = null;
@@ -55,7 +75,7 @@ final class DeliveryProgressText {
                     + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta))));
             else if (!day.finished()) details.add("마감 계산 대기");
         }
-        return new Banner(compact, List.copyOf(details), gauge, zoneLine, selected == null ? "" : schedule, progressLabel, zoneProgress);
+        return new Banner(state, compact, List.copyOf(details), gauge, zoneLine, selected == null ? "" : schedule, progressLabel, zoneProgress);
     }
 
     static List<String> comparison(DeliveryProgress.Day day) {

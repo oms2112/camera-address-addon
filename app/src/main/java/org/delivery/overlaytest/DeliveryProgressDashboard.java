@@ -11,9 +11,11 @@ final class DeliveryProgressDashboard {
     static final int WEEKDAY_DAYS = 28;
     static final String INSUFFICIENT = "기록 부족", UNKNOWN = "확인 전";
     static final String NO_RECORD = "이 날짜에는 배송 기록이 없어요";
+    static final String NO_PERIOD_RECORD = "아직 배송 기록이 없어요";
     enum Action { NONE, PAUSE, RESUME }
-    record Today(String status, Action action) {}
+    record Today(String status, Action action, boolean waiting) {}
     record Summary(List<String> values, List<String> times) {}
+    record PeriodSummary(boolean hasRecord, String completed, String rate) {}
     record Weekday(DayOfWeek day, long volume, int volumeDays, long speedCount, long speedMs, int speedDays,
                    int partialDays, int partialSpeedDays) {
         String title() { return day.getDisplayName(java.time.format.TextStyle.FULL, Locale.KOREA); }
@@ -35,11 +37,27 @@ final class DeliveryProgressDashboard {
 
     static Today today(boolean enabled, DeliveryProgress.Day day) {
         String banner = enabled ? "배너 켜짐" : "배너 꺼짐";
-        if (!day.detected()) return new Today(enabled ? banner + " · 배송 감지 대기" : banner, Action.NONE);
-        if (day.paused()) return new Today(banner + " · 휴식 중", Action.RESUME);
-        if (day.finished()) return new Today(banner + " · 배송 완료", Action.NONE);
+        boolean waiting = !day.hasFirstDelivery();
+        if (day.paused() && day.detected()) return new Today(banner + " · 휴식 중", Action.RESUME, waiting);
+        if (waiting) return new Today(enabled ? banner + " · " + DeliveryProgressText.WAITING : banner,
+                enabled && day.hasKnownRemaining() && !day.finished() ? Action.PAUSE : Action.NONE, true);
+        if (day.finished()) return new Today(banner + " · 배송 완료", Action.NONE, false);
         return new Today(banner + " · " + (enabled ? "배송 중" : "배송 기록 있음"),
-                enabled ? Action.PAUSE : Action.NONE);
+                enabled ? Action.PAUSE : Action.NONE, false);
+    }
+
+    static boolean hasDisplayRecord(DeliveryProgress.Day day) {
+        // A zero-only placeholder may already be saved. It is not a measured delivery day.
+        return day.hasKnownRemaining() || day.hasFirstDelivery() || day.hasReconciliation();
+    }
+
+    static PeriodSummary period(List<DeliveryProgress.Day> days, long now) {
+        boolean hasRecord = days.stream().anyMatch(DeliveryProgressDashboard::hasDisplayRecord);
+        if (!hasRecord) return new PeriodSummary(false, "기록 없음", "");
+        var data = DeliveryProgress.aggregate(days, now);
+        String completed = data.completed() > 0 ? DeliveryProgressText.orders(data.completed()) : "완료 확인 전";
+        return new PeriodSummary(true, completed, data.workMs() > 0 && data.workingCompleted() > 0
+                ? "평균 " + DeliveryProgressText.rate(data.rate()) : "");
     }
 
     static Summary summary(DeliveryProgress.Day day, long now, boolean live) {

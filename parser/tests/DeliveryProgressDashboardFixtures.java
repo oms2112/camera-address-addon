@@ -21,18 +21,50 @@ public final class DeliveryProgressDashboardFixtures {
         check(DeliveryProgressDashboard.today(true,empty).action() == DeliveryProgressDashboard.Action.NONE
                 && DeliveryProgressDashboard.today(false,empty).status().equals("배너 꺼짐"), "no controls before detection");
         JSONObject waiting = today(empty,now);
+        check(waiting.getBoolean("waiting"), "standby card replaces unmeasured fields");
         check(!empty.hasDeliveryRecord(), "empty date shows only empty state");
         check(empty.reconcile(120,null) && empty.hasDeliveryRecord()
                 && DeliveryProgressDashboard.summary(empty,now,true).values().get(0).equals("확인 전"),
                 "departure-only is not a verified zero completion count");
         check(DeliveryProgressDashboard.today(true,empty).action() == DeliveryProgressDashboard.Action.NONE,
                 "departure confirmation alone does not start the delivery UI");
+        check(DeliveryProgressDashboard.period(List.of(empty),now).rate().isEmpty(),
+                "departure-only period does not repeat missing averages");
+
+        var placeholder = new DeliveryProgress.Day(TODAY);
+        var placeholderWatch = new DeliveryProgress.Watch();
+        observe(placeholder,placeholderWatch,0,null,now,false);
+        var zero = new DeliveryProgress.Sample(Map.of(A,new DeliveryProgress.Zone(0,null)),false,false);
+        var zeroBanner = DeliveryProgressText.banner(placeholder,zero,null,"","",now);
+        check(zeroBanner.state() == DeliveryProgressText.State.WAITING
+                && zeroBanner.compact().equals("배송 감지 대기") && zeroBanner.expandedTitle().equals("배송 감지 대기")
+                && zeroBanner.details().equals(List.of("첫 배송이 확인되면 기록을 시작해요")) && zeroBanner.zoneLine().isEmpty(),
+                "generic zero card shows only standby and a single expanded hint");
+        check(DeliveryProgressText.checking(new DeliveryProgress.Day(TODAY),zero,now).equals(zeroBanner),
+                "zero-only transient samples do not flash count or checking labels");
+        check(DeliveryProgressDashboard.today(true,placeholder).waiting()
+                && DeliveryProgressDashboard.today(true,placeholder).action() == DeliveryProgressDashboard.Action.NONE,
+                "observed empty zone is not a route and has no pause controls");
+        check(!DeliveryProgressDashboard.hasDisplayRecord(placeholder)
+                && !DeliveryProgressDashboard.period(List.of(placeholder),now).hasRecord(),
+                "empty placeholder alone is not a history marker or a measured period");
+        check(DeliveryProgress.Day.read(TODAY,placeholder.json()).json().toString().equals(placeholder.json().toString()),
+                "standby presentation leaves the stored empty observation unchanged");
+        var reconciliationOnly = new DeliveryProgress.Day(TODAY);
+        reconciliationOnly.reconcile(null, 2);
+        check(DeliveryProgressDashboard.hasDisplayRecord(reconciliationOnly),
+                "existing reconciliation-only days remain accessible in history");
 
         var active = new DeliveryProgress.Day(TODAY);
         var watcher = new DeliveryProgress.Watch();
         observe(active,watcher,198,198,start(TODAY),true);
         check(DeliveryProgressDashboard.summary(active,now,true).values().get(0).equals("0건"), "real recorded zero differs from unknown");
+        check(DeliveryProgressDashboard.today(true,active).waiting()
+                && DeliveryProgressDashboard.today(true,active).action() == DeliveryProgressDashboard.Action.PAUSE,
+                "known route preserves pause while waiting for first completed delivery");
         observe(active,watcher,158,198,start(TODAY)+H/2,true);
+        check(!DeliveryProgressDashboard.today(true,active).waiting(),
+                "show summary once the first reduction is recorded");
         observe(active,watcher,113,198,start(TODAY)+3*H,true);
         check(DeliveryProgressDashboard.today(true,active).action() == DeliveryProgressDashboard.Action.PAUSE, "only pause while delivering");
         check(DeliveryProgressDashboard.today(false,active).action() == DeliveryProgressDashboard.Action.NONE, "disabled hides pause");
@@ -41,10 +73,26 @@ public final class DeliveryProgressDashboardFixtures {
         check(DeliveryProgressDashboard.today(true,active).action() == DeliveryProgressDashboard.Action.RESUME, "only resume while resting");
         check(DeliveryProgressDashboard.today(false,active).action() == DeliveryProgressDashboard.Action.RESUME, "persisted active rest can be ended with banner off");
         JSONObject resting = today(active,now);
+        var restSample = new DeliveryProgress.Sample(Map.of(A,new DeliveryProgress.Zone(113,198)),true,false);
+        var restBanner = DeliveryProgressText.banner(active,restSample,active.zone(A),"가상 구역(1)","12~14시",now);
+        check(restBanner.state() == DeliveryProgressText.State.PAUSED && restBanner.compact().startsWith("일시정지")
+                && restBanner.details().stream().noneMatch(it -> it.contains("마감")), "pause stays distinct and no ETA during rest");
+        var movingBanner = DeliveryProgressText.banner(activeCopy(active, now),restSample,active.zone(A),"가상 구역(1)","12~14시",now);
+        check(movingBanner.state() == DeliveryProgressText.State.ACTIVE && movingBanner.gauge() > 0
+                && movingBanner.expandedTitle().equals("배송 진행"), "active route preserves gauge and counts");
 
         var finished = completed(TODAY.minusDays(1), 122, 45, 4*H);
         finished.reconcile(120,null);
         check(DeliveryProgressDashboard.today(true,finished).action() == DeliveryProgressDashboard.Action.NONE, "finished day has no pause controls");
+        var completeSample = new DeliveryProgress.Sample(Map.of(A,new DeliveryProgress.Zone(0,122)),true,false);
+        var completeBanner = DeliveryProgressText.banner(finished,completeSample,finished.zone(A),"가상 구역(1)","12~14시",now);
+        check(completeBanner.state() == DeliveryProgressText.State.COMPLETE && completeBanner.compact().equals("배송 완료")
+                && completeBanner.details().contains("전체 남은 0건 · 100%"), "confirmed full zero after reductions is explicitly complete");
+        var allZero = new DeliveryProgress.Day(TODAY);
+        observe(allZero,new DeliveryProgress.Watch(),0,0,now,true);
+        check(allZero.finished() && !allZero.hasFirstDelivery()
+                && DeliveryProgressText.banner(allZero,completeSample,null,"","",now).state() == DeliveryProgressText.State.WAITING
+                && DeliveryProgressDashboard.today(true,allZero).waiting(), "all-zero initial observation is not a confirmed completion");
         check(DeliveryProgressText.comparison(finished).get(0).contains("차이 +2건")
                 && DeliveryProgressText.comparison(finished).stream().noneMatch(s -> s.contains("미전송 상태")), "difference does not imply untransmitted orders");
 
@@ -101,9 +149,11 @@ public final class DeliveryProgressDashboardFixtures {
                     .put("basis",item.basisLine()).put("partial",item.partialLine()));
             var monthDays = List.of(first,second,active,finished);
             Files.writeString(Path.of(args[0]), new JSONObject().put("empty", DeliveryProgressDashboard.NO_RECORD)
+                    .put("noPeriod",DeliveryProgressDashboard.NO_PERIOD_RECORD)
                     .put("waiting",waiting).put("periods",List.of(
-                            period(DeliveryProgress.aggregate(List.of(first,active,finished),now)),
-                            period(DeliveryProgress.aggregate(monthDays,now))))
+                            period(DeliveryProgressDashboard.period(List.of(first,active,finished),now)),
+                            period(DeliveryProgressDashboard.period(monthDays,now))))
+                    .put("banners",List.of(banner(zeroBanner),banner(movingBanner),banner(restBanner),banner(completeBanner)))
                     .put("today",delivering).put("resting",resting).put("partial",summary(partial,now,false))
                     .put("finished",summary(finished,now,false))
                     .put("comparison",DeliveryProgressText.comparison(finished)).put("weekdays",weekdayRows).toString());
@@ -114,12 +164,25 @@ public final class DeliveryProgressDashboardFixtures {
     private static JSONObject today(DeliveryProgress.Day day,long now) throws Exception {
         var state = DeliveryProgressDashboard.today(true,day);
         return summary(day,now,true).put("status",state.status())
+                .put("waiting",state.waiting()).put("hint", "배너 켜짐 · " + DeliveryProgressText.FIRST_DELIVERY_HINT)
                 .put("action", switch (state.action()) { case RESUME -> "재개"; case PAUSE -> "일시정지"; case NONE -> ""; });
     }
 
-    private static JSONObject period(DeliveryProgress.Period period) throws Exception {
-        return new JSONObject().put("completed",DeliveryProgressText.orders(period.completed()))
-                .put("rate",DeliveryProgressText.rate(period.rate()));
+    private static DeliveryProgress.Day activeCopy(DeliveryProgress.Day source, long now) throws Exception {
+        var copy = DeliveryProgress.Day.read(source.date,source.json());
+        copy.resume(now);
+        return copy;
+    }
+
+    private static JSONObject banner(DeliveryProgressText.Banner banner) throws Exception {
+        return new JSONObject().put("state",banner.state().name()).put("title",banner.expandedTitle())
+                .put("compact",banner.compact()).put("details",banner.details())
+                .put("gauge",banner.gauge()).put("zone",banner.zoneLine()).put("schedule",banner.schedule())
+                .put("progress",banner.progressLabel()).put("fraction",banner.zoneProgress());
+    }
+
+    private static JSONObject period(DeliveryProgressDashboard.PeriodSummary period) throws Exception {
+        return new JSONObject().put("completed",period.completed()).put("rate",period.rate());
     }
 
     private static JSONObject summary(DeliveryProgress.Day day,long now,boolean live) throws Exception {

@@ -9,7 +9,6 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 
 /** Read-only adapter for Smiles Master's already active accessibility window. */
 final class DeliveryProgressController {
@@ -82,8 +81,8 @@ final class DeliveryProgressController {
             if (result.changed()) store.save(day);
             if (!result.stable()) {
                 if (reading.cards().isEmpty()) banner.hide();
-                else banner.show(new DeliveryProgressText.Banner(day.paused() ? "일시정지 · 수량 확인 중" : "수량 확인 중",
-                        List.of("구역 카드의 남은 수량을 확인하고 있어요."), null), viewport, reading.headerBottom(), reading.controlsTop());
+                else banner.show(DeliveryProgressText.checking(day, sample, now),
+                        viewport, reading.headerBottom(), reading.controlsTop());
                 return;
             }
             var data = DeliveryProgressText.banner(day, result.sample(), selections == 1 ? day.zone(selectedKey) : null,
