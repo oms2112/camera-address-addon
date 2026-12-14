@@ -1,11 +1,13 @@
 package org.delivery.overlaytest;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.RectF;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -17,57 +19,44 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.time.LocalDate;
-import java.util.List;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 
-/** A non-modal overlay anchored independently of its temporary expanded bounds. */
+/** Non-modal companion overlay. A confirmed card row and footer bound the entire touchable window. */
 final class DeliveryProgressBanner {
-    private static final int INK = 0xFF1F2937, MUTED = 0xFF4B5563, RED = 0xFFC91D2E;
-    private static final int OUTLINE = 0xFFE5E7EB, WAITING = 0xFF4B5563,
-            PAUSED = 0xFF9A430B, COMPLETE = 0xFF166534;
+    private static final int DARK = 0xF225272B, RING_BG = 0xFA25272B, TRACK = 0xFF66696E;
+    private static final int WHITE = 0xFFF9FAFB, MUTED = 0xFFD6D8DD, DONE_ROW = 0xFFADB2BA;
+    private static final int YELLOW = 0xFFFFD34E, MINT = 0xFF82F5B7;
     private final Context context;
     private final WindowManager manager;
-    private LinearLayout window, header, details;
-    private ScrollView scroll;
-    private TextView compact, detail, zoneTitle, schedule;
-    private TextView refresh, manual;
-    private TextView amount, coverage, stats, eta;
-    private LinearLayout overviewBody, rows;
-    private ScrollView rowScroll;
-    private DeliveryProgressText.Overview overview;
-    private List<DeliveryProgressText.ZoneRow> renderedRows;
-    private int renderedRowsWidth;
-    private float renderedRowsFont;
-    private DeliveryProgressText.ZoneRow confirming;
-    private DeliveryProgressText.ZoneRow renderedConfirmation;
-    private LocalDate confirmationDate;
-    private final BiConsumer<LocalDate,String> confirmAction;
-    private final Runnable refreshAction;
-    private final Runnable cancelAction;
-    private final Runnable diagnosticAction;
-    private final Runnable detailedDiagnosticAction;
-    private final Runnable manualDiagnosticAction;
-    private final Runnable manualAction;
-    private ImageView arrow;
-    private Gauge gauge;
-    private GradientDrawable background;
-    private ProgressBar zoneProgress;
-    private WindowManager.LayoutParams params;
-    private DeliveryProgressReader.Box safe, initial, position;
-    private DeliveryProgressText.Banner data;
-    private Integer x, y;
-    private boolean outside;
     private final android.content.SharedPreferences placementPrefs;
+    private final Runnable refreshAction, cancelAction, diagnosticAction, detailedDiagnosticAction, manualDiagnosticAction, manualAction;
+    private final BiConsumer<LocalDate,String> confirmAction;
     private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
-    private boolean installed;
-    private boolean footerFallback, expandable;
-    private boolean refreshing;
-    private boolean manualBrowsing;
-    private boolean bodyOverflow;
     private final java.util.ArrayDeque<String> placements = new java.util.ArrayDeque<>();
+    private LinearLayout window, header, fixedBody, rows;
+    private TextView percent, headline, speed, detail, scope, menu;
+    private ImageView arrow;
+    private View divider;
+    private ScrollView bodyScroll, rowScroll;
+    private Ring ring;
+    private Track track;
+    private GradientDrawable background;
+    private WindowManager.LayoutParams params;
+    private DeliveryProgressReader.Box safe, position;
+    private DeliveryProgressText.Banner data;
+    private DeliveryProgressText.Overview overview;
+    private DeliveryProgress.RouteProgress awayProgress;
+    private DeliveryProgressText.ZoneRow confirming;
+    private LocalDate confirmationDate;
+    private Object rendered;
+    private int renderedWidth;
+    private int returnScroll;
+    private float renderedFont;
+    private Integer x, y;
+    private boolean installed, outside, expandable, refreshing, manualBrowsing, menuOpened, bodyOverflow;
 
-    DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction, Runnable diagnosticAction,
+    DeliveryProgressBanner(Context context,Runnable refreshAction,Runnable cancelAction,Runnable diagnosticAction,
                            Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Runnable manualAction,
                            BiConsumer<LocalDate,String> confirmAction) {
         this.context = context;
@@ -86,22 +75,23 @@ final class DeliveryProgressBanner {
         }
     }
 
-    void setRefreshing(boolean refreshing) { this.refreshing = refreshing; }
-    void setManualBrowsing(boolean manualBrowsing) { this.manualBrowsing = manualBrowsing; }
+    void setRefreshing(boolean refreshing) {
+        if (this.refreshing != refreshing) { menuOpened = false; rendered = null; }
+        this.refreshing = refreshing;
+    }
+    void setManualBrowsing(boolean browsing) {
+        if (manualBrowsing != browsing) { menuOpened = browsing; rendered = null; }
+        manualBrowsing = browsing;
+    }
 
-    void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop) {
+    void show(DeliveryProgressText.Banner data,DeliveryProgressReader.Box viewport,int headerBottom,int controlsTop) {
         show(data,viewport,headerBottom,controlsTop,null);
     }
 
-    void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop,
+    void show(DeliveryProgressText.Banner data,DeliveryProgressReader.Box viewport,int headerBottom,int controlsTop,
               DeliveryProgressText.Overview overview) {
-        footerFallback = controlsTop < 0;
-        initial = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(6));
-        safe = DeliveryProgressPlacement.screenBounds(viewport,dp(6));
-        if (safe == null || safe.height() < dp(48) || safe.width() < dp(130)) {
-            hide("안전한 표시 공간 부족");
-            return;
-        }
+        safe = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(4));
+        if (safe == null || safe.height() < dp(48) || safe.width() < dp(48)) { hide(); return; }
         outside = false;
         this.data = data;
         this.overview = overview;
@@ -112,48 +102,39 @@ final class DeliveryProgressBanner {
         apply();
     }
 
-    void showOutside(Long remaining,DeliveryProgressReader.Box viewport) {
+    void showOutside(Long remaining,DeliveryProgress.RouteProgress progress,DeliveryProgressReader.Box viewport) {
         if (!outside) collapse();
         outside = true;
-        safe = DeliveryProgressPlacement.screenBounds(viewport,dp(6));
-        if (safe == null || safe.height() < dp(48) || safe.width() < dp(130)) { hide(); return; }
+        safe = DeliveryProgressPlacement.screenBounds(viewport,dp(4));
+        if (safe == null || safe.height() < dp(48) || safe.width() < dp(48)) { hide(); return; }
         data = DeliveryProgressText.outside(remaining);
         overview = null;
+        awayProgress = progress;
         if (window == null) makeView();
         apply();
     }
 
-    void hide() {
-        hide("배달완료 화면 또는 카드 경계 미확인");
+    void collapse() {
+        expansion.leaveScreen();
+        menuOpened = false;
+        clearConfirmation();
     }
 
-    private void hide(String reason) {
-        placement("숨김 · " + reason);
-        safe = null;
-        expandable = false;
-        position = null;
+    void leaveScreen() { collapse(); hide(); }
+
+    void hide() {
+        placement("숨김 · 표시 영역 미확인");
+        safe = position = null;
         data = null;
         overview = null;
         clearConfirmation();
         if (window != null) {
             window.setVisibility(View.GONE);
             try { if (installed) manager.removeViewImmediate(window); }
-            catch (RuntimeException ignored) { /* Hidden view does not receive touches. */ }
-            window = null;
-            installed = false;
+            catch (RuntimeException ignored) { /* Restore on the next available frame. */ }
         }
-    }
-
-    void leaveScreen() {
-        collapse();
-        hide("배달완료 화면 이탈");
-    }
-
-    void collapse() {
-        if (expansion.shownExpanded()) {
-            expansion.leaveScreen();
-            clearConfirmation();
-        }
+        window = null;
+        installed = false;
     }
 
     String placementDiagnostic() { return String.join("\n",placements); }
@@ -164,498 +145,397 @@ final class DeliveryProgressBanner {
         placements.addLast(line);
     }
 
-    private String boundsSource() { return footerFallback ? "하단 버튼 미판독 · 화면 중간까지만 사용" : "하단 버튼 경계 확인"; }
+    private void clearConfirmation() {
+        confirming = null;
+        confirmationDate = null;
+        rendered = null;
+    }
 
     private void makeView() {
-        window = new LinearLayout(context);
-        window.setOrientation(LinearLayout.VERTICAL);
-        background = new GradientDrawable();
-        background.setCornerRadius(dp(16));
-        background.setStroke(dp(1), OUTLINE);
+        window = column();
+        background = shape(DARK,14);
         window.setBackground(background);
         window.setElevation(dp(3));
+        ring = new Ring();
+        window.addView(ring,new LinearLayout.LayoutParams(-1,-1));
+        ring.setOnClickListener(v -> { if (refreshing) cancelAction.run(); else toggle(); });
+        ring.setOnTouchListener(new Drag());
+
         header = new LinearLayout(context);
-        header.setPadding(dp(12), 0, dp(10), 0);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        window.addView(header, new LinearLayout.LayoutParams(-1, dp(48)));
-        gauge = new Gauge();
-        header.addView(gauge, new LinearLayout.LayoutParams(dp(16), dp(16)));
-        compact = label(14, INK);
-        compact.setPadding(dp(8), 0, dp(6), 0);
-        compact.setTypeface(null, android.graphics.Typeface.BOLD);
-        compact.setSingleLine(true);
-        compact.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        header.addView(compact, new LinearLayout.LayoutParams(0, -2, 1));
-        refresh = label(13, RED);
-        refresh.setText("갱신");
-        refresh.setSingleLine(true);
-        refresh.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        refresh.setGravity(Gravity.CENTER);
-        refresh.setContentDescription("배송 현황 갱신");
-        refresh.setTypeface(null, android.graphics.Typeface.BOLD);
-        refresh.setOnClickListener(view -> { if (manualBrowsing) manualAction.run(); else refreshAction.run(); });
-        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) refresh.setOnLongClickListener(view -> {
-            detailedDiagnosticAction.run();
-            return true;
-        });
-        header.addView(refresh, new LinearLayout.LayoutParams(dp(52), -1));
-        arrow = new ImageView(context);
-        arrow.setImageResource(R.drawable.ui_chevron);
-        arrow.setColorFilter(INK);
-        header.addView(arrow, new LinearLayout.LayoutParams(dp(18), dp(18)));
-        header.setOnClickListener(view -> {
-            if (!expandable) return;
-            expansion.toggle();
-            if (!expansion.shownExpanded()) clearConfirmation();
+        header.setMinimumHeight(dp(48));
+        header.setPadding(dp(11),0,dp(2),0);
+        window.addView(header,new LinearLayout.LayoutParams(-1,-2));
+        percent = label(23,YELLOW,true);
+        header.addView(percent,new LinearLayout.LayoutParams(-2,-2));
+        headline = label(14,WHITE,true);
+        headline.setPadding(dp(7),0,dp(3),0);
+        header.addView(headline,new LinearLayout.LayoutParams(0,-2,1));
+        menu = label(19,WHITE,true);
+        menu.setText("⋯");
+        menu.setGravity(Gravity.CENTER);
+        menu.setContentDescription("배송 보조 메뉴");
+        menu.setOnClickListener(v -> {
+            if (refreshing) { cancelAction.run(); return; }
+            menuOpened = !menuOpened;
+            clearConfirmation();
             apply();
         });
-        header.setOnTouchListener(new View.OnTouchListener() {
-            float startX, startY;
-            int left, top;
-            boolean dragging;
-            @Override public boolean onTouch(View view, MotionEvent event) {
-                if (position == null) return false;
-                if (refreshing) {
-                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN) cancelAction.run();
-                    return true;
-                }
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        startX = event.getRawX();
-                        startY = event.getRawY();
-                        left = position.left();
-                        top = position.top();
-                        dragging = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE:
-                        float dx = event.getRawX() - startX, dy = event.getRawY() - startY;
-                        int slop = ViewConfiguration.get(context).getScaledTouchSlop();
-                        dragging |= Math.abs(dx) > slop || Math.abs(dy) > slop;
-                        if (dragging) {
-                            x = left + Math.round(dx);
-                            y = top + Math.round(dy);
-                            apply();
-                        }
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        if (!dragging) view.performClick();
-                        else if (x != null && y != null && position != null) {
-                            // Keep a compact anchor. Layout may clamp the expanded rectangle without changing it.
-                            var anchor = DeliveryProgressPlacement.place(safe,Math.min(dp(146),safe.width()),
-                                    Math.min(dp(48),safe.height()),x,y);
-                            if (anchor != null) {
-                                x = anchor.left(); y = anchor.top();
-                                placementPrefs.edit().putInt("x",x).putInt("y",y).apply();
-                                apply();
-                            }
-                        }
-                        return true;
-                    case MotionEvent.ACTION_CANCEL: return true;
-                    default: return false;
-                }
-            }
-        });
-        scroll = new ScrollView(context) {
+        header.addView(menu,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        arrow = new ImageView(context);
+        arrow.setImageResource(R.drawable.ui_chevron);
+        arrow.setColorFilter(WHITE);
+        arrow.setPadding(dp(15),dp(15),dp(15),dp(15));
+        arrow.setRotation(180);
+        arrow.setContentDescription("배송 배너 접기");
+        arrow.setOnClickListener(v -> toggle());
+        header.addView(arrow,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        header.setOnTouchListener(new Drag());
+
+        bodyScroll = new ScrollView(context) {
             @Override public boolean onInterceptTouchEvent(MotionEvent event) {
-                return (overview == null || bodyOverflow) && super.onInterceptTouchEvent(event);
+                return bodyOverflow && super.onInterceptTouchEvent(event);
             }
             @Override public boolean onTouchEvent(MotionEvent event) {
-                return (overview == null || bodyOverflow) && super.onTouchEvent(event);
+                return bodyOverflow && super.onTouchEvent(event);
             }
         };
-        scroll.setFillViewport(false);
-        details = new LinearLayout(context);
-        details.setOrientation(LinearLayout.VERTICAL);
-        details.setPadding(dp(14), 0, dp(14), dp(12));
-        overviewBody = new LinearLayout(context);
-        overviewBody.setOrientation(LinearLayout.VERTICAL);
-        details.addView(overviewBody,new LinearLayout.LayoutParams(-1,-2));
-        amount = label(23,INK);
-        amount.setTypeface(null,android.graphics.Typeface.BOLD);
-        overviewBody.addView(amount,new LinearLayout.LayoutParams(-1,-2));
-        coverage = label(12,MUTED);
-        coverage.setPadding(0,0,0,dp(3));
-        overviewBody.addView(coverage,new LinearLayout.LayoutParams(-1,-2));
-        stats = label(13,MUTED);
-        overviewBody.addView(stats,new LinearLayout.LayoutParams(-1,-2));
-        eta = label(13,MUTED);
-        eta.setPadding(0,dp(3),0,0);
-        overviewBody.addView(eta,new LinearLayout.LayoutParams(-1,-2));
+        window.addView(bodyScroll,new LinearLayout.LayoutParams(-1,-2));
+        fixedBody = column();
+        fixedBody.setPadding(dp(11),0,dp(11),dp(8));
+        bodyScroll.addView(fixedBody,new ScrollView.LayoutParams(-1,-2));
+        track = new Track();
+        fixedBody.addView(track,new LinearLayout.LayoutParams(-1,dp(6)));
+        speed = label(13,WHITE,false);
+        speed.setPadding(0,dp(5),0,0);
+        fixedBody.addView(speed,new LinearLayout.LayoutParams(-1,-2));
+        detail = label(13,WHITE,false);
+        fixedBody.addView(detail,new LinearLayout.LayoutParams(-1,-2));
+        scope = label(11,MUTED,false);
+        scope.setPadding(0,dp(2),0,0);
+        fixedBody.addView(scope,new LinearLayout.LayoutParams(-1,-2));
+        divider = new View(context);
+        divider.setBackgroundColor(0x52666A71);
+        var line = new LinearLayout.LayoutParams(-1,dp(1));
+        line.topMargin = dp(6);
+        line.bottomMargin = dp(4);
+        fixedBody.addView(divider,line);
         rowScroll = new ScrollView(context);
         rowScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
-        rowScroll.setNestedScrollingEnabled(false);
-        rowScroll.setClipToPadding(true);
-        rowScroll.setFillViewport(false);
-        rows = new LinearLayout(context);
-        rows.setOrientation(LinearLayout.VERTICAL);
+        rows = column();
         rowScroll.addView(rows,new ScrollView.LayoutParams(-1,-2));
-        var rowParams = new LinearLayout.LayoutParams(-1,0);
-        rowParams.topMargin = dp(8);
-        overviewBody.addView(rowScroll,rowParams);
-        renderedRows = null;
-        zoneTitle = label(15, INK);
-        zoneTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-        details.addView(zoneTitle, new LinearLayout.LayoutParams(-1, -2));
-        zoneProgress = new ProgressBar();
-        var bar = new LinearLayout.LayoutParams(-1, Math.max(dp(24), (int)Math.ceil(zoneProgress.textSize() * 1.55)));
-        bar.topMargin = dp(6);
-        details.addView(zoneProgress, bar);
-        schedule = label(12, MUTED);
-        schedule.setPadding(0, dp(5), 0, 0);
-        details.addView(schedule, new LinearLayout.LayoutParams(-1, -2));
-        detail = label(13, MUTED);
-        detail.setPadding(0, dp(8), 0, 0);
-        detail.setLineSpacing(dp(3), 1f);
-        details.addView(detail, new LinearLayout.LayoutParams(-1, -2));
-        var actions = new LinearLayout(context);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        details.addView(actions,new LinearLayout.LayoutParams(-1,-2));
-        manual = label(14, RED);
-        manual.setGravity(Gravity.CENTER_VERTICAL);
-        manual.setMinHeight(dp(48));
-        manual.setTypeface(null, android.graphics.Typeface.BOLD);
-        manual.setOnClickListener(view -> manualAction.run());
-        actions.addView(manual,new LinearLayout.LayoutParams(0,-2,1));
-        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
-            var diagnostic = label(13, RED);
-            diagnostic.setText("카드 진단 복사");
-            diagnostic.setGravity(Gravity.CENTER_VERTICAL);
-            diagnostic.setMinHeight(dp(48));
-            diagnostic.setTypeface(null, android.graphics.Typeface.BOLD);
-            diagnostic.setOnClickListener(view -> diagnosticAction.run());
-            diagnostic.setOnLongClickListener(view -> {
-                manualDiagnosticAction.run();
-                return true;
-            });
-            diagnostic.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-            diagnostic.setPadding(dp(4),0,0,0);
-            actions.addView(diagnostic,new LinearLayout.LayoutParams(0,-2,1));
-        }
-        scroll.addView(details);
-        window.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
-        params = new WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        fixedBody.addView(rowScroll,new LinearLayout.LayoutParams(-1,0));
+
+        params = new WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.TOP | Gravity.LEFT;
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.LEFT | Gravity.TOP;
         if (Build.VERSION.SDK_INT >= 30) {
             params.setFitInsetsTypes(0);
             params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         }
     }
 
-    private void clearConfirmation() {
-        confirming = null;
-        confirmationDate = null;
-        renderedRows = null;
-        renderedConfirmation = null;
+    private void toggle() {
+        if (!expandable || outside) return;
+        expansion.toggle();
+        menuOpened = manualBrowsing;
+        clearConfirmation();
+        apply();
     }
 
-    private GradientDrawable rowBackground(int color) {
-        var shape = new GradientDrawable();
-        shape.setCornerRadius(dp(8));
-        shape.setColor(color);
-        return shape;
-    }
-
-    private TextView rowAction(String copy,Runnable action) {
-        var view = label(13,RED);
-        view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(8),0,dp(8),0);
-        view.setMinHeight(dp(48));
-        view.setMinWidth(dp(48));
-        view.setTypeface(null,android.graphics.Typeface.BOLD);
-        view.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x22C91D2E),rowBackground(0xFFFFF1F2),null));
-        view.setOnClickListener(v -> action.run());
-        return view;
-    }
-
-    private int textWidth(TextView view) {
-        float longest = 0;
-        for (String line : view.getText().toString().split("\n",-1))
-            longest = Math.max(longest,view.getPaint().measureText(line));
-        return Math.max(view.getMinWidth(),(int)Math.ceil(longest) + view.getPaddingLeft() + view.getPaddingRight() + dp(2));
-    }
-
-    private void renderRows(int innerWidth) {
-        float font = context.getResources().getConfiguration().fontScale;
-        if (renderedRowsWidth == innerWidth && renderedRowsFont == font) {
-            if (confirming != null && confirming.equals(renderedConfirmation)) return;
-            if (confirming == null && Objects.equals(renderedRows,overview.rows())) return;
+    private final class Drag implements View.OnTouchListener {
+        private float downX, downY;
+        private int left, top;
+        private boolean dragging;
+        @Override public boolean onTouch(View view,MotionEvent event) {
+            if (position == null || safe == null) return false;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = event.getRawX();
+                    downY = event.getRawY();
+                    left = position.left();
+                    top = position.top();
+                    dragging = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    float dx=event.getRawX()-downX,dy=event.getRawY()-downY;
+                    int slop = ViewConfiguration.get(context).getScaledTouchSlop();
+                    dragging |= Math.abs(dx)>slop || Math.abs(dy)>slop;
+                    if (dragging) { x=left+Math.round(dx); y=top+Math.round(dy); apply(); }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    if (!dragging) {
+                        if (view == ring) ring.performClick();
+                        else if (refreshing) cancelAction.run();
+                    } else {
+                        int diameter = diameter();
+                        var anchor = DeliveryProgressPlacement.place(safe,diameter,diameter,x,y);
+                        if (anchor != null) {
+                            x=anchor.left(); y=anchor.top();
+                            placementPrefs.edit().putInt("x",x).putInt("y",y).apply();
+                            apply();
+                        }
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL: return true;
+                default: return false;
+            }
         }
-        renderedRowsWidth = innerWidth;
-        renderedRowsFont = font;
-        int previousScroll = rowScroll.getScrollY();
+    }
+
+    private record MenuState(boolean refresh,boolean browsing,boolean refreshing) {}
+
+    private void renderRows(int width) {
+        Object content = confirming != null ? confirming : menuOpened
+                ? new MenuState(data.needsRefresh(),manualBrowsing,refreshing)
+                : overview == null ? data.expandedDetails() : overview.rows();
+        float font = context.getResources().getConfiguration().fontScale;
+        if (Objects.equals(content,rendered) && renderedWidth == width && renderedFont == font) return;
+        boolean preserveScroll = content instanceof java.util.List<?> && rendered instanceof java.util.List<?>;
+        int before = preserveScroll ? rowScroll.getScrollY() : 0;
+        rendered=content;
+        renderedWidth=width;
+        renderedFont=font;
         rows.removeAllViews();
         if (confirming != null) {
-            renderedRows = null;
-            renderedConfirmation = confirming;
-            var prompt = label(14,INK);
-            prompt.setPadding(dp(8),dp(8),dp(8),0);
-            prompt.setText(confirming.name() + "의 마지막 1건을 실제로 배송했나요? 기사 확인 시각을 기록해요.");
+            var prompt = label(14,WHITE,true);
+            prompt.setText(confirming.name()+"의 마지막 1건을 실제로 배송했나요?");
+            prompt.setPadding(dp(2),dp(3),dp(2),dp(6));
             rows.addView(prompt,new LinearLayout.LayoutParams(-1,-2));
             var actions = new LinearLayout(context);
-            var cancel = rowAction("취소",() -> { clearConfirmation(); apply(); });
-            cancel.setTextColor(MUTED);
+            var cancel = action("취소",false,this::returnToZoneList);
             actions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));
-            actions.addView(rowAction("배송했어요",() -> {
+            var done = action("완료 확인",true,() -> {
                 if (confirming == null) return;
                 var key = confirming.key();
-                var date = confirmationDate;
-                clearConfirmation();
-                apply();
-                confirmAction.accept(date,key);
-            }),new LinearLayout.LayoutParams(0,-2,1));
+                var day = confirmationDate;
+                returnToZoneList();
+                confirmAction.accept(day,key);
+            });
+            var right = new LinearLayout.LayoutParams(0,-2,1);
+            right.setMarginStart(dp(6));
+            actions.addView(done,right);
             rows.addView(actions,new LinearLayout.LayoutParams(-1,-2));
-            rowScroll.post(() -> rowScroll.scrollTo(0,0));
-            return;
+        } else if (menuOpened) {
+            if (manualBrowsing) addAction("수동 훑기 끝내기",manualAction);
+            else if (refreshing) addAction("갱신 취소",cancelAction);
+            else {
+                var refresh = addAction("갱신",() -> { menuOpened=false; rendered=null; refreshAction.run(); apply(); });
+                if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) refresh.setOnLongClickListener(v -> {
+                    detailedDiagnosticAction.run(); return true;
+                });
+                addAction("수동으로 구역 훑기",manualAction);
+            }
+            if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+                var copy = addAction("카드 진단 복사",diagnosticAction);
+                copy.setOnLongClickListener(v -> { manualDiagnosticAction.run(); return true; });
+                addAction("상세 진단 복사",detailedDiagnosticAction);
+            }
+        } else if (overview != null) {
+            for (var item : overview.rows()) addZone(item,width);
+        } else {
+            for (String copy : data.expandedDetails()) {
+                var row=label(13,WHITE,false);
+                row.setText(copy);
+                rows.addView(row,new LinearLayout.LayoutParams(-1,-2));
+            }
         }
-        renderedConfirmation = null;
-        renderedRows = overview.rows();
-        for (var item : renderedRows) {
-            var row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(dp(8),dp(2),dp(8),dp(2));
-            boolean completed = item.driverConfirmed();
-            if (completed || item.selected()) row.setBackground(rowBackground(completed ? 0xFFF3F4F6 : 0xFFFFF1F2));
-            var line = new LinearLayout(context);
-            line.setGravity(Gravity.CENTER_VERTICAL);
-            line.setMinimumHeight(dp(34));
-            row.addView(line,new LinearLayout.LayoutParams(-1,-2));
-            var name = label(14,completed ? MUTED : item.selected() ? RED : INK);
-            name.setText(item.name());
-            name.setTypeface(null,android.graphics.Typeface.BOLD);
-            if (completed) name.setPaintFlags(name.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
-            var quantity = label(13,completed || item.lastKnown() ? MUTED : INK);
-            quantity.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-            quantity.setText(item.status());
-            quantity.setEnabled(!completed);
-            TextView action = item.canConfirm() ? rowAction("완료 확인",() -> {
-                    confirming = item;
-                    confirmationDate = overview.date();
+        rowScroll.post(() -> { if (rowScroll != null) rowScroll.scrollTo(0,before); });
+    }
+
+    private TextView addAction(String text,Runnable run) {
+        var v = action(text,false,run);
+        var layout = new LinearLayout.LayoutParams(-1,-2);
+        layout.bottomMargin=dp(4);
+        rows.addView(v,layout);
+        return v;
+    }
+
+    private void addZone(DeliveryProgressText.ZoneRow item,int available) {
+        var row=column();
+        row.setPadding(0,dp(2),0,dp(2));
+        var name=label(13,item.routeDone() ? DONE_ROW : item.selected() ? YELLOW : WHITE,true);
+        String detail=item.progressStatus();
+        if (!item.canConfirm() && !item.reviewDeferred()) {
+            name.setText(item.name()+" · "+detail);
+            if (item.routeDone()) name.setPaintFlags(name.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+            row.addView(name,new LinearLayout.LayoutParams(-1,-2));
+        } else {
+            name.setText(item.name()+" · "+detail);
+            row.addView(name,new LinearLayout.LayoutParams(-1,-2));
+            if (item.canConfirm()) {
+                var button=action("완료 확인",true,() -> {
+                    returnScroll=rowScroll.getScrollY();
+                    confirming=item;
+                    confirmationDate=overview.date();
+                    rendered=null;
                     apply();
-                }) : null;
-            int available = Math.max(1,innerWidth-dp(16));
-            int gap = dp(6);
-            int statusWidth = textWidth(quantity);
-            int actionWidth = action == null ? 0 : textWidth(action);
-            var layout = DeliveryProgressPlacement.zoneRowLayout(available,textWidth(name),statusWidth,actionWidth,gap);
-            if (layout == DeliveryProgressPlacement.ZoneRowLayout.STACKED) {
-                line.addView(name,new LinearLayout.LayoutParams(-1,-2));
-                row.addView(quantity,new LinearLayout.LayoutParams(-1,-2));
-            } else {
-                line.addView(name,new LinearLayout.LayoutParams(0,-2,1));
-                var status = new LinearLayout.LayoutParams(statusWidth,-2);
-                status.setMarginStart(gap);
-                line.addView(quantity,status);
+                });
+                button.setContentDescription(item.name()+" 마지막 1건 완료 확인");
+                var layout=new LinearLayout.LayoutParams(Math.min(available,dp(132)),-2);
+                layout.gravity=Gravity.END;
+                layout.topMargin=dp(3);
+                row.addView(button,layout);
             }
-            if (action != null) {
-                action.setContentDescription(item.name() + " 마지막 1건 완료 확인");
-                var button = new LinearLayout.LayoutParams(Math.min(available,actionWidth),-2);
-                if (layout == DeliveryProgressPlacement.ZoneRowLayout.INLINE) {
-                    button.setMarginStart(gap);
-                    line.addView(action,button);
-                } else {
-                    button.gravity = Gravity.END;
-                    button.topMargin = dp(2);
-                    row.addView(action,button);
-                }
-            }
-            rows.addView(row,new LinearLayout.LayoutParams(-1,-2));
         }
-        rowScroll.post(() -> rowScroll.scrollTo(0,previousScroll));
+        rows.addView(row,new LinearLayout.LayoutParams(-1,-2));
+    }
+
+    private void returnToZoneList() {
+        int previous = returnScroll;
+        clearConfirmation();
+        apply();
+        if (rowScroll != null) rowScroll.post(() -> rowScroll.scrollTo(0,previous));
     }
 
     private void apply() {
-        if (window == null || safe == null || data == null) return;
-        int headerHeight = Math.max(dp(48), (int) Math.ceil(compact.getPaint().getFontSpacing()) + dp(12));
-        expandable = !outside && DeliveryProgressPlacement.canExpand(safe,headerHeight,dp(100));
-        boolean showDetails = expandable && expansion.shownExpanded();
-        int color = switch (data.state()) {
-            case WAITING -> WAITING;
-            case PAUSED -> PAUSED;
-            case COMPLETE -> COMPLETE;
-            case ACTIVE -> INK;
-        };
-        boolean showGauge = !outside && !showDetails && data.state() == DeliveryProgressText.State.ACTIVE;
-        String title = showDetails ? data.expandedTitle() : data.compact();
-        boolean showTopAction = data.showTopAction(outside,manualBrowsing);
-        String refreshLabel = manualBrowsing ? "끝내기" : "갱신";
-        int desiredRefreshWidth = !showTopAction ? 0 : Math.max(dp(52), (int)Math.ceil(refresh.getPaint().measureText(refreshLabel))+dp(12));
-        int needed = Math.max(dp(146), (int) Math.ceil(compact.getPaint().measureText(title))
-                + dp((showGauge ? 70 : 54) - (expandable ? 0 : 18)) + desiredRefreshWidth);
-        int width = Math.min(safe.width(), showDetails ? dp(326) : needed);
-        int refreshWidth = showTopAction ? DeliveryProgressPlacement.reserveRefreshWidth(width,desiredRefreshWidth,dp(48),
-                dp(22 + (expandable ? 18 : 0) + (showGauge ? 16 : 0) + 20)) : 0;
-        header.getLayoutParams().height = Math.min(headerHeight, safe.height());
-        background.setColor(showDetails ? 0xFFFFFFFF : 0xF2FFFFFF);
-        compact.setText(title);
-        compact.setTextColor(color);
-        compact.setPadding(showGauge ? dp(8) : 0, 0, dp(6), 0);
-        header.setContentDescription(showDetails ? title + " · " + data.compact() + " · 배너 접기"
-                : expandable ? data.compact() + " · 배너 펼치기" : data.compact());
-        header.setClickable(expandable);
-        refresh.setEnabled(!refreshing);
-        refresh.setVisibility(showTopAction ? View.VISIBLE : View.GONE);
-        refresh.setText(refreshLabel);
-        refresh.setContentDescription(manualBrowsing ? "수동 구역 훑기 끝내기" : "배송 현황 갱신");
-        refresh.getLayoutParams().width = refreshWidth;
-        manual.setVisibility(refreshing ? View.GONE : View.VISIBLE);
-        manual.setText(manualBrowsing ? "수동 훑기 끝내기" : "수동으로 구역 훑기");
-        arrow.setVisibility(expandable ? View.VISIBLE : View.GONE);
-        arrow.setColorFilter(color);
-        arrow.setRotation(showDetails ? 180 : 0);
-        gauge.value = data.gauge();
-        gauge.invalidate();
-        gauge.setVisibility(showGauge ? View.VISIBLE : View.GONE);
-        scroll.setVisibility(showDetails ? View.VISIBLE : View.GONE);
-        boolean showOverview = showDetails && overview != null;
-        overviewBody.setVisibility(showOverview ? View.VISIBLE : View.GONE);
-        zoneTitle.setText(data.zoneLine());
-        zoneTitle.setVisibility(showOverview || data.zoneLine().isEmpty() ? View.GONE : View.VISIBLE);
-        schedule.setText("배달예정 " + data.schedule());
-        schedule.setVisibility(showOverview || data.schedule().isEmpty() ? View.GONE : View.VISIBLE);
-        zoneProgress.update(data.zoneProgress(), data.progressLabel());
-        if (showOverview) zoneProgress.setVisibility(View.GONE);
-        else zoneProgress.setVisibility(data.zoneProgress() == null ? View.GONE : View.VISIBLE);
-        detail.setPadding(0, data.state() == DeliveryProgressText.State.WAITING ? 0 : dp(8), 0, 0);
-        String description = String.join("\n", data.expandedDetails());
-        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)
-                && (data.compact().contains("갱신 대기") || data.compact().contains("읽지 못했어요"))) {
-            String commit = BuildConfig.SOURCE_COMMIT;
-            description += "\n스테이징 " + BuildConfig.VERSION_NAME + " · " + commit.substring(0,Math.min(7,commit.length()));
+        if (window == null || data == null || safe == null) return;
+        var panel = overview == null ? null : overview.panel();
+        boolean done = outside ? awayProgress != null && awayProgress.complete() : panel != null && panel.complete();
+        expandable = !outside && DeliveryProgressPlacement.canExpand(safe,dp(48),dp(done ? 49 : 75));
+        boolean expanded = expandable && (done || expansion.shownExpanded() || manualBrowsing);
+        int accent = done ? MINT : YELLOW;
+        int size = diameter();
+        int width = expanded ? Math.min(safe.width(),dp(310)) : size;
+        background.setColor(expanded ? DARK : RING_BG);
+        background.setCornerRadius(dp(expanded ? 13 : 80));
+        background.setStroke(dp(1),0x566A6D72);
+        ring.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        String value = outside && awayProgress != null ? DeliveryProgressText.panelPercent(awayProgress)
+                : panel == null ? "–" : panel.percent();
+        Double f = outside && awayProgress != null ? DeliveryProgressText.panelFraction(awayProgress)
+                : panel == null ? null : panel.fraction();
+        ring.update(value,f,accent);
+        ring.setContentDescription(data.compact() + ("–".equals(value) ? "" : " · 진행률 "+value)
+                + (expandable ? " · 배너 펼치기" : ""));
+        header.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        bodyScroll.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        int height = size;
+        if (expanded) {
+            percent.setVisibility(panel == null || panel.fraction() == null ? View.GONE : View.VISIBLE);
+            percent.setText(value);
+            percent.setTextColor(accent);
+            headline.setText(panel == null ? data.compact() : panel.headline());
+            menu.setVisibility(done ? View.GONE : View.VISIBLE);
+            arrow.setVisibility(done ? View.GONE : View.VISIBLE);
+            track.update(panel == null ? null : panel.fraction(),accent);
+            track.setVisibility(panel == null ? View.GONE : View.VISIBLE);
+            speed.setText(panel == null ? "" : done ? panel.detail() : panel.speed());
+            detail.setText(panel == null ? "" : done ? panel.speed() : panel.detail());
+            scope.setText(panel == null ? "" : panel.scope());
+            speed.setVisibility(panel == null ? View.GONE : View.VISIBLE);
+            detail.setVisibility(panel == null ? View.GONE : View.VISIBLE);
+            scope.setVisibility(panel == null || panel.scope().isEmpty() ? View.GONE : View.VISIBLE);
+            divider.setVisibility(done ? View.GONE : View.VISIBLE);
+            rowScroll.setVisibility(done ? View.GONE : View.VISIBLE);
+            int inner = Math.max(1,width-dp(22));
+            if (!done) renderRows(inner);
+            rowScroll.getLayoutParams().height=0;
+            measure(header,width);
+            measure(fixedBody,width);
+            int head=header.getMeasuredHeight();
+            int available=Math.max(0,safe.height()-head);
+            bodyOverflow=false;
+            if (!done) {
+                measure(rows,inner);
+                int capacity=DeliveryProgressPlacement.listViewport(available,fixedBody.getMeasuredHeight(),0,rows.getMeasuredHeight());
+                // With extreme font magnification prioritize reachability over clipping the action.
+                bodyOverflow = capacity < Math.min(dp(36),rows.getMeasuredHeight());
+                rowScroll.getLayoutParams().height=bodyOverflow ? rows.getMeasuredHeight() : capacity;
+                measure(fixedBody,width);
+            }
+            int body=Math.min(available,fixedBody.getMeasuredHeight());
+            bodyScroll.getLayoutParams().height=body;
+            height=Math.min(safe.height(),head+body);
         }
-        detail.setText(description);
-        detail.setVisibility(showOverview ? View.GONE : View.VISIBLE);
-        bodyOverflow = false;
-        if (showOverview) {
-            amount.setText(overview.amount());
-            coverage.setText(overview.coverage());
-            coverage.setVisibility(overview.coverage().isEmpty() ? View.GONE : View.VISIBLE);
-            stats.setText(overview.stats());
-            eta.setText(overview.eta());
-            eta.setVisibility(overview.eta().isEmpty() ? View.GONE : View.VISIBLE);
-            renderRows(Math.max(1,width-dp(28)));
-            rowScroll.getLayoutParams().height = 0;
-            rowScroll.forceLayout();
-            overviewBody.forceLayout();
-            details.forceLayout();
-            details.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
-            if (!overview.rows().isEmpty()) {
-                rows.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1,width-dp(28)),View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
-                int available = DeliveryProgressPlacement.listViewport(safe.height()-headerHeight,
-                        details.getMeasuredHeight(),0,rows.getMeasuredHeight());
-                // On exceptionally short displays the fixed text may use nearly all the height.
-                // Fall back to scrolling the body (the title and collapse button stay fixed),
-                // rather than leaving the last-row action clipped or impossible to reach.
-                bodyOverflow = available < Math.min(dp(48),rows.getMeasuredHeight());
-                if (bodyOverflow) available = rows.getMeasuredHeight();
-                rowScroll.getLayoutParams().height = available;
-                rowScroll.setVisibility(View.VISIBLE);
-                rowScroll.forceLayout();
-                overviewBody.forceLayout();
-                details.forceLayout();
-            } else rowScroll.setVisibility(View.GONE);
-        }
-        details.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        int height = Math.min(headerHeight, safe.height());
-        if (showDetails) {
-            int visible = Math.min(details.getMeasuredHeight(), safe.height() - height);
-            scroll.getLayoutParams().height = visible;
-            height += visible;
-        }
-        var target = DeliveryProgressPlacement.anchored(safe,initial,width,height,x,y);
-        if (target == null) { hide("영역 안에 배치할 수 없음 · " + boundsSource()); return; }
-        boolean clamped = x != null && x != target.left() || y != null && y != target.top();
-        placement("표시 · " + boundsSource() + " · "
-                + (showDetails ? "펼침" : expandable ? "접힘 · 펼침 가능" : "접힘 · 펼침 공간 부족")
-                + " · x " + target.left() + "–" + target.right() + " / y " + target.top() + "–" + target.bottom()
-                + (clamped ? " · 저장 위치 보정" : ""));
-        if (target.equals(position) && installed) return;
-        position = target;
-        params.x = target.left();
-        params.y = target.top();
-        params.width = target.width();
-        params.height = target.height();
+        var target=DeliveryProgressPlacement.place(safe,width,height,x,y);
+        if (target == null) { hide(); return; }
+        placement("표시 · " + (outside ? "외부 원형" : expanded ? done ? "배송 완료" : "펼침" : "접힘")
+                +" · x "+target.left()+"–"+target.right()+" / y "+target.top()+"–"+target.bottom());
+        if (target.equals(position) && installed) { window.requestLayout(); return; }
+        position=target;
+        params.x=target.left(); params.y=target.top(); params.width=target.width(); params.height=target.height();
         try {
-            if (installed) manager.updateViewLayout(window, params);
-            else { manager.addView(window, params); installed = true; }
-        } catch (RuntimeException failed) { hide("안드로이드 오버레이 배치 실패"); }
+            if (installed) manager.updateViewLayout(window,params);
+            else { manager.addView(window,params); installed=true; }
+        } catch (RuntimeException unavailable) { hide(); }
     }
 
-    private TextView label(int size, int color) {
-        TextView value = new TextView(context);
-        value.setTextSize(size);
-        value.setTextColor(color);
-        return value;
+    private void measure(View view,int width) {
+        rowScroll.forceLayout();
+        view.forceLayout();
+        view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
     }
 
-    private int dp(int n) { return Math.round(n * context.getResources().getDisplayMetrics().density); }
+    private LinearLayout column() {
+        var v=new LinearLayout(context); v.setOrientation(LinearLayout.VERTICAL); return v;
+    }
+    private TextView label(int size,int color,boolean bold) {
+        var v=new TextView(context);
+        v.setTextSize(size); v.setTextColor(color);
+        if (bold) v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        return v;
+    }
+    private TextView action(String text,boolean primary,Runnable run) {
+        var v=label(13,primary ? 0xFF232524 : WHITE,true);
+        v.setText(text);
+        v.setGravity(Gravity.CENTER);
+        v.setMinHeight(dp(48));
+        v.setPadding(dp(6),0,dp(6),0);
+        v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF),shape(primary ? YELLOW : 0xFF41444A,8),null));
+        v.setOnClickListener(view -> run.run());
+        return v;
+    }
+    private GradientDrawable shape(int color,int radius) {
+        var s=new GradientDrawable(); s.setColor(color); s.setCornerRadius(dp(radius)); return s;
+    }
+    private int diameter() { return Math.min(dp(60),Math.min(safe.width(),safe.height())); }
+    private int dp(int n) { return Math.round(n*context.getResources().getDisplayMetrics().density); }
 
-    private final class Gauge extends View {
-        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        Double value;
-        Gauge() { super(context); }
+    private final class Ring extends View {
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private String text="–";
+        private Double fraction;
+        private int accent=YELLOW;
+        Ring() { super(context); }
+        void update(String value,Double progress,int foreground) { text=value; fraction=progress; accent=foreground; invalidate(); }
         @Override protected void onDraw(Canvas canvas) {
-            float inset = dp(2);
+            float margin=dp(5);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(2));
+            paint.setStrokeWidth(dp(3));
             paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(value == null ? 0xFFDC6B75 : OUTLINE);
-            canvas.drawOval(inset, inset, getWidth() - inset, getHeight() - inset, paint);
-            if (value == null) return;
-            paint.setColor(RED);
-            canvas.drawArc(inset, inset, getWidth() - inset, getHeight() - inset, -90,
-                    (float)(360 * Math.max(0, Math.min(1, value))), false, paint);
+            paint.setColor(TRACK);
+            canvas.drawOval(margin,margin,getWidth()-margin,getHeight()-margin,paint);
+            if (fraction != null) {
+                paint.setColor(accent);
+                canvas.drawArc(margin,margin,getWidth()-margin,getHeight()-margin,-90,(float)(fraction*360),false,paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setTextSize(Math.min(getWidth()*.30f,android.util.TypedValue.applyDimension(
+                    android.util.TypedValue.COMPLEX_UNIT_SP,15,context.getResources().getDisplayMetrics())));
+            paint.setTypeface(Typeface.DEFAULT_BOLD);
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setColor(fraction == null ? MUTED : accent);
+            canvas.drawText(text,getWidth()/2f,(getHeight()-paint.ascent()-paint.descent())/2f,paint);
         }
     }
 
-    private final class ProgressBar extends View {
-        private final android.text.TextPaint paint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private Double value;
-        private String label = "";
-        ProgressBar() {
-            super(context);
-            setVisibility(View.GONE);
-            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            paint.setTextSize(textSize());
-            paint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        }
-        float textSize() {
-            return android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 12,
-                    context.getResources().getDisplayMetrics());
-        }
-        void update(Double progress, String text) {
-            if (java.util.Objects.equals(value, progress) && label.equals(text)) return;
-            value = progress;
-            label = text;
-            setContentDescription(text);
-            setVisibility(progress == null ? View.GONE : View.VISIBLE);
-            invalidate();
-        }
+    private final class Track extends View {
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private Double fraction;
+        private int accent=YELLOW;
+        Track() { super(context); }
+        void update(Double f,int color) { fraction=f; accent=color; invalidate(); }
         @Override protected void onDraw(Canvas canvas) {
-            if (value == null) return;
-            int width = getWidth(), height = getHeight();
-            float corner = dp(6), inset = dp(7);
-            var track = new RectF(0, 0, width, height);
-            paint.setColor(OUTLINE);
-            canvas.drawRoundRect(track, corner, corner, paint);
-            float filled = (float)(width * Math.max(0, Math.min(1, value)));
-            var visible = android.text.TextUtils.ellipsize(label, paint, Math.max(0, width - 2 * inset),
-                    android.text.TextUtils.TruncateAt.END).toString();
-            float textY = (height - paint.ascent() - paint.descent()) / 2;
-            paint.setColor(INK);
-            canvas.drawText(visible, inset, textY, paint);
-            canvas.save();
-            canvas.clipRect(0, 0, filled, height);
-            paint.setColor(RED);
-            canvas.drawRoundRect(track, corner, corner, paint);
-            paint.setColor(android.graphics.Color.WHITE);
-            canvas.drawText(visible, inset, textY, paint);
-            canvas.restore();
+            float radius=getHeight()/2f;
+            paint.setColor(TRACK);
+            canvas.drawRoundRect(0,0,getWidth(),getHeight(),radius,radius,paint);
+            if (fraction != null && fraction > 0) {
+                paint.setColor(accent);
+                canvas.drawRoundRect(0,0,(float)(getWidth()*fraction),getHeight(),radius,radius,paint);
+            }
         }
     }
 }

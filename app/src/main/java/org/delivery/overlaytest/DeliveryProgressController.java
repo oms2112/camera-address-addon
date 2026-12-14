@@ -340,7 +340,8 @@ final class DeliveryProgressController {
 
     private void showOutside() {
         long now = System.currentTimeMillis();
-        banner.showOutside(store.today(now).lastBannerRemaining(),viewport());
+        var day = store.today(now);
+        banner.showOutside(day.lastBannerRemaining(),day.routeProgress(Map.of()),viewport());
     }
 
     private void clearVisit() {
@@ -994,6 +995,7 @@ final class DeliveryProgressController {
         var collected = new LinkedHashMap<String,String>();
         result.zones().keySet().forEach(key -> { if (names.containsKey(key)) collected.put(key,names.get(key)); });
         changed |= day.rememberNames(collected);
+        if (!awaitingDefaultFilter) changed |= day.rememberSweepStarts(result);
         changed |= day.acceptSweepSnapshot(result,manual);
         if (day.sweepSnapshot() != null) {
             lastRefresh = day.sweepSnapshot();

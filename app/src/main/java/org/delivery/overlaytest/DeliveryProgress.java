@@ -44,6 +44,11 @@ final class DeliveryProgress {
     }
     record SpeedSample(long completed, long workMs) {}
     record Scope(int areaCount, long remaining, Long initial, boolean entire) {}
+    record RouteStart(int count,boolean fromSweep,boolean referenceOnly,boolean capturedAfterFirst) {}
+    record RouteProgress(long total,long remaining,boolean entire,boolean referenceOnly,boolean complete) {
+        long completed() { return Math.max(0,total-remaining); }
+        Double fraction() { return total <= 0 || remaining > total ? null : (double)completed()/total; }
+    }
     enum DepartureSource { UNKNOWN, DIRECT, INITIAL_SWEEP }
     record Departure(Integer count,DepartureSource source) {}
     record InitialOffer(int count,long observedAt) {}
@@ -174,6 +179,8 @@ final class DeliveryProgress {
         private final Map<String, Zone> zones = new LinkedHashMap<>();
         // The last applied count per zone for this day/session. Display values can be refreshed independently.
         private final Map<String, Zone> comparedZones = new LinkedHashMap<>();
+        private final Map<String,RouteStart> routeStarts = new LinkedHashMap<>();
+        private final Set<String> coveredRoute = new HashSet<>();
         private final List<Change> changes = new ArrayList<>();
         private final List<Break> breaks = new ArrayList<>();
         private final Map<String,String> zoneNames = new LinkedHashMap<>();
@@ -302,6 +309,12 @@ final class DeliveryProgress {
                         || old.initial() != null && next.initial() != null && !old.initial().equals(next.initial());
             })) measuredInterval++;
             boolean changed = !started;
+            if (compare) {
+                for (var entry : sample.zones().entrySet())
+                    changed |= rememberRouteStart(entry.getKey(),entry.getValue(),false);
+                if (sample.allZones() && sample.zones().values().stream().anyMatch(z -> z.remaining() > 0))
+                    changed |= coverRoute(sample.zones().keySet());
+            }
             if (!started) {
                 partial = beganAfterDeletion || !sample.allZones() || sample.zones().values().stream()
                         .anyMatch(zone -> zone.initial() == null || zone.initial() != zone.remaining());
@@ -318,6 +331,14 @@ final class DeliveryProgress {
                 if (compare && !driverClosed.contains(key)) {
                     Zone compared = comparedZones.get(key);
                     if (compared == null && current.remaining() > 0 && comparedZones.size() < 100) {
+                        comparedZones.put(key,current);
+                        changed = true;
+                    } else if (compared != null && current.remaining() > compared.remaining()
+                            && routeStarts.get(key) != null && !routeStarts.get(key).fromSweep()
+                            && routeStarts.get(key).count() == current.remaining()
+                            && changes.stream().noneMatch(change -> change.key().equals(key))) {
+                        // No delivery was seen yet in this unscanned zone. A positively read
+                        // increase can still establish its immediate pre-delivery quantity.
                         comparedZones.put(key,current);
                         changed = true;
                     } else if (compared != null && current.remaining() < compared.remaining()
@@ -344,13 +365,80 @@ final class DeliveryProgress {
                 partial = true;
                 changed = true;
             }
-            boolean noRemaining = sample.allZones() && sample.zones().values().stream().allMatch(z -> z.remaining() == 0);
+            boolean noRemaining = routeProgress(Map.of()).complete();
             if (noRemaining && !finished) { finished = true; changed = true; }
             if (finished && sample.zones().values().stream().anyMatch(z -> z.remaining() > 0)) {
                 finished = false;
                 changed = true;
             }
             return changed;
+        }
+
+        RouteStart routeStart(String key) { return routeStarts.get(key); }
+
+        private boolean rememberRouteStart(String key,Zone zone,boolean sweep) {
+            if (zone.remaining() <= 0 || !key.matches(KEY) || driverClosed.contains(key)) return false;
+            RouteStart prior = routeStarts.get(key);
+            if (prior != null && (prior.fromSweep()
+                    || !sweep && zone.remaining() <= prior.count()
+                    || changes.stream().anyMatch(change -> change.key().equals(key)))) return false;
+            if (prior == null && routeStarts.size() >= 100) return false;
+            boolean explicitFirst = !hasFirstDelivery() && !beganAfterDeletion()
+                    && Objects.equals(zone.initial(),zone.remaining());
+            var start = new RouteStart(zone.remaining(),sweep,!explicitFirst,hasFirstDelivery() || beganAfterDeletion());
+            if (start.equals(prior)) return false;
+            routeStarts.put(key,start);
+            return true;
+        }
+
+        private boolean coverRoute(Set<String> keys) {
+            boolean changed = false;
+            for (String key : keys) if (key.matches(KEY) && coveredRoute.size() < 100) changed |= coveredRoute.add(key);
+            return changed;
+        }
+
+        boolean rememberSweepStarts(DeliveryZoneSweep.Result result) {
+            boolean changed = false;
+            for (var entry : result.zones().entrySet())
+                changed |= rememberRouteStart(entry.getKey(),entry.getValue(),true);
+            if (result.entire() && result.remaining() > 0) changed |= coverRoute(result.zones().keySet());
+            return changed;
+        }
+
+        RouteProgress routeProgress(Map<String,Zone> scopedCounts) {
+            boolean entire = !routeStarts.isEmpty() && coveredRoute.containsAll(routeStarts.keySet());
+            for (var entry : scopedCounts.entrySet()) if (entry.getValue().remaining() > 0
+                    && !routeStarts.containsKey(entry.getKey())) entire = false;
+            var keys = entire || scopedCounts.isEmpty() ? routeStarts.keySet() : scopedCounts.keySet();
+            long total = 0, remaining = 0;
+            boolean reference = false, late = false, allDirectlyZero = true, countsMissing = false;
+            for (String key : keys) {
+                RouteStart start = routeStarts.get(key);
+                Zone zone = scopedCounts.getOrDefault(key,zones.get(key));
+                if (start == null || zone == null) {
+                    if (zone != null && zone.remaining() > 0) countsMissing = true;
+                    continue;
+                }
+                total += start.count();
+                remaining += zone.remaining();
+                reference |= start.referenceOnly();
+                late |= start.capturedAfterFirst();
+                Zone compared = comparedZones.get(key);
+                allDirectlyZero &= zone.remaining() == 0 && compared != null && compared.remaining() == 0;
+            }
+            boolean initialAgrees = entire && initialDeparture != null && initialDeparture.longValue() == total;
+            if (countsMissing) return new RouteProgress(0,remaining,false,true,false);
+            return new RouteProgress(total,remaining,entire,late || reference && !initialAgrees,
+                    entire && total > 0 && allDirectlyZero && hasFirstDelivery());
+        }
+
+        boolean allPositiveRouteVisible(Map<String,Zone> observed) {
+            for (String key : routeStarts.keySet()) {
+                Zone zone = zones.get(key), visible = observed.get(key);
+                if (zone == null || zone.remaining() > 0 && (visible == null || visible.remaining() != zone.remaining()))
+                    return false;
+            }
+            return true;
         }
 
         Scope scope(Sample current) {
@@ -407,6 +495,7 @@ final class DeliveryProgress {
             if (!date(now).equals(date) || !canConfirmLast(key)
                     || !changes.isEmpty() && now < changes.get(changes.size()-1).at()) return false;
             var old = zones.get(key);
+            rememberRouteStart(key,old,false);
             var zero = new Zone(0,old.initial());
             zones.put(key,zero);
             driverClosed.add(key);
@@ -420,6 +509,7 @@ final class DeliveryProgress {
             started = true;
             if (fullScope && zones.values().stream().allMatch(zone -> zone.remaining() == 0)) finished = true;
             changes.add(new Change(now,key,1,!paused(),++measuredInterval,true));
+            if (routeProgress(Map.of()).complete()) finished = true;
             return true;
         }
 
@@ -565,6 +655,9 @@ final class DeliveryProgress {
             var compared = new JSONObject();
             for (var e : comparedZones.entrySet()) compared.put(e.getKey(),new JSONObject().put("left",e.getValue().remaining())
                     .put("initial",e.getValue().initial()));
+            var starts = new JSONObject();
+            for (var e : routeStarts.entrySet()) starts.put(e.getKey(),new JSONArray().put(e.getValue().count())
+                    .put(e.getValue().fromSweep()).put(e.getValue().referenceOnly()).put(e.getValue().capturedAfterFirst()));
             var done = new JSONArray();
             for (Change c : changes) {
                 var row = new JSONArray().put(c.at()).put(c.key()).put(c.count()).put(c.working());
@@ -582,6 +675,7 @@ final class DeliveryProgress {
                         .put(e.getValue().initial() == null ? JSONObject.NULL : e.getValue().initial()));
             return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
                     .put("zoneNames",labels).put("sweep",snapshot).put("comparedZones",compared)
+                    .put("routeStarts",starts).put("coveredRoute",new JSONArray(coveredRoute))
                     .put("lastVisibleRemaining",lastVisibleRemaining).put("lastVisibleKeys",new JSONArray(lastVisibleKeys))
                     .put("beganAfterDeletion",beganAfterDeletion)
                     .put("sweepEntire",sweepSnapshot != null && sweepSnapshot.entire()).put("sweepManual",manualSweepSnapshot)
@@ -615,6 +709,21 @@ final class DeliveryProgress {
                 int left = z.optInt("left",-1), initialCount = z.optInt("initial",-1);
                 if (left >= 0 && left <= 999_999 && (initialCount == -1 || initialCount >= left && initialCount <= 999_999))
                     day.comparedZones.put(key,new Zone(left,initialCount < 0 ? null : initialCount));
+            }
+            var starts = value.optJSONObject("routeStarts");
+            if (starts != null) for (var keys = starts.keys();keys.hasNext() && day.routeStarts.size()<100;) {
+                String key = keys.next();
+                var row = starts.optJSONArray(key);
+                if (!day.zones.containsKey(key) || row == null) continue;
+                int n = row.optInt(0,0);
+                if (n > 0 && n <= 999_999) day.routeStarts.put(key,new RouteStart(n,row.optBoolean(1,false),
+                        row.optBoolean(2,true),row.optBoolean(3,false)));
+            }
+            var covered = value.optJSONArray("coveredRoute");
+            if (covered != null && covered.length() <= 100) {
+                var keys = new HashSet<String>();
+                for (int i=0;i<covered.length();i++) keys.add(covered.optString(i,""));
+                day.coverRoute(keys);
             }
             var lastKeys = value.optJSONArray("lastVisibleKeys");
             if (lastKeys != null && lastKeys.length() <= 100) {

@@ -32,6 +32,7 @@ public final class DeliveryProgressFixtures {
         consecutiveDeliveriesAndVanishingLastCard();
         footerFallbackAndLastConfirmedRemaining();
         refreshButtonOnlyWhenRemainingNeedsConfirmation();
+        stagedProgressDesignUsesActualZoneStarts();
         departureReportAndDirectEntryStaySeparate();
         initialLoadAndFirstCompletionAreIndependent();
         ongoingCardDecreasesSurviveChangingViewport();
@@ -651,6 +652,64 @@ public final class DeliveryProgressFixtures {
                 && DeliveryProgressText.manualBrowsing(sweep).showTopAction(false,true)
                 && !stale.showTopAction(true,false),
                 "no duplicate refresh during one already running, manual finish remains available and outside remains quiet");
+    }
+
+    private static void stagedProgressDesignUsesActualZoneStarts() throws Exception {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var start = Map.of(A,z(15,null),B,z(17,null),C,z(8,null));
+        var fullScan = new DeliveryZoneSweep.Result(start,true);
+        day.refreshRemaining(start);
+        day.rememberNames(Map.of(A,"가상 구역(1)",B,"가상 구역(2)",C,"가상 구역(3)"));
+        check(day.rememberSweepStarts(fullScan) && day.offerInitialSweep(fullScan,START)
+                && day.confirmInitialSweep(day.initialOffer()) && day.metrics(START+M,true).first() == 0,
+                "the first complete scan freezes zone initials but does not start delivery time");
+        stable(watch,day,sample(true,start),0);
+        var moving = Map.of(A,z(8,null),B,z(8,null),C,z(0,null));
+        stable(watch,day,sample(true,moving),1);
+        day.rememberSweepStarts(new DeliveryZoneSweep.Result(moving,true));
+        var active = DeliveryProgressText.overview(day,moving,true,true,moving,true,A,START+M);
+        check(active.panel().percent().equals("60%") && active.panel().headline().equals("24 / 40건 완료")
+                && active.panel().detail().contains("남은 16건") && !active.panel().complete()
+                && day.metrics(START+M,true).first() == START+M,
+                "percent, completion total and remaining come from the frozen first scan, not from mockup constants");
+        check(active.rows().stream().anyMatch(row -> row.key().equals(A) && row.selected()
+                && row.progressStatus().equals("7 / 15건 완료"))
+                && active.rows().stream().anyMatch(row -> row.key().equals(C) && row.routeDone())
+                && day.routeStart(B).count() == 17,
+                "current row and completed row status are derived from independently identified zones");
+        var onlyGeneric = Map.of("d".repeat(64),z(0,null));
+        stable(watch,day,sample(true,onlyGeneric),2);
+        check(!day.routeProgress(Map.of()).complete(),"an empty or generic-zero view cannot finish a known positive route");
+        var zero = Map.of(A,z(0,null),B,z(0,null),C,z(0,null));
+        stable(watch,day,sample(true,zero),3);
+        day.rememberNames(Map.of("d".repeat(64),"기타"));
+        var stored = DeliveryProgress.Day.read(day.date,day.json());
+        var done = DeliveryProgressText.overview(stored,onlyGeneric,false,true,onlyGeneric,true,null,START+4*M);
+        check(done.panel().complete() && done.panel().percent().equals("100%") && done.panel().fraction() == 1.0
+                && done.panel().headline().equals("배송 종료 · 40건") && done.rows().stream().noneMatch(row -> row.name().equals("기타"))
+                && stored.metrics(START+4*M,false).completed() == 40 && stored.routeStart(A).count() == 15,
+                "true zero for the known zones survives reload as a short complete state and excludes the generic row");
+
+        var partial = day();
+        watch = new DeliveryProgress.Watch();
+        stable(watch,partial,sample(false,Map.of(A,z(10,null))),0);
+        stable(watch,partial,sample(false,Map.of(A,z(8,null))),1);
+        stable(watch,partial,sample(false,Map.of(A,z(8,null),B,z(6,null))),2);
+        var partialFrame = Map.of(A,z(8,null),B,z(6,null));
+        var incomplete = DeliveryProgressText.overview(partial,partialFrame,false,true,partialFrame,true,null,START+2*M);
+        check(partial.routeStart(A).count() == 10 && partial.routeStart(B).count() == 6
+                && partial.routeStart(B).capturedAfterFirst() && incomplete.panel().fraction() == null
+                && incomplete.panel().scope().contains("확인한 구역 기준") && incomplete.panel().scope().contains("최초 확인 기준"),
+                "late first readings are labeled as reference and a partial set cannot publish a route percent");
+        stable(watch,partial,sample(false,Map.of(A,z(8,null),B,z(7,null))),3);
+        stable(watch,partial,sample(false,Map.of(A,z(8,null),B,z(6,null))),4);
+        check(partial.routeStart(B).count() == 7 && partial.metrics(START+4*M,false).completed() == 3,
+                "an unscanned zone adopts the stable quantity immediately before its own first delivery");
+        var gap = DeliveryProgressPlacement.bannerBounds(VIEW,230,720,4);
+        check(DeliveryProgressPlacement.place(gap,260,165,-100,999).bottom() < 720
+                && DeliveryProgressPlacement.place(gap,58,58,null,null).top() > 230,
+                "both badge and expanded card stay below the original filters and above the original footer");
     }
 
     private static void departureReportAndDirectEntryStaySeparate() throws Exception {

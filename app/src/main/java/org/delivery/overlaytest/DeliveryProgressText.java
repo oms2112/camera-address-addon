@@ -19,14 +19,20 @@ final class DeliveryProgressText {
     enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
 
     record ZoneRow(String key,String name,int remaining,boolean selected,boolean lastKnown,boolean canConfirm,
-                   boolean driverConfirmed,boolean reviewDeferred) {
+                   boolean driverConfirmed,boolean reviewDeferred,Integer routeTotal,boolean routeDone) {
         String status() {
             if (driverConfirmed) return "완료 · 기사 확인";
             return (lastKnown ? "마지막 확인 " : "남은 ") + orders(remaining)
                     + (reviewDeferred ? "\n구역 판독 대기" : "");
         }
+        String progressStatus() {
+            if (routeTotal == null || remaining > routeTotal || canConfirm || reviewDeferred || lastKnown && !routeDone)
+                return status();
+            return (routeTotal-remaining) + " / " + orders(routeTotal) + " 완료";
+        }
     }
-    record Overview(LocalDate date,String amount,String coverage,String stats,String eta,List<ZoneRow> rows) {}
+    record Panel(String percent,Double fraction,String headline,String speed,String detail,String scope,boolean complete) {}
+    record Overview(LocalDate date,String amount,String coverage,String stats,String eta,List<ZoneRow> rows,Panel panel) {}
 
     static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
                              boolean entire,boolean current,Map<String,DeliveryProgress.Zone> observed,
@@ -39,14 +45,19 @@ final class DeliveryProgressText {
             var name = day.zoneNames().get(key);
             var zone = day.zone(key);
             if (name == null || zone == null) continue;
+            if (zone.remaining() == 0 && name.strip().equals("기타")) continue;
             boolean visible = observed.containsKey(key);
+            var initial = day.routeStart(key);
+            var compared = day.comparedZone(key);
             rows.add(new ZoneRow(key,name,zone.remaining(),key.equals(selected) && readable && visible,
                     !visible || !readable || observed.get(key).remaining() != zone.remaining(),
                     readable && !visible && day.canConfirmLast(key),day.driverConfirmed(key),
-                    !readable && !visible && day.canConfirmLast(key)));
+                    !readable && !visible && day.canConfirmLast(key),initial == null ? null : initial.count(),
+                    zone.remaining() == 0 && compared != null && compared.remaining() == 0));
         }
         Long last = counted.isEmpty() ? day.lastBannerRemaining() : null;
-        if (counted.isEmpty() && rows.isEmpty() && last == null) return null;
+        var progress = day.routeProgress(counted);
+        if (counted.isEmpty() && rows.isEmpty() && last == null && !progress.complete()) return null;
         String amount = counted.isEmpty() ? (last == null ? "잔여 수량 갱신 대기" : "남은 " + orders(last)) : "남은 "
                 + orders(counted.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum());
         String coverage = counted.isEmpty() ? (last == null ? "" : "마지막 확인") : !current ? (entire ? "마지막 확인" : "마지막 확인 · 확인한 구역 기준")
@@ -63,7 +74,41 @@ final class DeliveryProgressText {
                 : day.eta(new DeliveryProgress.Sample(counted,entire,false),now);
         String etaLine = eta == null ? "" : (entire ? "예상 마감 " : "확인 구역 예상 마감 ")
                 + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta)));
-        return new Overview(day.date,amount,coverage,stats,etaLine,List.copyOf(rows));
+        return new Overview(day.date,amount,coverage,stats,etaLine,List.copyOf(rows),
+                makePanel(day,progress,amount,current,observed,eta,now));
+    }
+
+    static String panelPercent(DeliveryProgress.RouteProgress progress) {
+        var fraction = panelFraction(progress);
+        if (fraction == null || !progress.entire()) return "–";
+        return progress.complete() ? "100%" : Math.min(99,(int)Math.floor(100*fraction)) + "%";
+    }
+
+    static Double panelFraction(DeliveryProgress.RouteProgress progress) {
+        var raw = progress.fraction();
+        if (raw == null || !progress.entire()) return null;
+        return progress.complete() ? 1.0 : Math.min(0.99,raw);
+    }
+
+    private static Panel makePanel(DeliveryProgress.Day day,DeliveryProgress.RouteProgress progress,String amount,
+                                   boolean current,Map<String,DeliveryProgress.Zone> observed,Long eta,long now) {
+        boolean done = progress.complete();
+        var metrics = day.metrics(now,!done);
+        String speed = day.speedReady(now) ? "시간당 평균 " + String.format(Locale.KOREA,"%,.1f건",metrics.rate())
+                : "시간당 평균 측정 전";
+        if (done) return new Panel("100%",1.0,"배송 종료 · " + orders(progress.total())
+                + (progress.referenceOnly() ? " (최초 확인 기준)" : ""),speed,
+                time(metrics.first()) + " ~ " + time(metrics.last()),"",true);
+        boolean latest = current && (!progress.entire() || day.allPositiveRouteVisible(observed));
+        String scope = !latest ? "마지막 확인" : "";
+        if (!progress.entire()) scope += (scope.isEmpty() ? "" : " · ") + "확인한 구역 기준";
+        if (progress.referenceOnly()) scope += (scope.isEmpty() ? "" : " · ") + "최초 확인 기준";
+        String headline = progress.total() == 0 ? amount : progress.completed() + " / " + orders(progress.total()) + " 완료";
+        String remaining = progress.total() == 0 ? amount : "남은 " + orders(progress.remaining());
+        if (latest && eta != null && !day.paused()) remaining += " · 예상 마감 "
+                + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta)));
+        return new Panel(panelPercent(progress),panelFraction(progress),headline,
+                day.paused() ? "일시정지 · " + speed : speed,remaining,scope,false);
     }
 
     record Banner(State state, String compact, List<String> details, Double gauge, String zoneLine, String schedule,

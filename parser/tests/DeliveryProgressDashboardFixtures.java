@@ -93,7 +93,7 @@ public final class DeliveryProgressDashboardFixtures {
                 && completeBanner.details().contains("전체 남은 0건 · 100%"), "confirmed full zero after reductions is explicitly complete");
         var allZero = new DeliveryProgress.Day(TODAY);
         observe(allZero,new DeliveryProgress.Watch(),0,0,now,true);
-        check(allZero.finished() && !allZero.hasFirstDelivery()
+        check(!allZero.finished() && !allZero.hasFirstDelivery()
                 && DeliveryProgressText.banner(allZero,completeSample,null,"","",now).state() == DeliveryProgressText.State.WAITING
                 && DeliveryProgressDashboard.today(true,allZero).waiting(), "all-zero initial observation is not a confirmed completion");
         check(DeliveryProgressText.comparison(finished).get(0).contains("차이 +2건")
