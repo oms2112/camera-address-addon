@@ -29,6 +29,7 @@ public final class DeliveryProgressFixtures {
         manualBrowseKeepsOnlyVerifiedZones();
         namedCardDiagnosticUsesOnlyAcceptedUpperCards();
         firstCompletionReachesTodayAndCalendar();
+        consecutiveDeliveriesAndVanishingLastCard();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -452,6 +453,105 @@ public final class DeliveryProgressFixtures {
         stableAt(manualWatch,manual,after,change+1000);
         check(!manual.hasFirstDelivery() && manual.zone(A).remaining() == 1,
                 "a reduction first observed by manual browse is only a remaining-count update");
+    }
+
+    private static void consecutiveDeliveriesAndVanishingLastCard() throws Exception {
+        var visible = day();
+        var visibleWatch = new DeliveryProgress.Watch();
+        stable(visibleWatch,visible,route(3,3),0);
+        stable(visibleWatch,visible,route(2,3),1);
+        stable(visibleWatch,visible,route(1,3),2);
+        var visibleMetrics = visible.metrics(START+2*M,false);
+        check(visibleMetrics.completed() == 2 && visibleMetrics.first() == START+M
+                && visibleMetrics.last() == START+2*M, "3 to 2 to 1 records two deliveries while the card stays visible");
+        var fast = day();
+        var fastWatch = new DeliveryProgress.Watch();
+        stable(fastWatch,fast,route(3,3),0);
+        fastWatch.observe(fast,route(2,3),START+M,START+M);
+        stable(fastWatch,fast,route(1,3),2);
+        check(fast.metrics(START+2*M,false).completed() == 2,
+                "a briefly missed intermediate count does not drop a stable decrease of two from the same card");
+
+        var before = sample(false,Map.of(A,z(2,null),B,z(7,null)));
+        var first = sample(false,Map.of(A,z(1,null),B,z(7,null)));
+        var explicitZoneZero = sample(false,Map.of(A,z(0,null),B,z(7,null)));
+        var absent = sample(false,Map.of(B,z(7,null)));
+        long finish = START+2*M;
+        var zone = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,zone,before,0);
+        stable(watch,zone,first,1);
+        check(!watch.observe(zone,explicitZoneZero,finish,finish).stable()
+                && zone.metrics(finish,false).completed() == 1, "a brief zero read is held while the screen settles");
+        watch.observe(zone,absent,finish+200,finish+200);
+        var done = watch.observe(zone,absent,finish+650,finish+650);
+        var persisted = DeliveryProgress.Day.read(zone.date,new JSONObject(zone.json().toString()));
+        var metrics = persisted.metrics(finish+1000,false);
+        check(done.completed() == 1 && done.lastCardEvidence() == DeliveryProgress.LastCardEvidence.CARD_ZERO
+                && metrics.completed() == 2 && metrics.first() == START+M && metrics.last() == finish+650
+                && persisted.zone(A).remaining() == 0 && persisted.zone(B).remaining() == 7 && !persisted.finished(),
+                "2 to 1 to a proven zone zero and disappearance records two, not a whole-day completion");
+        check(watch.observe(zone,absent,finish+1000,finish+1000).completed() == 0
+                && zone.metrics(finish+1100,false).completed() == 2, "subsequent absence cannot record the last parcel again");
+
+        var finalDay = day();
+        var finalWatch = new DeliveryProgress.Watch();
+        stable(finalWatch,finalDay,route(2,2),0);
+        stable(finalWatch,finalDay,route(1,2),1);
+        var empty = sample(false,Map.of());
+        check(finalWatch.observe(finalDay,empty,finish,finish).completed() == 0,
+                "an empty screen while waiting for explicit whole-day status does not count");
+        var official = new DeliveryProgress.Sample(Map.of(),false,true);
+        finalWatch.observe(finalDay,official,finish+220,finish+220);
+        var verified = finalWatch.observe(finalDay,official,finish+650,finish+650);
+        check(verified.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DAY_ZERO
+                && finalDay.metrics(finish+650,false).completed() == 2 && finalDay.finished(),
+                "a shortly delayed explicit whole-day zero can prove the last delivery");
+
+        var scrolled = day();
+        var scrollWatch = new DeliveryProgress.Watch();
+        stable(scrollWatch,scrolled,before,0);
+        stable(scrollWatch,scrolled,first,1);
+        var unverified = scrollWatch.observe(scrolled,absent,finish,finish);
+        stableAt(scrollWatch,scrolled,absent,finish+500);
+        check(unverified.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DISAPPEARED_UNVERIFIED
+                && scrolled.metrics(finish+500,false).completed() == 1,
+                "a card that just disappears while another remains is not a confirmed final delivery");
+        for (boolean navigation : new boolean[]{true,false}) {
+            var interrupted = day();
+            var guardedWatch = new DeliveryProgress.Watch();
+            stable(guardedWatch,interrupted,before,0);
+            stable(guardedWatch,interrupted,first,1);
+            guardedWatch.observe(interrupted,explicitZoneZero,finish,finish);
+            guardedWatch.interruptLastCard(navigation);
+            stableAt(guardedWatch,interrupted,absent,finish+500);
+            check(interrupted.metrics(finish+500,false).completed() == 1,
+                    "scroll or filter interaction invalidates a pending disappearing-card comparison");
+        }
+        var shifted = day();
+        var shiftedWatch = new DeliveryProgress.Watch();
+        stable(shiftedWatch,shifted,before,0);
+        stable(shiftedWatch,shifted,first,1);
+        shiftedWatch.observe(shifted,explicitZoneZero,finish,finish);
+        stableAt(shiftedWatch,shifted,sample(false,Map.of(B,z(7,null),C,z(3,null))),finish+500);
+        check(shifted.metrics(finish+500,false).completed() == 1,
+                "a changed set of neighbors cannot be used to corroborate the transient zero");
+        var dayScroll = day();
+        var dayScrollWatch = new DeliveryProgress.Watch();
+        stable(dayScrollWatch,dayScroll,route(2,2),0);
+        stable(dayScrollWatch,dayScroll,route(1,2),1);
+        dayScrollWatch.interruptLastCard(true);
+        stableAt(dayScrollWatch,dayScroll,official,finish);
+        check(dayScroll.metrics(finish,false).completed() == 1 && !dayScroll.finished(),
+                "a day-zero label after confirmed navigation is not tied to the previously visible card");
+        var delayed = day();
+        var delayedWatch = new DeliveryProgress.Watch();
+        stable(delayedWatch,delayed,route(2,2),0);
+        stable(delayedWatch,delayed,route(1,2),1);
+        delayedWatch.observe(delayed,empty,finish,finish);
+        stableAt(delayedWatch,delayed,official,finish+3_000);
+        check(delayed.metrics(finish+3_000,false).completed() == 1,
+                "a later stale day-zero message is not backfilled across the disappearance gap");
     }
 
     private static void safeSweepFallback() {

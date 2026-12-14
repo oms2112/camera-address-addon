@@ -32,6 +32,8 @@ final class DeliveryProgressController {
     private final DeliveryProgressStore store;
     private final DeliveryProgress.Watch watch = new DeliveryProgress.Watch();
     private final java.util.ArrayDeque<String> completionDiagnostics = new java.util.ArrayDeque<>();
+    private DeliveryProgressReader.Box ordinaryCardBand;
+    private int ordinaryHeaderBottom = -1;
     private LocalDate date;
     private int currentWindow = -1;
     private long sampledAt = -1, evidenceAt;
@@ -138,11 +140,40 @@ final class DeliveryProgressController {
         finishSweep(false,"사용자 터치로 중단");
     }
 
-    void onDeliveryClick() {
+    void onDeliveryClick(AccessibilityEvent event) {
+        if (event.getWindowId() == currentWindow)
+            watch.interruptLastCard(isDeliveryFilterEvent(event));
         manualStartUntil = 0;
         finishManualScan();
         if (passiveComparison != null) passiveComparison.interrupt("기사앱 클릭 감지",SystemClock.elapsedRealtime());
         finishSweep(false,"기사앱 클릭 이벤트로 중단 · 입력 주체 미확인");
+    }
+
+    void onDeliverySelection(AccessibilityEvent event) {
+        if (event.getWindowId() == currentWindow && isDeliveryFilterEvent(event)) watch.interruptLastCard(true);
+    }
+
+    private boolean isDeliveryFilterEvent(AccessibilityEvent event) {
+        if (ordinaryCardBand == null || ordinaryHeaderBottom < 0) return false;
+        var bounds = eventSourceBounds(event);
+        return bounds != null && bounds.height() > 0
+                && bounds.top() >= ordinaryCardBand.bottom() && bounds.top() < ordinaryHeaderBottom
+                && bounds.bottom() <= ordinaryHeaderBottom + Math.max(8,bounds.height()/3);
+    }
+
+    private DeliveryProgressReader.Box eventSourceBounds(AccessibilityEvent event) {
+        AccessibilityNodeInfo source = null;
+        try {
+            source = event.getSource();
+            if (source == null) return null;
+            if (source.getWindowId() != currentWindow || source.getPackageName() == null
+                    || !DeliveryService.MALPS.contentEquals(source.getPackageName())) return null;
+            var rect = new Rect();
+            source.getBoundsInScreen(rect);
+            return new DeliveryProgressReader.Box(rect.left,rect.top,rect.right,rect.bottom);
+        } catch (RuntimeException unavailable) {
+            return null;
+        } finally { if (source != null) source.recycle(); }
     }
 
     private void requestCardDiagnostic(boolean includeMotionTrace) {
@@ -210,6 +241,8 @@ final class DeliveryProgressController {
     }
 
     private void deliveryHidden() {
+        ordinaryCardBand = null;
+        ordinaryHeaderBottom = -1;
         manualStartUntil = 0;
         finishManualScan();
         if (passiveComparison != null) passiveComparison.interrupt("배달완료 화면 이탈",SystemClock.elapsedRealtime());
@@ -488,6 +521,8 @@ final class DeliveryProgressController {
                         viewport, reading.headerBottom(), reading.controlsTop());
                 return;
             }
+            ordinaryCardBand = band == null ? DeliveryProgressReader.diagnosticBand(tree,viewport) : band;
+            ordinaryHeaderBottom = reading.headerBottom();
             if (sample.zones().isEmpty() && !sample.explicitZero() && reading.headerBottom() >= 0
                     && (reader.missingNodes || DeliveryProgressReader.reloadVisible(tree,viewport))) {
                 // This is still the verified delivery page in the same window, not a
@@ -507,6 +542,8 @@ final class DeliveryProgressController {
             }
             if (result.changed()) store.save(day);
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+                if (result.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DISAPPEARED_UNVERIFIED)
+                    completionDiagnostic("카드 사라짐 · 같은 구역 0건 또는 명시적 전체 완료 근거 미확인 · 해당 카드 완료 제외");
                 if (result.decreased() > 0) {
                     var reductions = result.reductions().stream().map(change -> change.before() + "→" + change.after()
                             + "건" + (change.recorded() ? "(완료)" : "(완료 아님)")).toList();
@@ -514,11 +551,16 @@ final class DeliveryProgressController {
                     completionDiagnostic("구역 수량 " + String.join(" · ",reductions) + " · 완료 +" + result.completed()
                             + "건 · " + (!result.changed() ? "저장 대상 없음" : store.saveError() ? "기기 저장 실패" : "기기 저장 확인")
                             + " · 기록 누계 " + metric.completed() + "건 · 첫 " + DeliveryProgressText.time(metric.first())
-                            + " / 마지막 " + DeliveryProgressText.time(metric.last()));
+                            + " / 마지막 " + DeliveryProgressText.time(metric.last())
+                            + switch (result.lastCardEvidence()) {
+                                case CARD_ZERO -> " · 같은 카드 0건 판독 뒤 카드 사라짐";
+                                case DAY_ZERO -> " · 명시적 전체 완료·0건";
+                                default -> "";
+                            });
                 } else if (result.stable() && result.changed()) {
                     completionDiagnostic("판독 기준 확인 · " + result.sample().zones().size() + "개 구역 · 완료 추가 없음");
                 } else if (sample.zones().isEmpty()) {
-                    completionDiagnostic("구역 미판독 · 완료 비교 기준 해제 · 완료 추가 없음");
+                    completionDiagnostic("구역 미판독 · 완료 추가 없음");
                 }
             }
             if (lastRefresh != null) {
@@ -900,6 +942,13 @@ final class DeliveryProgressController {
 
     void onStripScroll(AccessibilityEvent event) {
         long uptime = SystemClock.elapsedRealtime();
+        if (sweep == null && manualScan == null && event.getWindowId() == currentWindow && ordinaryCardBand != null) {
+            int delta = Build.VERSION.SDK_INT >= 28 ? event.getScrollDeltaX() : -1;
+            var bounds = eventSourceBounds(event);
+            if ((delta != -1 && delta != 0)
+                    || DeliverySwipeProbe.source(ordinaryCardBand,bounds,bounds != null) == DeliverySwipeProbe.Source.STRIP)
+                watch.interruptLastCard(true);
+        }
         if (sweep == null && passiveComparison != null && event.getWindowId() == currentWindow)
             passiveComparison.scroll(uptime);
         boolean automatic = sweep != null && scrollBand != null;

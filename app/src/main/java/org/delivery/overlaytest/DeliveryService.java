@@ -253,7 +253,8 @@ public final class DeliveryService extends AccessibilityService {
                 ? null : new String[]{MALPS, SAMSUNG_CAMERA};
         info.eventTypes = enabled ? AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 | AccessibilityEvent.TYPE_WINDOWS_CHANGED | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-                | AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_VIEW_SCROLLED : 0;
+                | AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_VIEW_SCROLLED
+                | (DeliveryProgressStore.bannerEnabled(settings) ? AccessibilityEvent.TYPE_VIEW_SELECTED : 0) : 0;
         setServiceInfo(info);
     }
 
@@ -305,7 +306,9 @@ public final class DeliveryService extends AccessibilityService {
             return;
         }
         if (malpsEvent && deliveryProgress != null && type == AccessibilityEvent.TYPE_VIEW_CLICKED)
-            deliveryProgress.onDeliveryClick();
+            deliveryProgress.onDeliveryClick(event);
+        if (malpsEvent && deliveryProgress != null && type == AccessibilityEvent.TYPE_VIEW_SELECTED)
+            deliveryProgress.onDeliverySelection(event);
         if (malpsEvent && deliveryProgress != null && type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             try { deliveryProgress.onStripScroll(event); }
             catch (RuntimeException unavailable) { /* Continue without claiming a scroll edge. */ }

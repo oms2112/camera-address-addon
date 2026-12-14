@@ -46,8 +46,9 @@ final class DeliveryProgress {
     record Scope(int areaCount, long remaining, Long initial, boolean entire) {}
     record Comparison(Integer departed, long completed, Long difference, Integer withoutDeparture, boolean partial) {}
     record Reduction(int before,int after,boolean recorded) {}
+    enum LastCardEvidence { NONE, CARD_ZERO, DAY_ZERO, DISAPPEARED_UNVERIFIED }
     record Observation(boolean stable, boolean changed, Sample sample, long decreased, long completed,
-                       List<Reduction> reductions) {}
+                       List<Reduction> reductions, LastCardEvidence lastCardEvidence) {}
 
     static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
     static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
@@ -55,10 +56,13 @@ final class DeliveryProgress {
     /** Stable readings record reductions only for individually continuous zone identities. */
     static final class Watch {
         private static final long LOADING_GRACE_MS = 2_000;
+        private static final long LAST_CARD_GRACE_MS = 2_000;
         private Sample pending, accepted;
         private final Set<String> continuouslyVisible = new HashSet<>();
-        private long pendingAt, loadingAt = -1;
-        private boolean connected;
+        private record LastZero(String key,Zone zero,Set<String> neighbors,long at) {}
+        private LastZero lastZero;
+        private long pendingAt, loadingAt = -1, missingAt = -1;
+        private boolean connected, navigationPending;
 
         // Drop only volatile evidence. A Day owns all saved totals, timestamps and manual breaks.
         void suspend() {
@@ -66,6 +70,19 @@ final class DeliveryProgress {
             connected = false;
             continuouslyVisible.clear();
             loadingAt = -1;
+            missingAt = -1;
+            lastZero = null;
+            navigationPending = false;
+        }
+
+        /** Generic taps cannot prove completion. Scrolling/filter changes also block a pending
+         * disappearance comparison until the next stable visible baseline. */
+        void interruptLastCard(boolean navigation) {
+            if (!navigation && lastZero == null && missingAt < 0) return;
+            if (missingAt >= 0) suspend();
+            lastZero = null;
+            pending = null;
+            navigationPending = true;
         }
 
         /** The caller must still see the same verified delivery header and evidence of a reload. */
@@ -78,19 +95,46 @@ final class DeliveryProgress {
 
         Observation observe(Day day, Sample raw, long now, long uptime) {
             if (loadingAt >= 0 && uptime-loadingAt > LOADING_GRACE_MS) suspend();
+            if (missingAt >= 0 && uptime-missingAt > LAST_CARD_GRACE_MS) suspend();
+            if (lastZero != null && uptime-lastZero.at() > LAST_CARD_GRACE_MS) {
+                lastZero = null;
+                pending = null;
+            }
             Sample sample = raw;
+            LastCardEvidence evidence = LastCardEvidence.NONE;
             // A vanished card is not zero. A separately confirmed whole-day zero can
             // close just the last outstanding zone of an uninterrupted, fully visible scope.
-            if (raw.explicitZero() && raw.zones().isEmpty() && accepted != null && accepted.allZones() && connected
-                    && accepted.zones().values().stream().filter(z -> z.remaining() != 0).count() == 1) {
+            if (raw.explicitZero() && raw.zones().isEmpty() && canConfirmDayZero()) {
                 var last = new LinkedHashMap<String, Zone>();
                 accepted.zones().forEach((key, zone) -> last.put(key, new Zone(0, zone.initial())));
                 sample = new Sample(last, true, true);
+                evidence = LastCardEvidence.DAY_ZERO;
+            } else if (lastZero != null && !navigationPending && raw.zones().keySet().equals(lastZero.neighbors())) {
+                // The ID already had a directly read zero. Stabilize its disappearance
+                // alongside the same neighbors, without marking the entire route complete.
+                var last = new LinkedHashMap<>(raw.zones());
+                last.put(lastZero.key(),lastZero.zero());
+                sample = new Sample(last,false,false);
+                evidence = LastCardEvidence.CARD_ZERO;
+            } else {
+                // If the viewport returned after an empty gap without an explicit zero,
+                // take a new baseline rather than guessing a delivery across the gap.
+                if (missingAt >= 0 && !raw.zones().isEmpty()) suspend();
+                rememberLastZero(raw,uptime);
             }
             if (sample.zones().isEmpty()) {
-                suspend();
-                return new Observation(false,false,sample,0,0,List.of());
+                boolean cardWasVisible = accepted != null && !accepted.zones().isEmpty();
+                if (canConfirmDayZero() && !raw.explicitZero()) {
+                    // Wait briefly for the application's explicit day-zero status. Missing
+                    // cards alone do not update the ledger, even if one remained before.
+                    if (missingAt < 0) missingAt = uptime;
+                    pending = null;
+                } else suspend();
+                return waiting(sample,cardWasVisible ? LastCardEvidence.DISAPPEARED_UNVERIFIED : LastCardEvidence.NONE);
             }
+            if (evidence == LastCardEvidence.NONE && accepted != null
+                    && !raw.zones().keySet().containsAll(accepted.zones().keySet()))
+                evidence = LastCardEvidence.DISAPPEARED_UNVERIFIED;
             // A neighboring card can vanish when its list row is refreshed. Only the
             // card that vanished loses eligibility, not a different card still on screen.
             continuouslyVisible.retainAll(sample.zones().keySet());
@@ -101,9 +145,9 @@ final class DeliveryProgress {
             if (!sample.equals(pending)) {
                 pending = sample;
                 pendingAt = uptime;
-                return new Observation(false,false,sample,0,0,List.of());
+                return waiting(sample,evidence);
             }
-            if (uptime - pendingAt < STABILITY_MS) return new Observation(false,false,sample,0,0,List.of());
+            if (uptime - pendingAt < STABILITY_MS) return waiting(sample,evidence);
             boolean changed = false;
             long decreased = 0, completed = 0;
             var reductions = new ArrayList<Reduction>();
@@ -132,11 +176,40 @@ final class DeliveryProgress {
                             recorded.contains(entry.getKey())));
             }
             loadingAt = -1;
+            missingAt = -1;
+            lastZero = null;
+            navigationPending = false;
             accepted = sample;
             connected = true;
             continuouslyVisible.clear();
             continuouslyVisible.addAll(sample.zones().keySet());
-            return new Observation(true,changed,sample,decreased,completed,List.copyOf(reductions));
+            return new Observation(true,changed,sample,decreased,completed,List.copyOf(reductions),evidence);
+        }
+
+        private static Observation waiting(Sample sample,LastCardEvidence evidence) {
+            return new Observation(false,false,sample,0,0,List.of(),evidence);
+        }
+
+        private boolean canConfirmDayZero() {
+            return !navigationPending && accepted != null && accepted.allZones() && connected
+                    && accepted.zones().values().stream().filter(z -> z.remaining() != 0).count() == 1;
+        }
+
+        private void rememberLastZero(Sample raw,long uptime) {
+            var existing = lastZero;
+            lastZero = null;
+            if (navigationPending || accepted == null || !raw.zones().keySet().equals(accepted.zones().keySet())) return;
+            for (var entry : raw.zones().entrySet()) {
+                String key = entry.getKey();
+                Zone old = accepted.zones().get(key), zero = entry.getValue();
+                if (old.remaining() != 1 || zero.remaining() != 0 || !continuouslyVisible.contains(key)
+                        || old.initial() != null && zero.initial() != null && !old.initial().equals(zero.initial())) continue;
+                if (lastZero != null) { lastZero = null; return; } // Ambiguous multiple disappearing cards.
+                var neighbors = new HashSet<>(raw.zones().keySet());
+                neighbors.remove(key);
+                lastZero = existing != null && existing.key().equals(key) ? existing
+                        : new LastZero(key,zero,Set.copyOf(neighbors),uptime);
+            }
         }
     }
 
