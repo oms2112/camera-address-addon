@@ -1,7 +1,56 @@
 package org.delivery.overlaytest;
 
-/** A one-shot, local report. Only counters leave the access-node visit. */
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/** A one-shot, local report. Raw nodes are counters only; accepted upper cards can be listed separately. */
 final class DeliveryCardDiagnostic {
+    private static final Pattern TIME = Pattern.compile("^(\\d{1,2})(시|:\\d{2})~(\\d{1,2})(시|:\\d{2})$");
+    private static final Pattern IDENTIFIER = Pattern.compile("(?<!\\d)(?:\\d[\\h.\\-–−]*){7,}\\d|(?:전화번호|운송장번호|배송지 주소)");
+
+    record ZoneLabel(String name,String schedule) {
+        static ZoneLabel fromCard(DeliveryProgressReader.Card card,DeliveryProgressReader.Box upperRow) {
+            var box = card.box();
+            // Never fall back to a text node from the delivery list or an unbounded screenshot.
+            if (upperRow == null || !box.visibleIn(upperRow) || box.left() < upperRow.left()
+                    || box.right() > upperRow.right() || box.top() < upperRow.top()
+                    || box.bottom() > upperRow.bottom()) return null;
+            String name = card.name().replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+"," ").strip();
+            if (name.isBlank() || IDENTIFIER.matcher(name).find()) return null;
+            var time = TIME.matcher(card.schedule());
+            if (!time.matches()) return null;
+            return new ZoneLabel(name,pad(time.group(1)) + ("시".equals(time.group(2)) ? "" : time.group(2))
+                    + "~" + pad(time.group(3)) + time.group(4));
+        }
+
+        private static String pad(String hour) { return hour.length() == 1 ? "0" + hour : hour; }
+    }
+
+    static String zoneLists(Map<String,DeliveryProgress.Zone> current, Map<String,ZoneLabel> currentLabels,
+                            DeliveryZoneSweep.Result manual, Map<String,ZoneLabel> manualLabels) {
+        var out = new StringBuilder();
+        appendZones(out,"현재 화면에서 읽은 카드",current,currentLabels,"");
+        Map<String,DeliveryProgress.Zone> accumulated = manual == null ? Map.of() : manual.zones();
+        String scope = manual == null || accumulated.isEmpty() ? ""
+                : manual.entire() ? "전체 확인" : "확인한 구역 기준";
+        appendZones(out,"수동 훑기로 누적한 카드",accumulated,manualLabels,scope);
+        return out.toString();
+    }
+
+    private static void appendZones(StringBuilder out,String title,Map<String,DeliveryProgress.Zone> zones,
+                                    Map<String,ZoneLabel> labels,String scope) {
+        out.append("\n\n").append(title);
+        if (zones.isEmpty()) { out.append("\n확인된 구역 없음"); return; }
+        long sum = zones.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum();
+        out.append(" · ").append(zones.size()).append("개 구역 · 남은 ").append(sum).append("건");
+        if (!scope.isEmpty()) out.append(" · ").append(scope);
+        zones.forEach((key,zone) -> {
+            var label = labels.get(key);
+            out.append('\n').append(label == null ? "구역명 확인 불가 / 예정시간 확인 불가"
+                    : label.name() + " / " + label.schedule()).append(" / 남은 ").append(zone.remaining()).append("건");
+        });
+    }
+
     private final int[] text = new int[3], description = new int[3], input = new int[3], excluded = new int[3];
     private int visits, emptyChildren, clipped;
     private boolean limited;

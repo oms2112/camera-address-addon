@@ -31,6 +31,7 @@ final class DeliveryProgressBanner {
     private final Runnable refreshAction;
     private final Runnable cancelAction;
     private final Runnable diagnosticAction;
+    private final Runnable detailedDiagnosticAction;
     private final Runnable manualDiagnosticAction;
     private final Runnable manualAction;
     private ImageView arrow;
@@ -48,11 +49,12 @@ final class DeliveryProgressBanner {
     private boolean manualBrowsing;
 
     DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction, Runnable diagnosticAction,
-                           Runnable manualDiagnosticAction,Runnable manualAction) {
+                           Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Runnable manualAction) {
         this.context = context;
         this.refreshAction = refreshAction;
         this.cancelAction = cancelAction;
         this.diagnosticAction = diagnosticAction;
+        this.detailedDiagnosticAction = detailedDiagnosticAction;
         this.manualDiagnosticAction = manualDiagnosticAction;
         this.manualAction = manualAction;
         manager = context.getSystemService(WindowManager.class);
@@ -116,7 +118,7 @@ final class DeliveryProgressBanner {
         refresh.setTypeface(null, android.graphics.Typeface.BOLD);
         refresh.setOnClickListener(view -> { if (manualBrowsing) manualAction.run(); else refreshAction.run(); });
         if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) refresh.setOnLongClickListener(view -> {
-            diagnosticAction.run();
+            detailedDiagnosticAction.run();
             return true;
         });
         header.addView(refresh, new LinearLayout.LayoutParams(dp(52), -1));

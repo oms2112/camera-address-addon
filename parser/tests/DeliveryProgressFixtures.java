@@ -27,6 +27,7 @@ public final class DeliveryProgressFixtures {
         freshWindowStagesDistinguishFilterFromProvider();
         passiveAfterSweepComparison();
         manualBrowseKeepsOnlyVerifiedZones();
+        namedCardDiagnosticUsesOnlyAcceptedUpperCards();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -335,6 +336,53 @@ public final class DeliveryProgressFixtures {
         deliveryDay.refreshRemaining(manual.result().zones());
         check(deliveryDay.metrics(START+4*M,true).equals(metrics) && deliveryDay.paused(),
                 "manual totals update remaining only, without adding deliveries or resuming a pause");
+    }
+
+    private static void namedCardDiagnosticUsesOnlyAcceptedUpperCards() {
+        var row = box(0,100,410,220);
+        var upper = box(10,110,106,210);
+        var before = new java.util.LinkedHashMap<String,DeliveryProgress.Zone>();
+        before.put("left-1",z(1,null));
+        before.put("left-2",z(5,null));
+        before.put("left-3",z(1,null));
+        var current = new java.util.LinkedHashMap<String,DeliveryProgress.Zone>();
+        current.put("overlap",z(11,null));
+        current.put("right-1",z(5,null));
+        current.put("right-2",z(10,null));
+        current.put("right-3",z(4,null));
+        before.putAll(current);
+        var names = new java.util.LinkedHashMap<String,DeliveryCardDiagnostic.ZoneLabel>();
+        for (String key : before.keySet()) {
+            String name = key.equals("overlap") ? "가상 아파트(1)" : "시험 구역 " + key;
+            // Deliberately give the label source a different quantity. Report quantities are from the ledger.
+            var card = new DeliveryProgressReader.Card(name,"9시~11시",99,null,false,upper,-1);
+            names.put(key,DeliveryCardDiagnostic.ZoneLabel.fromCard(card,row));
+        }
+        String report = DeliveryCardDiagnostic.zoneLists(current,names,new DeliveryZoneSweep.Result(before,false),names);
+        check(report.contains("현재 화면에서 읽은 카드 · 4개 구역 · 남은 30건")
+                && report.contains("수동 훑기로 누적한 카드 · 7개 구역 · 남은 37건 · 확인한 구역 기준")
+                && report.contains("가상 아파트(1) / 09~11시 / 남은 11건") && !report.contains("남은 99건"),
+                "current and manual diagnostic lines use real card labels but quantities from their respective ledgers");
+        var sections = report.strip().split("\n\n");
+        check(sections.length == 2 && sections[0].lines().count() == 5 && sections[1].lines().count() == 8
+                && sections[1].lines().filter(line -> line.startsWith("가상 아파트(1) / ")).count() == 1,
+                "one line per zone, including a single overlapping zone in the manual list");
+        var body = new DeliveryProgressReader.Card("가상 고객 민수 시청로 20","9시~11시",4,null,false,
+                box(10,270,106,330),-1);
+        var identifier = new DeliveryProgressReader.Card("010-0000-0000","9시~11시",4,null,false,upper,-1);
+        var tracking = new DeliveryProgressReader.Card("1234-0000-0000","9시~11시",4,null,false,upper,-1);
+        check(DeliveryCardDiagnostic.ZoneLabel.fromCard(body,row) == null
+                && DeliveryCardDiagnostic.ZoneLabel.fromCard(identifier,row) == null
+                && DeliveryCardDiagnostic.ZoneLabel.fromCard(tracking,row) == null
+                && DeliveryCardDiagnostic.ZoneLabel.fromCard(body,null) == null,
+                "delivery-list text and identifier-shaped labels are not exported");
+        String unknown = DeliveryCardDiagnostic.zoneLists(Map.of("x",z(4,null)),Map.of(),null,Map.of());
+        check(unknown.contains("구역명 확인 불가 / 예정시간 확인 불가 / 남은 4건")
+                && unknown.contains("수동 훑기로 누적한 카드\n확인된 구역 없음"),
+                "an unverified label never falls back to raw node text");
+        var minutes = new DeliveryProgressReader.Card("가상 구역","9:30~11:15",4,null,false,upper,-1);
+        check(DeliveryCardDiagnostic.ZoneLabel.fromCard(minutes,row).schedule().equals("09:30~11:15"),
+                "explicit minutes are kept in the output");
     }
 
     private static void safeSweepFallback() {
