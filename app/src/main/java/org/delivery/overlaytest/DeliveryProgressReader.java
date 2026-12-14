@@ -22,6 +22,19 @@ final class DeliveryProgressReader {
     record Card(String name, String schedule, int remaining, Integer initial, boolean selected, Box box, int column) {}
     record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int headerBottom, int controlsTop) {}
     record Reconciliation(Integer departed, Integer matchedWithoutDeparture) {}
+    static final class ReportWatch {
+        private Reconciliation candidate;
+        private long seenAt;
+        void reset() { candidate = null; }
+        boolean observe(DeliveryProgress.Day day,Reconciliation reading,long uptime) {
+            if (reading == null || reading.departed() == null && reading.matchedWithoutDeparture() == null) {
+                reset();
+                return false;
+            }
+            if (!reading.equals(candidate)) { candidate = reading; seenAt = uptime; return false; }
+            return uptime-seenAt >= 350 && day.reconcile(reading.departed(),reading.matchedWithoutDeparture());
+        }
+    }
     private record Cell(String text, Box box, boolean selected) {}
     static final class Trace {
         int horizontalCandidates, siblingCandidates, spatialTimeCandidates, spatialMatched, conflictingStrips;
@@ -53,7 +66,7 @@ final class DeliveryProgressReader {
     private static final Pattern LOADING = Pattern.compile("^(?:로딩(?:\\h*중)?|불러오는\\h*중|조회\\h*중)(?:입니다)?[. …]*$");
     // A scan or per-press success count is not a day-to-date count of actual transmissions.
     private static final Pattern DEPARTED = Pattern.compile("^(?:금일|당일)\\h*(?:실제\\h*전송된\\h*배송출발\\h*누계"
-            + "|배송출발\\h*전송\\h*누계)\\h*[:：]?\\h*" + QTY + "$");
+            + "|배송출발\\h*전송(?:\\h*(?:완료|성공))?\\h*누계)\\h*[:：]?\\h*" + QTY + "$");
     private static final Pattern WITHOUT_DEPARTURE = Pattern.compile("^(?:금일|당일)\\h*건별\\h*확인\\h*[·,:： ]+"
             + "배송출발\\h*미전송\\h*상태로\\h*완료\\h*" + QTY + "$");
     private static final Pattern OFFICIAL_REPORT = Pattern.compile("^(?:배송출발\\h*전송\\h*(?:내역|결과)"
@@ -566,12 +579,15 @@ final class DeliveryProgressReader {
     private static Integer uniqueAmount(Node root, Pattern pattern, int bottom) {
         var counts = new HashSet<Integer>();
         amounts(root, pattern, counts, bottom);
-        return counts.size() == 1 ? counts.iterator().next() : null;
+        return counts.size() == 1 && !counts.contains(-1) ? counts.iterator().next() : null;
     }
 
     private static void amounts(Node node, Pattern pattern, Set<Integer> counts, int bottom) {
         var match = pattern.matcher(node.text());
-        if (node.box().bottom() <= bottom && match.matches()) counts.add(quantity(match.group(1)));
+        if (node.box().bottom() <= bottom && match.matches()) {
+            String digits = match.group(1).replace(",","");
+            counts.add(digits.length() <= 6 ? Integer.parseInt(digits) : -1);
+        }
         for (Node child : node.children()) amounts(child, pattern, counts, bottom);
     }
 

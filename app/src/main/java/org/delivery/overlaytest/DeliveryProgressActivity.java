@@ -1,15 +1,18 @@
 package org.delivery.overlaytest;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -151,6 +154,53 @@ public final class DeliveryProgressActivity extends Activity {
             case NONE -> { }
         }
         fullAction(box, "갱신", SELECTED, RED, this::openDeliveryRefresh);
+        var departure = card(page);
+        bold(departure,"배송출발",16);
+        var value = day.departure();
+        text(departure,DeliveryProgressText.departureLabel(value,true),14,MUTED);
+        if (value.source() != DeliveryProgress.DepartureSource.CONFIRMED)
+            fullAction(departure,"출발 건수 입력",TONAL,INK,() -> editDeparture(day.date));
+    }
+
+    private void editDeparture(LocalDate date) {
+        var body = column();
+        body.setPadding(ui.dp(20),ui.dp(6),ui.dp(20),ui.dp(6));
+        text(body,"실제로 전송을 마친 오늘 출발 건수를 입력하세요. 비워서 저장하면 확인 불가로 남아요.",14,INK);
+        var input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);
+        ui.input(input);
+        input.setHint("배송출발 건수");
+        input.setContentDescription("오늘 배송출발 전송 완료 건수");
+        var prior = store.day(date).manualDeparture();
+        if (prior != null) input.setText(Integer.toString(prior));
+        var field = new LinearLayout.LayoutParams(-1,-2);
+        field.topMargin = ui.dp(10);
+        body.addView(input,field);
+        var dialog = new AlertDialog.Builder(this).setTitle("출발 건수 입력").setView(body)
+                .setNegativeButton("취소",null).setPositiveButton("저장",null).create();
+        dialog.setOnShowListener(view -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+                var current = store.today(System.currentTimeMillis());
+                if (!current.date.equals(date)) {
+                    input.setError("날짜가 바뀌었어요. 오늘 배송 화면을 다시 열어 주세요.");
+                    return;
+                }
+                String number = input.getText().toString().strip();
+                if (!number.isEmpty() && !number.matches("[0-9]{1,6}")) {
+                    input.setError("0~999,999 사이의 건수를 입력해 주세요.");
+                    return;
+                }
+                if (current.setManualDeparture(number.isEmpty() ? null : Integer.valueOf(number))) store.save(current);
+                dialog.dismiss();
+                render(false,true);
+            });
+            input.requestFocus();
+            if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                            | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        });
+        dialog.show();
     }
 
     private void openDeliveryRefresh() {

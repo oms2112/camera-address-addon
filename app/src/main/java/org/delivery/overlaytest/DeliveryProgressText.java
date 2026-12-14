@@ -195,7 +195,7 @@ final class DeliveryProgressText {
 
     static List<String> comparison(DeliveryProgress.Day day) {
         var status = day.comparison();
-        String departed = status.departed() == null ? "출발 건수 확인 불가" : "배송출발 " + orders(status.departed());
+        String departed = departureLabel(day.departure(),false);
         String completed = "배송완료 " + orders(status.completed()) + (status.partial() ? " (확인분)" : "");
         String line = departed + " · " + completed;
         if (status.difference() != null) {
@@ -210,6 +210,15 @@ final class DeliveryProgressText {
             result.add("수량 차이 " + orders(Math.abs(status.difference())) + " · 원인 미확인");
         else if (day.finished() && status.departed() != null && status.partial()) result.add("부분 기록으로 전체 수량 차이를 확정할 수 없어요.");
         return List.copyOf(result);
+    }
+
+    static String departureLabel(DeliveryProgress.Departure value,boolean showConfirmedSource) {
+        if (value.count() == null) return "출발 건수 확인 불가";
+        return "배송출발 " + orders(value.count()) + switch (value.source()) {
+            case DIRECT -> " (직접 입력)";
+            case CONFIRMED -> showConfirmedSource ? " (자동 확인)" : "";
+            case UNKNOWN -> "";
+        };
     }
 
     static String time(long timestamp) { return timestamp == 0 ? "확인 전" : TIME.format(Instant.ofEpochMilli(timestamp)); }

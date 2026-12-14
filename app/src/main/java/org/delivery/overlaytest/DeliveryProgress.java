@@ -44,7 +44,10 @@ final class DeliveryProgress {
     }
     record SpeedSample(long completed, long workMs) {}
     record Scope(int areaCount, long remaining, Long initial, boolean entire) {}
-    record Comparison(Integer departed, long completed, Long difference, Integer withoutDeparture, boolean partial) {}
+    enum DepartureSource { UNKNOWN, DIRECT, CONFIRMED }
+    record Departure(Integer count,DepartureSource source) {}
+    record Comparison(Integer departed, long completed, Long difference, Integer withoutDeparture, boolean partial,
+                      DepartureSource departureSource) {}
     record Reduction(int before,int after,boolean recorded) {}
     enum LastCardEvidence { NONE, CARD_ZERO, DAY_ZERO, DISAPPEARED_UNVERIFIED }
     record Observation(boolean stable, boolean changed, Sample sample, long decreased, long completed,
@@ -220,17 +223,17 @@ final class DeliveryProgress {
         private final List<Break> breaks = new ArrayList<>();
         private long pausedAt;
         private boolean started, partial, finished;
-        private Integer departed, matchedWithoutDeparture;
+        private Integer departed, manualDeparted, matchedWithoutDeparture;
         private int measuredInterval;
 
         Day(LocalDate date) { this.date = date; }
         boolean paused() { return pausedAt != 0; }
         boolean partial() { return partial; }
         boolean finished() { return finished; }
-        boolean observed() { return started || departed != null || paused() || !breaks.isEmpty(); }
+        boolean observed() { return started || departed != null || manualDeparted != null || paused() || !breaks.isEmpty(); }
         boolean detected() { return started; }
         boolean hasDeliveryRecord() { return started || hasReconciliation(); }
-        boolean hasReconciliation() { return departed != null || matchedWithoutDeparture != null; }
+        boolean hasReconciliation() { return departed != null || manualDeparted != null || matchedWithoutDeparture != null; }
         boolean hasFirstDelivery() { return !changes.isEmpty(); }
         boolean hasKnownRemaining() { return zones.values().stream().anyMatch(zone -> zone.remaining() > 0); }
 
@@ -258,6 +261,20 @@ final class DeliveryProgress {
                 changed = true;
             }
             return changed;
+        }
+
+        Departure departure() {
+            if (departed != null) return new Departure(departed,DepartureSource.CONFIRMED);
+            return new Departure(manualDeparted,manualDeparted == null ? DepartureSource.UNKNOWN : DepartureSource.DIRECT);
+        }
+
+        Integer manualDeparture() { return manualDeparted; }
+
+        boolean setManualDeparture(Integer count) {
+            if (count != null && (count < 0 || count > 999_999)) throw new IllegalArgumentException("Invalid departure count");
+            if (Objects.equals(manualDeparted,count)) return false;
+            manualDeparted = count;
+            return true;
         }
 
         private boolean accept(Sample sample, boolean continuous, Set<String> eligible, long now) {
@@ -419,8 +436,9 @@ final class DeliveryProgress {
 
         Comparison comparison() {
             long complete = changes.stream().mapToLong(Change::count).sum();
-            Long difference = finished && !partial && departed != null ? complete - departed : null;
-            return new Comparison(departed, complete, difference, finished ? matchedWithoutDeparture : null, partial);
+            var departure = departure();
+            Long difference = finished && !partial && departure.count() != null ? complete - departure.count() : null;
+            return new Comparison(departure.count(),complete,difference,finished ? matchedWithoutDeparture : null,partial,departure.source());
         }
 
         JSONObject json() throws JSONException {
@@ -437,7 +455,8 @@ final class DeliveryProgress {
             for (Break b : breaks) rest.put(new JSONArray().put(b.from()).put(b.to()));
             return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
                     .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial)
-                    .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture);
+                    .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture)
+                    .put("manualDeparted",manualDeparted);
         }
 
         static Day read(LocalDate date, JSONObject value) throws JSONException {
@@ -489,6 +508,8 @@ final class DeliveryProgress {
             day.partial = value.getBoolean("partial");
             day.finished = value.getBoolean("finished");
             day.departed = value.has("departed") ? value.getInt("departed") : null;
+            int manual = value.optInt("manualDeparted",-1);
+            if (manual >= 0 && manual <= 999_999) day.manualDeparted = manual;
             day.matchedWithoutDeparture = value.has("withoutDeparture") ? value.getInt("withoutDeparture") : null;
             return day;
         }

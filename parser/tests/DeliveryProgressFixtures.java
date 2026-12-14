@@ -31,6 +31,7 @@ public final class DeliveryProgressFixtures {
         firstCompletionReachesTodayAndCalendar();
         consecutiveDeliveriesAndVanishingLastCard();
         footerFallbackAndLastConfirmedRemaining();
+        departureReportAndDirectEntryStaySeparate();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -607,6 +608,55 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressText.sweepCountIsCurrent(updated,next)
                 && confirmedDay.metrics(START+2*M,false).completed() == 1,
                 "the already confirmed absent zero is not an unseen positive or a second completion");
+    }
+
+    private static void departureReportAndDirectEntryStaySeparate() throws Exception {
+        var day = day();
+        var proof = new DeliveryProgressReader.ReportWatch();
+        var ordinary = root(text("배달완료",110,28,290,57),
+                text("남은 120건",10,85,245,105),text("전송 120건",10,116,245,139));
+        var scheduled = root(text("배송출발",110,30,290,55),text("등록 120건",10,85,240,112));
+        var perPress = root(text("배송출발 전송 결과",10,27,265,54),text("전송 완료 120건",10,72,265,102));
+        for (var view : List.of(ordinary,scheduled,perPress)) {
+            var parsed = DeliveryProgressReader.reconciliation(view);
+            proof.observe(day,parsed,100); proof.observe(day,parsed,600);
+        }
+        day.refreshRemaining(Map.of(A,z(120,null)));
+        check(day.departure().source() == DeliveryProgress.DepartureSource.UNKNOWN && day.departure().count() == null
+                && DeliveryProgressText.departureLabel(day.departure(),true).equals("출발 건수 확인 불가"),
+                "remaining, scheduled and per-press results cannot stand for the day's departed total");
+        check(day.setManualDeparture(0) && day.departure().count() == 0
+                && day.departure().source() == DeliveryProgress.DepartureSource.DIRECT,
+                "a direct zero is different from no departed count");
+        check(day.setManualDeparture(128) && day.manualDeparture() == 128 && !day.hasFirstDelivery(),
+                "manual count can be edited without creating delivery completions");
+        var reloaded = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        check(reloaded.departure().count() == 128
+                && DeliveryProgressText.comparison(reloaded).get(0).contains("배송출발 128건 (직접 입력)"),
+                "manual source survives the day-file round trip and appears on the calendar");
+        check(reloaded.setManualDeparture(null) && reloaded.departure().source() == DeliveryProgress.DepartureSource.UNKNOWN,
+                "clearing the direct value restores unknown instead of recording zero");
+        var resultScreen = root(text("배송출발 전송 결과",10,24,265,54),
+                text("금일 배송출발 전송 완료 누계: 120건",10,80,360,110));
+        var report = DeliveryProgressReader.reconciliation(resultScreen);
+        check(report.departed() == 120 && !proof.observe(day,report,900) && day.departure().count() == 128,
+                "a separate results screen exposes a candidate only after its own verified title and total");
+        check(proof.observe(day,report,1300) && day.departure().count() == 120
+                && day.departure().source() == DeliveryProgress.DepartureSource.CONFIRMED
+                && !proof.observe(day,report,1800) && day.manualDeparture() == 128,
+                "stable confirmed count takes priority without summing repeats or erasing the direct value");
+        var sameDay = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        check(sameDay.departure().equals(day.departure()) && sameDay.manualDeparture() == 128
+                && DeliveryProgressText.departureLabel(sameDay.departure(),true).equals("배송출발 120건 (자동 확인)"),
+                "confirmed and direct fields serialize independently");
+        var ambiguous = root(text("배송출발 전송 내역",10,24,265,54),
+                text("금일 배송출발 전송 누계 120건",10,80,360,110),
+                text("금일 배송출발 전송 누계 131건",10,115,360,141));
+        var oversized = root(text("배송출발 전송 결과",10,24,265,54),
+                text("금일 배송출발 전송 완료 누계 1,000,000건",10,80,360,110));
+        check(DeliveryProgressReader.reconciliation(ambiguous).departed() == null
+                && DeliveryProgressReader.reconciliation(oversized).departed() == null,
+                "conflicting totals and out-of-range values are not automatically stored");
     }
 
     private static void safeSweepFallback() {

@@ -36,9 +36,9 @@ final class DeliveryProgressController {
     private int ordinaryHeaderBottom = -1;
     private LocalDate date;
     private int currentWindow = -1;
-    private long sampledAt = -1, evidenceAt;
+    private long sampledAt = -1;
     private boolean deliveryPage;
-    private DeliveryProgressReader.Reconciliation evidence;
+    private final DeliveryProgressReader.ReportWatch reportWatch = new DeliveryProgressReader.ReportWatch();
     private DeliveryZoneSweep sweep;
     private DeliveryZoneSweep.Result lastRefresh;
     private boolean lastRefreshManual;
@@ -237,7 +237,7 @@ final class DeliveryProgressController {
         deliveryHidden();
         currentWindow = -1;
         sampledAt = -1;
-        evidence = null;
+        reportWatch.reset();
     }
 
     private void deliveryHidden() {
@@ -371,6 +371,12 @@ final class DeliveryProgressController {
             }
             var reader = new Tree(viewport,diagnosing,cacheDisabled);
             var tree = reader.read(root, 0);
+            var day = store.today(now);
+            // A verified departure results screen need not be the "배달완료" screen.
+            // Read its own explicit cumulative fields, without ever activating its controls.
+            if (tree != null && !reader.missingNodes && sweep == null && manualScan == null && manualStartUntil == 0) {
+                if (reportWatch.observe(day,DeliveryProgressReader.reconciliation(tree),uptime)) store.save(day);
+            } else reportWatch.reset();
             if (tree == null || !hasDeliveryHeading(tree, viewport)) {
                 if (pendingMove != null) {
                     if (pendingMove.step().windowRead != null)
@@ -383,12 +389,8 @@ final class DeliveryProgressController {
                     return;
                 }
                 deliveryHidden();
-                evidence = null;
                 return;
             }
-            var day = store.today(now);
-            if (manualScan == null && manualStartUntil == 0)
-                observeReconciliation(day, DeliveryProgressReader.reconciliation(tree), uptime);
             if (definitelyNotDelivery && pendingMove == null) {
                 deliveryHidden();
                 return;
@@ -599,7 +601,7 @@ final class DeliveryProgressController {
             // A display-only feature must not interrupt the existing delivery/scan flow.
             finishSweep(false,"접근성 조회 예외로 중단");
             deliveryHidden();
-            evidence = null;
+            reportWatch.reset();
         } finally {
             try { if (acquiredRoot != null) acquiredRoot.recycle(); }
             finally { if (cacheDisabled) service.setCacheEnabled(true); }
@@ -1174,12 +1176,6 @@ final class DeliveryProgressController {
                               AccessibilityNodeInfo.AccessibilityAction generic) {
         if (actions.contains(directional)) return directional.getId();
         return actions.contains(generic) ? generic.getId() : 0;
-    }
-
-    private void observeReconciliation(DeliveryProgress.Day day, DeliveryProgressReader.Reconciliation current, long uptime) {
-        if (current.departed() == null && current.matchedWithoutDeparture() == null) { evidence = null; return; }
-        if (!current.equals(evidence)) { evidence = current; evidenceAt = uptime; return; }
-        if (uptime - evidenceAt >= 350 && day.reconcile(current.departed(), current.matchedWithoutDeparture())) store.save(day);
     }
 
     private static boolean hasDeliveryHeading(DeliveryProgressReader.Node node, DeliveryProgressReader.Box viewport) {
