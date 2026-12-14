@@ -21,12 +21,71 @@ public final class DeliveryProgressFixtures {
         cardDiagnostic();
         oneTapSweep();
         safeSweepFallback();
+        delayedRereadAfterCardSwipe();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
         reconciliation();
         preview(args);
         System.out.println(checks + " delivery progress checks passed");
+    }
+
+    private static void delayedRereadAfterCardSwipe() {
+        var a = new DeliveryZoneSweep.Entry(A,z(4,null),0);
+        var b = new DeliveryZoneSweep.Entry(B,z(5,null),1);
+        var c = new DeliveryZoneSweep.Entry(C,z(1,null),2);
+        var d = new DeliveryZoneSweep.Entry("d".repeat(64),z(11,null),3);
+        var e = new DeliveryZoneSweep.Entry("e".repeat(64),z(5,null),4);
+        var f = new DeliveryZoneSweep.Entry("f".repeat(64),z(10,null),5);
+        var g = new DeliveryZoneSweep.Entry("1".repeat(64),z(4,null),6);
+        var left = sweepFrame(true,false,7,a,b,c,d);
+        var middle = sweepFrame(false,false,7,c,d,e,f);
+        var right = sweepFrame(false,true,7,d,e,f,g);
+        var sweep = new DeliveryZoneSweep();
+        var trace = new DeliveryZoneSweep.MotionTrace();
+        trace.initial(left);
+        check(sweep.accept(left) == DeliveryZoneSweep.Move.RIGHT && sweep.count() == 4 && sweep.remaining() == 21,
+                "initial viewport has four zones and 21 remaining");
+        var step = trace.start(DeliveryZoneSweep.Move.RIGHT,"가로 스와이프",left);
+        step.request = "입력 전달 완료";
+        check(DeliveryZoneSweep.afterMove(true,100,0,100,left.keys(),null) == DeliveryZoneSweep.ReadDecision.WAIT,
+                "an empty tree just after input delivery is transient");
+        check(DeliveryZoneSweep.afterMove(true,1800,1000,800,left.keys(),left) == DeliveryZoneSweep.ReadDecision.WAIT,
+                "the same stable card list still allows a later fresh tree");
+        check(DeliveryZoneSweep.afterMove(true,2100,0,100,left.keys(),middle) == DeliveryZoneSweep.ReadDecision.WAIT,
+                "a new tree during an animation is not accepted");
+        check(DeliveryZoneSweep.afterMove(true,2500,400,200,left.keys(),middle) == DeliveryZoneSweep.ReadDecision.WAIT,
+                "a recent strip movement delays even a repeated new tree");
+        check(DeliveryZoneSweep.afterMove(true,2800,700,500,left.keys(),middle) == DeliveryZoneSweep.ReadDecision.CHANGED,
+                "the delayed settled frame is accepted before requesting another swipe");
+        int added = sweep.newCards(middle);
+        check(sweep.accept(middle) == DeliveryZoneSweep.Move.RIGHT && added == 2 && sweep.count() == 6 && sweep.remaining() == 36,
+                "same quantity in different zones stays distinct and overlapping zones are counted once");
+        step.observed(middle,added,sweep.count(),sweep.remaining(),"새 카드 판독");
+        var lastStep = trace.start(DeliveryZoneSweep.Move.RIGHT,"가로 스와이프",middle);
+        check(DeliveryZoneSweep.afterMove(true,800,500,500,middle.keys(),right) == DeliveryZoneSweep.ReadDecision.CHANGED,
+                "right endpoint includes the newly stable last zone");
+        added = sweep.newCards(right);
+        check(sweep.accept(right) == DeliveryZoneSweep.Move.LEFT && added == 1 && sweep.count() == 7 && sweep.remaining() == 40,
+                "confirmed right edge still merges the last four parcels before restoring");
+        lastStep.observed(right,added,sweep.count(),sweep.remaining(),"새 카드 판독");
+        check(sweep.newCards(left) == 0 && sweep.accept(left) == DeliveryZoneSweep.Move.NONE && sweep.restored(),
+                "restore is not a second merge");
+        trace.end("전체 집계 완료 · 원위치 확인",sweep.result());
+        check(sweep.result().entire() && sweep.result().visibleUpdate(
+                Map.of(A,z(4,null),B,z(5,null),C,z(1,null),"d".repeat(64),z(11,null))).remaining() == 40,
+                "restored viewport does not overwrite the full total");
+        check(DeliveryZoneSweep.afterMove(true,3200,3000,3000,left.keys(),left) == DeliveryZoneSweep.ReadDecision.SAME
+                && DeliveryZoneSweep.afterMove(true,3200,0,3000,left.keys(),null) == DeliveryZoneSweep.ReadDecision.EMPTY,
+                "a stale list and an unreadable source at the deadline are distinct");
+        check(DeliveryZoneSweep.afterMove(false,800,500,500,left.keys(),middle) == DeliveryZoneSweep.ReadDecision.UNEXPECTED,
+                "movement without an accepted request is not attributed to the sweep");
+        String diagnostic = trace.summary();
+        check(diagnostic.contains("첫 화면 4구역·21건")
+                && diagnostic.contains("보이는 4개·21건 → 4개·27건 · 추가 2개 · 누적 6개·36건")
+                && diagnostic.contains("보이는 4개·27건 → 4개·30건 · 추가 1개 · 누적 7개·40건")
+                && diagnostic.contains("종료 · 전체 집계 완료 · 원위치 확인")
+                && !diagnostic.contains(A), "step-by-step diagnostics have counts but no card identities");
     }
 
     private static void safeSweepFallback() {

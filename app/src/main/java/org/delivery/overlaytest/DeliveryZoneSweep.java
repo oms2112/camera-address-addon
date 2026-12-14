@@ -9,18 +9,97 @@ import java.util.Map;
 /** One requested scan. Window movement is separate from accepting new card data. */
 final class DeliveryZoneSweep {
     enum Move { NONE, LEFT, RIGHT }
+    enum ReadDecision { WAIT, CHANGED, UNEXPECTED, SAME, EMPTY }
+    static final long SETTLE_MS = 320, QUIET_MS = 400, POST_MOVE_LIMIT_MS = 3_200;
+
+    /** An accepted movement does not make the first unchanged or empty provider response final. */
+    static ReadDecision afterMove(boolean requested, long sinceReady, long stableFor, long quietFor,
+                                  List<String> before, Frame after) {
+        boolean present = after != null && !after.entries().isEmpty();
+        if (present && stableFor >= SETTLE_MS && quietFor >= QUIET_MS && actuallyMoved(before,after))
+            return requested ? ReadDecision.CHANGED : ReadDecision.UNEXPECTED;
+        if (requested && sinceReady < POST_MOVE_LIMIT_MS) return ReadDecision.WAIT;
+        if (!present) return ReadDecision.EMPTY;
+        return stableFor >= SETTLE_MS && quietFor >= QUIET_MS ? ReadDecision.SAME : ReadDecision.EMPTY;
+    }
+
     static final class MotionTrace {
+        private static final int MAX_STEPS = 80;
         int targetFound, targetMissing, nodeAccepted, nodeRejected, nodeChanged, nodeUnchanged;
         int swipeAccepted, swipeRejected, swipeChanged, swipeUnchanged;
+        int refreshedTrees, refreshErrors, scrollEvents;
         boolean leftConfirmed, rightConfirmed, restored, cancelled;
+        private final List<Step> steps = new ArrayList<>();
+        private String initial = "", end = "진행 중";
+
+        static final class Step {
+            final int index;
+            final Move direction;
+            final String method;
+            final int beforeCount, beforeTotal;
+            int emptyReads, repeatedReads, freshReads;
+            String request = "대기", decision = "대기";
+            int afterCount = -1, afterTotal, added, cumulativeCount;
+            long cumulativeTotal;
+
+            Step(int index, Move direction,String method,Frame frame) {
+                this.index = index;
+                this.direction = direction;
+                this.method = method;
+                beforeCount = frame.entries().size();
+                beforeTotal = visibleTotal(frame);
+            }
+
+            void observed(Frame frame, int newCount,int totalCount,long total,String reason) {
+                afterCount = frame == null ? 0 : frame.entries().size();
+                afterTotal = frame == null ? 0 : visibleTotal(frame);
+                added = newCount;
+                cumulativeCount = totalCount;
+                cumulativeTotal = total;
+                decision = reason;
+            }
+
+            String line() {
+                return "\n" + index + ". " + (direction == Move.LEFT ? "왼쪽" : "오른쪽") + " " + method + " · " + request
+                        + "\n보이는 " + beforeCount + "개·" + beforeTotal + "건 → "
+                        + (afterCount < 0 ? "미확정" : afterCount == 0 ? "판독 없음" : afterCount + "개·" + afterTotal + "건")
+                        + " · 추가 " + added + "개 · 누적 " + cumulativeCount + "개·" + cumulativeTotal + "건"
+                        + "\n새 조회 " + freshReads + "회 / 빈 응답 " + emptyReads + "회 / 같은 카드 " + repeatedReads + "회 · " + decision;
+            }
+        }
+
+        Step start(Move direction,String method,Frame frame) {
+            var step = new Step(steps.size()+1,direction,method,frame);
+            if (steps.size() < MAX_STEPS) steps.add(step);
+            return step;
+        }
+
+        void initial(Frame frame) {
+            if (initial.isEmpty() && !frame.entries().isEmpty())
+                initial = "\n첫 화면 " + frame.entries().size() + "구역·" + visibleTotal(frame) + "건";
+        }
+
+        void end(String reason,Result result) {
+            end = reason + " · 확인 " + result.zones().size() + "구역·" + result.remaining() + "건"
+                    + (result.entire() ? " (전체)" : " (일부/미확인)");
+        }
+
         String summary() {
-            return "자동 갱신 진단\n① 가로 대상 찾음 " + targetFound + " / 못 찾음 " + targetMissing
+            var out = new StringBuilder("자동 갱신 진단\n① 가로 대상 찾음 " + targetFound + " / 못 찾음 " + targetMissing
                     + "\n② 접근성 요청 성공 " + nodeAccepted + " / 실패 " + nodeRejected
                     + "\n③ 접근성 후 카드 변경 " + nodeChanged + " / 미변경 " + nodeUnchanged
                     + "\n스와이프 요청 성공 " + swipeAccepted + " / 실패 " + swipeRejected
                     + " · 카드 변경 " + swipeChanged + " / 미변경 " + swipeUnchanged
                     + "\n왼쪽 끝 " + (leftConfirmed ? "확인" : "미확인") + " · 오른쪽 끝 " + (rightConfirmed ? "확인" : "미확인")
-                    + " · 원위치 " + (restored ? "확인" : "미확인") + (cancelled ? " · 중단" : "");
+                    + " · 원위치 " + (restored ? "확인" : "미확인") + (cancelled ? " · 중단" : "")
+                    + "\n노드 새 조회 " + refreshedTrees + "회 / 실패 " + refreshErrors + "회 / 상단 이동 이벤트 " + scrollEvents
+                    + initial);
+            for (var step : steps) out.append(step.line());
+            return out.append("\n종료 · ").append(end).toString();
+        }
+
+        private static int visibleTotal(Frame frame) {
+            return frame.entries().stream().mapToInt(entry -> entry.zone().remaining()).sum();
         }
     }
     private enum Phase { LEFT_EDGE, READ_RIGHT, RESTORE, DONE }
@@ -62,6 +141,10 @@ final class DeliveryZoneSweep {
     private static final int MAX_MOVES = 36, MAX_ZONES = 100;
 
     int count() { return collected.size(); }
+    long remaining() { return collected.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum(); }
+    int newCards(Frame frame) {
+        return phase == Phase.RESTORE ? 0 : (int)frame.entries().stream().filter(e -> !collected.containsKey(e.key())).count();
+    }
     boolean done() { return phase == Phase.DONE; }
     Result result() { return result; }
     boolean restored() { return restored; }

@@ -38,19 +38,19 @@ final class DeliveryProgressController {
     private DeliveryZoneSweep sweep;
     private DeliveryZoneSweep.Result lastRefresh;
     private DeliveryZoneSweep.Frame pendingFrame;
-    private long pendingSince, nextFrameAt, deadline, requestedUntil;
+    private long pendingSince, nextFrameAt, deadline, requestedUntil, lastStripMotionAt;
     private int diagnosticWindow = -1;
     private long diagnosticUntil;
-    private String sweepSelection;
     private final ArrayList<View> touchGuards = new ArrayList<>();
     private DeliveryZoneSweep.MotionTrace motionTrace;
     private PendingMove pendingMove;
     private boolean gesturePending;
     private int scrollX = -1, maxScrollX = -1;
     private DeliveryProgressReader.Box scrollBand;
-    private record PendingMove(DeliveryZoneSweep.Move direction, List<String> before, boolean swipe, boolean requested) {}
+    private record PendingMove(DeliveryZoneSweep.Move direction, List<String> before, boolean swipe, boolean requested,
+                               DeliveryZoneSweep.MotionTrace.Step step) {}
     private static final long SWEEP_LIMIT_MS = 32_000, EMPTY_LIMIT_MS = 2_800;
-    private final Runnable expireSweep = () -> finishSweep(true);
+    private final Runnable expireSweep = () -> finishSweep(true,"전체 갱신 제한 시간");
 
     DeliveryProgressController(DeliveryService service) {
         this.service = service;
@@ -67,10 +67,11 @@ final class DeliveryProgressController {
     void cancelRequestedRefresh() { requestedUntil = 0; }
 
     void userInteracted() {
-        if (sweep != null) {
-            if (motionTrace != null) motionTrace.cancelled = true;
-            finishSweep(false);
-        }
+        finishSweep(false,"사용자 터치로 중단");
+    }
+
+    void onDeliveryClick() {
+        finishSweep(false,"기사앱 클릭 이벤트로 중단 · 입력 주체 미확인");
     }
 
     private void requestCardDiagnostic() {
@@ -89,7 +90,7 @@ final class DeliveryProgressController {
 
     private void deliveryHidden() {
         diagnosticWindow = -1;
-        finishSweep(false);
+        finishSweep(false,"배달완료 화면 이탈로 중단");
         watch.suspend();
         banner.leaveScreen();
         deliveryPage = false;
@@ -142,19 +143,35 @@ final class DeliveryProgressController {
             if (!today.equals(date)) lastRefresh = null;
             date = today;
         }
-        if (deliveryPage && definitelyNotDelivery) deliveryHidden();
+        if (deliveryPage && definitelyNotDelivery && pendingMove == null) deliveryHidden();
         if (sampledAt >= 0 && uptime - sampledAt < 300) return;
         sampledAt = uptime;
         try {
             if (coveredByActiveWindow()) { leave(); return; }
             var viewport = viewport();
             boolean diagnosing = diagnosticWindow == currentWindow && uptime <= diagnosticUntil;
+            if (sweep != null && pendingMove != null) {
+                // A gesture callback confirms input delivery, not a fresh accessibility tree.
+                if (gesturePending || uptime < nextFrameAt) return;
+                if (!refreshMovedTree(root)) {
+                    awaitMissingMoveFrame(uptime,"이동 후 노드 새 조회 실패");
+                    return;
+                }
+            }
             var reader = new Tree(viewport,diagnosing);
             var tree = reader.read(root, 0);
-            if (tree == null) { deliveryHidden(); evidence = null; return; }
+            if (tree == null || !hasDeliveryHeading(tree, viewport)) {
+                if (!definitelyNotDelivery && pendingMove != null) {
+                    awaitMissingMoveFrame(uptime,"이동 후 배달완료 화면 노드 미확인");
+                    return;
+                }
+                deliveryHidden();
+                evidence = null;
+                return;
+            }
             var day = store.today(now);
             observeReconciliation(day, DeliveryProgressReader.reconciliation(tree), uptime);
-            if (definitelyNotDelivery || !hasDeliveryHeading(tree, viewport)) {
+            if (definitelyNotDelivery && pendingMove == null) {
                 deliveryHidden();
                 return;
             }
@@ -169,6 +186,10 @@ final class DeliveryProgressController {
                 if (key == null || keys.put(key, new DeliveryProgress.Zone(card.remaining(), card.initial())) != null) {
                     if (diagnosing) copyCardDiagnostic(reader,tree,viewport,trace,reading,0,0,
                             key == null ? "구역 식별 키 사용 불가" : "동일 구역 키 충돌");
+                    if (pendingMove != null) {
+                        awaitMissingMoveFrame(uptime,key == null ? "이동 후 구역 키 확인 실패" : "이동 후 동일 구역 키 충돌");
+                        return;
+                    }
                     deliveryHidden();
                     return;
                 }
@@ -188,9 +209,9 @@ final class DeliveryProgressController {
                         sweep = new DeliveryZoneSweep();
                         lastRefresh = null;
                         pendingFrame = null;
-                        sweepSelection = selections == 1 ? selectedKey : null;
                         motionTrace = new DeliveryZoneSweep.MotionTrace();
                         scrollX = maxScrollX = -1;
+                        lastStripMotionAt = -1;
                         scrollBand = null;
                         pendingMove = null;
                         nextFrameAt = uptime;
@@ -206,8 +227,8 @@ final class DeliveryProgressController {
             }
             if (sweep != null) {
                 // Never send sweep observations into the completion watcher.
-                if (sweepSelection != null && selections == 1 && !sweepSelection.equals(selectedKey)) finishSweep(true);
-                else advanceSweep(root, reading, viewport, sample, DeliveryProgressReader.diagnosticBand(tree,viewport),uptime);
+                // A recycled card's selected flag is not evidence of a tap. Guard and click events cancel the sweep.
+                advanceSweep(root, reading, viewport, sample, DeliveryProgressReader.diagnosticBand(tree,viewport),uptime);
                 banner.show(sweep == null ? DeliveryProgressText.refreshed(lastRefresh,day,now)
                                 : DeliveryProgressText.refreshing(sweep.count()),
                         viewport, reading.headerBottom(), reading.controlsTop());
@@ -242,6 +263,7 @@ final class DeliveryProgressController {
             banner.show(data, viewport, reading.headerBottom(), reading.controlsTop());
         } catch (RuntimeException unavailable) {
             // A display-only feature must not interrupt the existing delivery/scan flow.
+            finishSweep(false,"접근성 조회 예외로 중단");
             deliveryHidden();
             evidence = null;
         }
@@ -320,16 +342,40 @@ final class DeliveryProgressController {
         }
     }
 
-    private void finishSweep(boolean keepResult) {
+    private boolean refreshMovedTree(AccessibilityNodeInfo root) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) service.clearCachedSubtree(root);
+            if (root.refresh()) {
+                motionTrace.refreshedTrees++;
+                pendingMove.step().freshReads++;
+                return true;
+            }
+        } catch (RuntimeException unavailable) { /* Retry without trusting an old snapshot. */ }
+        motionTrace.refreshErrors++;
+        return false;
+    }
+
+    private void awaitMissingMoveFrame(long uptime, String reason) {
+        pendingFrame = null;
+        pendingMove.step().emptyReads++;
+        if (uptime - nextFrameAt >= DeliveryZoneSweep.POST_MOVE_LIMIT_MS) {
+            finishSweep(true,reason);
+            service.requestDeliveryRead();
+        }
+    }
+
+    private void finishSweep(boolean keepResult,String reason) {
         if (sweep == null) return;
         sweep.stop();
         var result = sweep.result();
         if (motionTrace != null) {
+            if (pendingMove != null)
+                pendingMove.step().observed(pendingFrame,0,result.zones().size(),result.remaining(),reason);
             motionTrace.restored = sweep.restored();
             if (!keepResult) motionTrace.cancelled = true;
+            motionTrace.end(reason,result);
         }
         sweep = null;
-        sweepSelection = null;
         pendingFrame = null;
         pendingMove = null;
         gesturePending = false;
@@ -351,11 +397,14 @@ final class DeliveryProgressController {
     private void advanceSweep(AccessibilityNodeInfo root, DeliveryProgressReader.Reading reading,
                               DeliveryProgressReader.Box viewport, DeliveryProgress.Sample sample,
                               DeliveryProgressReader.Box band, long uptime) {
-        if (uptime >= deadline) { finishSweep(true); return; }
+        if (uptime >= deadline) { finishSweep(true,"전체 갱신 제한 시간"); return; }
         if (gesturePending || uptime < nextFrameAt) return;
         if (sample.zones().isEmpty()) {
-            pendingFrame = null;
-            if (uptime - nextFrameAt >= EMPTY_LIMIT_MS) finishSweep(true);
+            if (pendingMove != null) awaitMissingMoveFrame(uptime,"이동 후 묶인 카드 없음");
+            else {
+                pendingFrame = null;
+                if (uptime - nextFrameAt >= EMPTY_LIMIT_MS) finishSweep(true,"첫 화면 카드 판독 실패");
+            }
             return;
         }
         ScrollTarget target = findTarget(root, reading, viewport, band, 0);
@@ -377,42 +426,81 @@ final class DeliveryProgressController {
             boolean atLeft = rail != null && first.left()-rail.left() <= first.width()/2;
             boolean atRight = rail != null && rail.right()-last.right() <= last.width()/2;
             var frame = new DeliveryZoneSweep.Frame(entries,left,right,columns,coveredRow,atLeft,atRight);
-            if (!frame.equals(pendingFrame)) { pendingFrame = frame; pendingSince = uptime; return; }
-            if (uptime - pendingSince < 320) return;
-            motionTrace.leftConfirmed |= left;
-            motionTrace.rightConfirmed |= right;
+            if (!frame.equals(pendingFrame)) { pendingFrame = frame; pendingSince = uptime; }
+            long stableFor = uptime - pendingSince;
+            long quietFor = uptime - Math.max(nextFrameAt,lastStripMotionAt);
             DeliveryZoneSweep.Move move;
+            String endReason = "자동 순회 종료";
             if (pendingMove != null) {
                 var previous = pendingMove;
+                boolean sameCards = previous.before().equals(frame.keys());
+                if (sameCards) previous.step().repeatedReads++;
+                boolean edge = previous.direction() == DeliveryZoneSweep.Move.LEFT ? left : right;
+                var decision = DeliveryZoneSweep.afterMove(previous.requested(), uptime - nextFrameAt,
+                        stableFor,quietFor,previous.before(),frame);
+                if (decision == DeliveryZoneSweep.ReadDecision.WAIT
+                        || !previous.requested() && (stableFor < DeliveryZoneSweep.SETTLE_MS
+                        || quietFor < DeliveryZoneSweep.QUIET_MS) && uptime - nextFrameAt < DeliveryZoneSweep.POST_MOVE_LIMIT_MS)
+                    return;
+                if (decision == DeliveryZoneSweep.ReadDecision.EMPTY) {
+                    finishSweep(true,"이동 후 카드가 제한 시간 안에 안정되지 않음");
+                    return;
+                }
+                if (decision == DeliveryZoneSweep.ReadDecision.UNEXPECTED) {
+                    finishSweep(true,"이동 요청이 거부됐으나 카드가 바뀌어 중단 · 입력 주체 미확인");
+                    return;
+                }
                 pendingMove = null;
-                boolean changed = previous.requested() && DeliveryZoneSweep.actuallyMoved(previous.before(),frame);
+                boolean changed = decision == DeliveryZoneSweep.ReadDecision.CHANGED;
                 if (previous.requested()) {
                     if (previous.swipe()) { if (changed) motionTrace.swipeChanged++; else motionTrace.swipeUnchanged++; }
                     else { if (changed) motionTrace.nodeChanged++; else motionTrace.nodeUnchanged++; }
                 }
-                boolean edge = previous.direction() == DeliveryZoneSweep.Move.LEFT ? left : right;
                 if (!changed && !edge && !previous.swipe()) {
+                    previous.step().observed(frame,0,sweep.count(),sweep.remaining(),"같은 카드만 조회 · 가로 스와이프 재시도");
                     beginSwipe(previous.direction(),frame,reading.cards(),viewport,band,uptime);
                     return;
                 }
+                int added = changed ? sweep.newCards(frame) : 0;
                 move = !changed && !edge ? sweep.blocked(frame) : sweep.accept(frame);
-            } else move = sweep.accept(frame);
-            if (sweep.done()) { finishSweep(true); return; }
+                endReason = changed ? "새 카드 판독 후 순회 종료" : edge ? "별도 근거로 끝 확인"
+                        : previous.requested() ? "이동 요청 후 같은 카드만 확인" : "이동 수단 없음";
+                previous.step().observed(frame,added,sweep.count(),sweep.remaining(),
+                        changed ? "새 카드 판독" : edge ? "카드 미변경 · 별도 끝 근거 확인" : "카드 미변경 · 끝으로 처리하지 않음");
+            } else {
+                if (stableFor < DeliveryZoneSweep.SETTLE_MS) return;
+                motionTrace.initial(frame);
+                move = sweep.accept(frame);
+            }
+            motionTrace.leftConfirmed |= left;
+            motionTrace.rightConfirmed |= right;
+            if (sweep.done()) {
+                finishSweep(true,sweep.result().entire()
+                        ? sweep.restored() ? "전체 집계 완료 · 원위치 확인" : "전체 집계 완료 · 원위치 미확인 · " + endReason
+                        : endReason);
+                return;
+            }
             if (move != DeliveryZoneSweep.Move.NONE) {
                 if (target == null) motionTrace.targetMissing++;
                 else motionTrace.targetFound++;
                 scrollBand = band;
                 scrollX = maxScrollX = -1;
+                lastStripMotionAt = -1;
                 boolean accepted = false;
                 try { accepted = target != null && target.move(move); }
                 catch (RuntimeException ignored) { }
                 if (accepted) {
                     motionTrace.nodeAccepted++;
-                    pendingMove = new PendingMove(move,frame.keys(),false,true);
+                    var step = motionTrace.start(move,"접근성",frame);
+                    step.request = "요청 수락";
+                    pendingMove = new PendingMove(move,frame.keys(),false,true,step);
                     pendingFrame = null;
                     nextFrameAt = uptime + 500;
                 } else {
                     if (target != null) motionTrace.nodeRejected++;
+                    var step = motionTrace.start(move,"접근성",frame);
+                    step.request = target != null ? "요청 거부" : "가로 대상 없음";
+                    step.observed(frame,0,sweep.count(),sweep.remaining(),"가로 스와이프 재시도");
                     beginSwipe(move,frame,reading.cards(),viewport,band,uptime);
                 }
             }
@@ -422,8 +510,7 @@ final class DeliveryProgressController {
     }
 
     void onStripScroll(AccessibilityEvent event) {
-        if (sweep == null || scrollBand == null || event.getWindowId() != currentWindow
-                || event.getMaxScrollX() <= 0 || event.getScrollX() < 0 || event.getScrollX() > event.getMaxScrollX()) return;
+        if (sweep == null || scrollBand == null || event.getWindowId() != currentWindow) return;
         var source = event.getSource();
         if (source == null) return;
         try {
@@ -433,8 +520,12 @@ final class DeliveryProgressController {
             if (source.getPackageName() != null && DeliveryService.MALPS.contentEquals(source.getPackageName())
                     && rect.width()*2L >= scrollBand.width() && rect.height() <= scrollBand.height()*3L/2
                     && y >= scrollBand.top() && y < scrollBand.bottom()) {
-                scrollX = event.getScrollX();
-                maxScrollX = event.getMaxScrollX();
+                lastStripMotionAt = SystemClock.elapsedRealtime();
+                motionTrace.scrollEvents++;
+                if (event.getMaxScrollX() > 0 && event.getScrollX() >= 0 && event.getScrollX() <= event.getMaxScrollX()) {
+                    scrollX = event.getScrollX();
+                    maxScrollX = event.getMaxScrollX();
+                } else scrollX = maxScrollX = -1;
             }
         } finally { source.recycle(); }
     }
@@ -442,15 +533,18 @@ final class DeliveryProgressController {
     private void beginSwipe(DeliveryZoneSweep.Move direction, DeliveryZoneSweep.Frame frame,
                             List<DeliveryProgressReader.Card> cards, DeliveryProgressReader.Box view,
                             DeliveryProgressReader.Box band, long uptime) {
-        pendingMove = new PendingMove(direction,frame.keys(),true,false);
+        var step = motionTrace.start(direction,"가로 스와이프",frame);
+        pendingMove = new PendingMove(direction,frame.keys(),true,false,step);
         pendingFrame = null;
         nextFrameAt = uptime + 450;
         scrollBand = band;
         scrollX = maxScrollX = -1;
+        lastStripMotionAt = -1;
         float density = service.getResources().getDisplayMetrics().density;
         var swipe = DeliveryProgressPlacement.cardSwipe(band,cards,Math.max(5,Math.round(9*density)),Math.round(44*density));
         if (swipe == null || !setTouchGuards(DeliveryProgressPlacement.touchGuardPieces(view,swipe.passage()))) {
             motionTrace.swipeRejected++;
+            step.request = "안전한 스와이프 영역 없음";
             return;
         }
         var current = sweep;
@@ -464,16 +558,20 @@ final class DeliveryProgressController {
         if (sweep != current || !gesturePending) return;
         try {
             if (!deliveryPage || currentWindow != window || !view.equals(viewport()) || coveredByActiveWindow()) {
-                userInteracted();
+                finishSweep(false,"스와이프 전 화면 또는 창이 바뀜");
                 return;
             }
             var root = service.getRootInActiveWindow();
-            if (root == null) { userInteracted(); return; }
+            if (root == null) { finishSweep(true,"스와이프 전 화면 재확인 실패"); return; }
             try {
                 if (root.getWindowId() != window || root.getPackageName() == null
-                        || !DeliveryService.MALPS.contentEquals(root.getPackageName())) { userInteracted(); return; }
+                        || !DeliveryService.MALPS.contentEquals(root.getPackageName())) {
+                    finishSweep(false,"스와이프 전 대상 창이 바뀜"); return;
+                }
                 var tree = new Tree(view,false).read(root,0);
-                if (tree == null || !hasDeliveryHeading(tree,view)) { userInteracted(); return; }
+                if (tree == null || !hasDeliveryHeading(tree,view)) {
+                    finishSweep(true,"스와이프 전 배달완료 화면 재확인 실패"); return;
+                }
             } finally { root.recycle(); }
             int start = direction == DeliveryZoneSweep.Move.RIGHT ? swipe.rightX() : swipe.leftX();
             int end = direction == DeliveryZoneSweep.Move.RIGHT ? swipe.leftX() : swipe.rightX();
@@ -482,25 +580,41 @@ final class DeliveryProgressController {
             path.lineTo(end,swipe.y());
             var gesture = new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,390)).build();
             var callback = new AccessibilityService.GestureResultCallback() {
-                @Override public void onCompleted(GestureDescription completed) { swipeReturned(current,view); }
+                @Override public void onCompleted(GestureDescription completed) {
+                    if (sweep != current || pendingMove == null) return;
+                    pendingMove.step().request = "입력 전달 완료";
+                    swipeReturned(current,view);
+                }
                 @Override public void onCancelled(GestureDescription cancelled) {
-                    if (sweep == current) userInteracted();
+                    if (sweep == current && pendingMove != null) {
+                        pendingMove.step().request = "시스템 콜백 취소";
+                        finishSweep(false,"스와이프 콜백 취소 · 사용자 터치 여부 미확인");
+                    }
                 }
             };
             if (service.dispatchGesture(gesture,callback,null)) {
                 motionTrace.swipeAccepted++;
-                pendingMove = new PendingMove(direction,pendingMove.before(),true,true);
+                pendingMove.step().request = "요청 수락";
+                pendingMove = new PendingMove(direction,pendingMove.before(),true,true,pendingMove.step());
             }
-            else { motionTrace.swipeRejected++; swipeReturned(current,view); }
+            else {
+                motionTrace.swipeRejected++;
+                pendingMove.step().request = "요청 거부";
+                swipeReturned(current,view);
+            }
         } catch (RuntimeException unavailable) {
-            if (sweep == current) { motionTrace.swipeRejected++; swipeReturned(current,view); }
+            if (sweep == current && pendingMove != null) {
+                motionTrace.swipeRejected++;
+                pendingMove.step().request = "요청 예외";
+                swipeReturned(current,view);
+            }
         }
     }
 
     private void swipeReturned(DeliveryZoneSweep current, DeliveryProgressReader.Box view) {
         if (sweep != current) return;
         gesturePending = false;
-        if (!guardTouches(view)) { finishSweep(true); return; }
+        if (!guardTouches(view)) { finishSweep(true,"스와이프 후 터치 보호 복구 실패"); return; }
         nextFrameAt = SystemClock.elapsedRealtime()+450;
         service.requestDeliveryRead();
     }
