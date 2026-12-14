@@ -49,7 +49,8 @@ final class DeliveryProgressText {
             String measured = (day.speedReady(now) ? "시간당 평균 " + rate(metrics.rate()) : "속도 측정 중")
                     + " · 첫 확인 " + time(metrics.first());
             stats = stats.isEmpty() ? measured : stats + " · " + measured;
-        } else if (stats.isEmpty()) stats = "첫 배송 대기 중 · 속도 측정 전";
+        } else if (stats.isEmpty()) stats = (day.beganAfterDeletion() ? "초기화 후 첫 완료 확인 대기" : "첫 배송 대기 중")
+                + " · 속도 측정 전";
         Long eta = !current || counted.isEmpty() ? null
                 : day.eta(new DeliveryProgress.Sample(counted,entire,false),now);
         String etaLine = eta == null ? "" : (entire ? "예상 마감 " : "확인 구역 예상 마감 ")

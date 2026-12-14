@@ -148,11 +148,13 @@ public final class DeliveryProgressActivity extends Activity {
             boolean initial = day.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP;
             bold(box, initial ? "첫 배송 대기 중" : result.compact(), 16);
             for (int i=initial ? 0 : 1;i<result.details().size();i++) text(box,result.details().get(i),13,MUTED);
+            if (day.beganAfterDeletion()) text(box,"초기화 후 첫 완료 확인 대기",13,MUTED);
         } else if (status.waiting()) {
             bold(box, day.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP
                     ? "첫 배송 대기 중" : DeliveryProgressText.WAITING, 16);
             String additional = day.paused() ? "휴식 중" : enabled ? "배너 켜짐" : "배너 꺼짐";
-            text(box, additional + " · " + DeliveryProgressText.FIRST_DELIVERY_HINT, 13, MUTED);
+            text(box, additional + " · " + (day.beganAfterDeletion() ? "초기화 후 첫 완료 확인 대기"
+                    : DeliveryProgressText.FIRST_DELIVERY_HINT), 13, MUTED);
         } else {
             summary(box, day, now, true, false);
             var divider = new View(this);
@@ -180,6 +182,8 @@ public final class DeliveryProgressActivity extends Activity {
             if (day.initialOffer() != null)
                 text(departure,"첫 전체 집계 " + DeliveryProgressText.orders(day.initialOffer().count())
                         + " · 첫 배송 전이었는지 확인해 주세요.",13,MUTED);
+            else if (day.beganAfterDeletion() && value.count() == null)
+                text(departure,"초기화 전 출발 물량은 추정하지 않아요. 실제로 가지고 출발한 건수를 입력해 주세요.",13,MUTED);
             fullAction(departure,"출발 건수 입력",TONAL,INK,() -> reviewDeparture(day.date));
         }
     }

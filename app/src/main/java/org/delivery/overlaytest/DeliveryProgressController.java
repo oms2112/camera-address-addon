@@ -605,6 +605,7 @@ final class DeliveryProgressController {
                     });
                 if (manualEndRequested && settled) {
                     finishManualScan();
+                    seedFinishedViewport(day,sample);
                     var kept = lastRefresh == null ? result : lastRefresh;
                     boolean current = sample.zones().entrySet().containsAll(kept.zones().entrySet());
                     banner.show(DeliveryProgressText.manualFinished(kept,day,now,current),viewport,
@@ -995,6 +996,15 @@ final class DeliveryProgressController {
         if (changed) store.save(day);
     }
 
+    private void seedFinishedViewport(DeliveryProgress.Day day,DeliveryProgress.Sample sample) {
+        if (sample.zones().isEmpty() || sample.explicitZero()) return;
+        boolean changed = watch.seedVerifiedViewport(day,sample);
+        // Do not use earlier or off-screen sweep rows to establish continuity here.
+        changed |= day.rememberVisibleRemaining(sample);
+        if (changed) store.save(day);
+        completionDiagnostic("훑기 종료 · 현재 화면의 안정된 " + sample.zones().size() + "개 구역을 새 판독 기준으로 연결");
+    }
+
     private void advanceSweep(AccessibilityNodeInfo root, DeliveryProgressReader.Reading reading,
                               DeliveryProgressReader.Box viewport, DeliveryProgress.Sample sample,
                               DeliverySwipeProbe.Snapshot geometry, long uptime) {
@@ -1030,7 +1040,7 @@ final class DeliveryProgressController {
             boolean atLeft = rail != null && first.left()-rail.left() <= first.width()/2;
             boolean atRight = rail != null && rail.right()-last.right() <= last.width()/2;
             var frame = new DeliveryZoneSweep.Frame(entries,left,right,columns,coveredRow,atLeft,atRight);
-            if (!frame.samePlacement(pendingFrame)) pendingSince = uptime;
+            if (!frame.equals(pendingFrame)) pendingSince = uptime;
             if (!DeliverySwipeProbe.sameGeometry(geometry,pendingGeometry,2)) {
                 pendingGeometrySince = uptime;
                 pendingGeometry = geometry;
@@ -1101,6 +1111,7 @@ final class DeliveryProgressController {
                 finishSweep(true,sweep.result().entire()
                         ? sweep.restored() ? "전체 집계 완료 · 원위치 확인" : "전체 집계 완료 · 원위치 미확인 · " + endReason
                         : endReason);
+                if (stableFor >= DeliveryZoneSweep.SETTLE_MS) seedFinishedViewport(store.today(System.currentTimeMillis()),sample);
                 return;
             }
             if (move != DeliveryZoneSweep.Move.NONE) {

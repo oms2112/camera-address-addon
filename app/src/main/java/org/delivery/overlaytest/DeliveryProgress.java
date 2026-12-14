@@ -66,6 +66,7 @@ final class DeliveryProgress {
         private final Set<String> continuouslyVisible = new HashSet<>();
         private record CardReading(Zone zone,long since) {}
         private final Map<String,CardReading> cardReadings = new LinkedHashMap<>();
+        private final Map<String,CardReading> firstCardReadings = new LinkedHashMap<>();
         private record LastZero(String key,Zone zero,Set<String> neighbors,long at) {}
         private LastZero lastZero;
         private long pendingAt, loadingAt = -1, missingAt = -1, rootGapAt = -1;
@@ -77,6 +78,7 @@ final class DeliveryProgress {
             connected = false;
             continuouslyVisible.clear();
             cardReadings.clear();
+            firstCardReadings.clear();
             needsScopeCommit = false;
             loadingAt = -1;
             missingAt = -1;
@@ -87,9 +89,24 @@ final class DeliveryProgress {
 
         boolean hasBaseline() { return accepted != null; }
 
+        /** Adopt only the last settled on-screen frame of a finished sweep, not the aggregate.
+         * The controller calls this after stopping all gesture/scan work on that same window. */
+        boolean seedVerifiedViewport(Day day,Sample visible) {
+            if (visible.zones().isEmpty() || visible.explicitZero()) return false;
+            boolean changed = day.refreshRemaining(visible.zones());
+            suspend();
+            accepted = day.applyDriverConfirmations(visible);
+            continuouslyVisible.addAll(accepted.zones().keySet());
+            connected = true;
+            // The next normal sample must still stabilize before it can record any decrease.
+            needsScopeCommit = true;
+            return changed;
+        }
+
         // A null root is not a confirmed window switch. Hold only the same delivery window's
         // ordinary positive-quantity baseline, never evidence for a disappearing/zero card.
         void rootUnavailable(long uptime) {
+            firstCardReadings.clear();
             if (accepted == null) return;
             if (rootGapAt < 0) rootGapAt = uptime;
             if (uptime-rootGapAt > ROOT_GAP_MS) { suspend(); return; }
@@ -131,11 +148,13 @@ final class DeliveryProgress {
             lastZero = null;
             pending = null;
             cardReadings.clear();
+            firstCardReadings.clear();
             navigationPending = true;
         }
 
         /** The caller must still see the same verified delivery header and evidence of a reload. */
         void loading(long uptime) {
+            firstCardReadings.clear();
             if (accepted == null) return;
             cardReadings.clear();
             if (loadingAt < 0) loadingAt = uptime;
@@ -197,9 +216,13 @@ final class DeliveryProgress {
             if (!sample.equals(pending)) {
                 pending = sample;
                 pendingAt = uptime;
+                if (accepted == null) return primeFirstCards(day,sample,now,uptime,evidence);
                 return confirmStableCards(day,sample,now,uptime,evidence);
             }
-            if (uptime - pendingAt < STABILITY_MS) return confirmStableCards(day,sample,now,uptime,evidence);
+            if (uptime - pendingAt < STABILITY_MS) {
+                if (accepted == null) return primeFirstCards(day,sample,now,uptime,evidence);
+                return confirmStableCards(day,sample,now,uptime,evidence);
+            }
             boolean changed = false;
             long decreased = 0, completed = 0;
             var reductions = new ArrayList<Reduction>();
@@ -235,6 +258,7 @@ final class DeliveryProgress {
             lastZero = null;
             navigationPending = false;
             cardReadings.clear();
+            firstCardReadings.clear();
             needsScopeCommit = false;
             accepted = sample;
             connected = true;
@@ -245,6 +269,30 @@ final class DeliveryProgress {
 
         private static Observation waiting(Sample sample,LastCardEvidence evidence) {
             return new Observation(false,false,sample,0,0,List.of(),evidence,Set.of());
+        }
+
+        /** A neighbor's count changing need not starve the first baseline after reset. */
+        private Observation primeFirstCards(Day day,Sample sample,long now,long uptime,LastCardEvidence evidence) {
+            if (navigationPending || sample.explicitZero()) return waiting(sample,evidence);
+            firstCardReadings.keySet().retainAll(sample.zones().keySet());
+            var settled = new LinkedHashMap<String,Zone>();
+            for (var entry : sample.zones().entrySet()) {
+                String key = entry.getKey();
+                Zone next = entry.getValue();
+                if (next.remaining() == 0) { firstCardReadings.remove(key); continue; }
+                var previous = firstCardReadings.get(key);
+                if (previous == null || !previous.zone().equals(next)) firstCardReadings.put(key,new CardReading(next,uptime));
+                else if (uptime-previous.since() >= STABILITY_MS) settled.put(key,next);
+            }
+            if (settled.isEmpty()) return waiting(sample,evidence);
+            var base = new Sample(settled,false,false);
+            boolean changed = day.accept(base,false,Set.of(),now);
+            accepted = base;
+            continuouslyVisible.addAll(settled.keySet());
+            connected = true;
+            needsScopeCommit = true;
+            firstCardReadings.clear();
+            return new Observation(false,changed,sample,0,0,List.of(),evidence,Set.of());
         }
 
         /** Keep normal per-card evidence independent of unrelated viewport changes. The special
@@ -356,6 +404,7 @@ final class DeliveryProgress {
             return true;
         }
         boolean paused() { return pausedAt != 0; }
+        boolean beganAfterDeletion() { return beganAfterDeletion; }
         boolean partial() { return partial; }
         boolean finished() { return finished; }
         boolean observed() { return started || departure().count() != null || paused() || !breaks.isEmpty(); }

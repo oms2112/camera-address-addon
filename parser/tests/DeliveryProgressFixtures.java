@@ -37,6 +37,8 @@ public final class DeliveryProgressFixtures {
         driverConfirmsDisappearingLastZoneOnce();
         recordedThroughInterruptedProvider();
         deletedDayStartsAsPartial();
+        firstDeliveryImmediatelyAfterSweep();
+        firstDeliveryWithUnsettledNeighbors();
         freeBannerPlacement();
         tracking();
         briefWindowTransitions();
@@ -882,6 +884,59 @@ public final class DeliveryProgressFixtures {
         check(afterRestart.metrics(START+M,false).completed() == 1
                 && afterRestart.metrics(START+M,false).first() == START+M && afterRestart.partial(),
                 "only a new observable delivery after deletion enters the fresh partial record");
+    }
+
+    private static void firstDeliveryImmediatelyAfterSweep() throws Exception {
+        var start = sample(false,Map.of(A,z(6,null),B,z(5,null),C,z(10,null)));
+        var next = sample(false,Map.of(A,z(5,null),B,z(5,null),C,z(10,null)));
+        var day = DeliveryProgress.Day.afterDeletion(DeliveryProgress.date(START));
+        day.setManualDeparture(21);
+        day.refreshRemaining(start.zones());
+        day.setSweepSnapshot(new DeliveryZoneSweep.Result(start.zones(),false),true);
+        var baselineOnly = DeliveryProgress.Day.read(day.date,day.json());
+        stable(new DeliveryProgress.Watch(),baselineOnly,next,1);
+        check(baselineOnly.zone(A).remaining() == 5 && !baselineOnly.hasFirstDelivery(),
+                "a changed first passive read after a sweep without a live anchor reproduces the old omission");
+        var watch = new DeliveryProgress.Watch();
+        watch.seedVerifiedViewport(day,start);
+        check(day.metrics(START,false).completed() == 0 && !day.hasFirstDelivery()
+                && DeliveryProgressText.overview(day,start.zones(),false,true,start.zones(),true,null,START)
+                        .stats().startsWith("초기화 후 첫 완료 확인 대기"),
+                "a settled scan establishes a live baseline without counting or starting the clock");
+        watch.observe(day,next,START+M,1_000);
+        check(!day.hasFirstDelivery(),"a single lower reading is not first completion");
+        var outcome = watch.observe(day,next,START+M+400,1_400);
+        day.setSweepSnapshot(day.sweepSnapshot().visibleUpdate(outcome.sample().zones()),true);
+        var stored = DeliveryProgress.Day.read(day.date,day.json());
+        check(outcome.completed() == 1 && stored.metrics(START+2*M,false).completed() == 1
+                && stored.metrics(START+2*M,false).first() == START+M+400
+                && stored.sweepSnapshot().remaining() == 20
+                && stored.partial() && stored.departure().count() == 21
+                && stored.departure().source() == DeliveryProgress.DepartureSource.DIRECT,
+                "the first new delivery persists independently of the direct departure figure and partial scope");
+        watch.suspend();
+        stable(watch,stored,next,3);
+        check(stored.metrics(START+3*M,false).completed() == 1
+                && !stored.offerInitialSweep(new DeliveryZoneSweep.Result(start.zones(),true),START+3*M),
+                "no repeat count after reentry and no guessed departure after a reset");
+        var offscreen = DeliveryProgress.Day.afterDeletion(day.date);
+        offscreen.refreshRemaining(start.zones());
+        watch = new DeliveryProgress.Watch();
+        watch.seedVerifiedViewport(offscreen,sample(false,Map.of(B,z(5,null),C,z(10,null))));
+        stable(watch,offscreen,next,1);
+        check(!offscreen.hasFirstDelivery(),"rows only in the previous aggregate are not a live completion baseline");
+    }
+
+    private static void firstDeliveryWithUnsettledNeighbors() {
+        var day = DeliveryProgress.Day.afterDeletion(DeliveryProgress.date(START));
+        var watch = new DeliveryProgress.Watch();
+        watch.observe(day,sample(false,Map.of(A,z(6,null),B,z(5,null))),START,1_000);
+        watch.observe(day,sample(false,Map.of(A,z(6,null),B,z(6,null))),START+400,1_400);
+        check(day.zone(A).remaining() == 6 && !day.hasFirstDelivery(),"one stable zone establishes the first baseline while a neighbor changes");
+        watch.observe(day,sample(false,Map.of(A,z(5,null),B,z(7,null))),START+M,2_000);
+        var confirmed = watch.observe(day,sample(false,Map.of(A,z(5,null),B,z(8,null))),START+M+400,2_400);
+        check(confirmed.completed() == 1 && day.metrics(START+2*M,false).first() == START+M+400,
+                "one same-zone decrease records first delivery without waiting for other zone counts");
     }
 
     private static void freeBannerPlacement() {
