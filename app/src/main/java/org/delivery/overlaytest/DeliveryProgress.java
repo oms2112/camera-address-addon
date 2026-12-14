@@ -209,6 +209,12 @@ final class DeliveryProgress {
         Long lastBannerRemaining() {
             return sweepSnapshot == null ? lastVisibleRemaining : Long.valueOf(sweepSnapshot.remaining());
         }
+        Map<String,Zone> lastBannerZones() {
+            if (sweepSnapshot != null) return sweepSnapshot.zones();
+            var scoped = new LinkedHashMap<String,Zone>();
+            zones.forEach((key,zone) -> { if (lastVisibleKeys.contains(key)) scoped.put(key,zone); });
+            return Collections.unmodifiableMap(scoped);
+        }
         boolean rememberVisibleRemaining(Sample sample) {
             if (sample.zones().isEmpty()) return false;
             long remaining = sample.zones().values().stream().mapToLong(Zone::remaining).sum();

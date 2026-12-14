@@ -67,9 +67,36 @@ final class DeliveryProgressPlacement {
     /** Visibility and expansion belong to the overlay visit, not to today's delivery ledger. */
     static final class Expansion {
         private boolean expanded;
+        private boolean outside;
+        private int windowId = -1;
+        private boolean complete;
         boolean shownExpanded() { return expanded; }
         void toggle() { expanded = !expanded; }
         void leaveScreen() { expanded = false; }
+        boolean showOutside(int nextWindowId) {
+            boolean moved = !outside || nextWindowId >= 0 && windowId >= 0 && nextWindowId != windowId;
+            outside = true;
+            if (nextWindowId >= 0) windowId = nextWindowId;
+            if (moved) leaveScreen();
+            return moved;
+        }
+        boolean showDelivery() {
+            if (!outside) return false;
+            outside = false;
+            windowId = -1;
+            leaveScreen();
+            return true;
+        }
+        void present(boolean done) {
+            if (done && !complete) expanded = true;
+            complete = done;
+        }
+        void reset() {
+            outside = false;
+            windowId = -1;
+            complete = false;
+            leaveScreen();
+        }
     }
 
     static boolean coversDelivery(DeliveryProgressReader.Box delivery, DeliveryProgressReader.Box other) {

@@ -287,8 +287,8 @@ final class DeliveryProgressController {
             manualCaptureUntil = 0;
     }
 
-    void leave() {
-        deliveryHidden();
+    void leave(int windowId) {
+        deliveryHidden(windowId);
         currentWindow = -1;
         sampledAt = -1;
         reportWatch.reset();
@@ -334,15 +334,22 @@ final class DeliveryProgressController {
     }
 
     private void deliveryHidden() {
+        deliveryHidden(currentWindow);
+    }
+
+    private void deliveryHidden(int windowId) {
         clearVisit();
-        showOutside();
+        showOutside(windowId);
     }
 
     private void showOutside() {
+        showOutside(-1);
+    }
+
+    private void showOutside(int windowId) {
         long now = System.currentTimeMillis();
         var day = store.today(now);
-        banner.showOutside(day.lastBannerRemaining(),day.routeProgress(Map.of()),
-                DeliveryProgressText.savedCompletionPanel(day,now),viewport());
+        banner.showOutside(day.lastBannerRemaining(),DeliveryProgressText.lastConfirmedOverview(day,now),viewport(),windowId);
     }
 
     void updateBannerAppearance() { banner.updateAppearance(); }
@@ -361,12 +368,12 @@ final class DeliveryProgressController {
         diagnosticWindow = -1;
         finishSweep(false,"배달완료 화면 이탈로 중단");
         watch.suspend();
-        banner.collapse();
+        if (deliveryPage) banner.collapse();
         deliveryPage = false;
     }
 
     void checkWindowCoverage() {
-        if (deliveryPage && coveredByActiveWindow()) leave();
+        if (deliveryPage && coveredByActiveWindow()) leave(-1);
     }
 
     /** A system shade can take focus before Android switches the reported active root.
@@ -450,7 +457,7 @@ final class DeliveryProgressController {
         AccessibilityNodeInfo acquiredRoot = null;
         boolean cacheDisabled = false;
         try {
-            if (coveredByActiveWindow()) { leave(); return; }
+            if (coveredByActiveWindow()) { leave(-1); return; }
             var viewport = viewport();
             boolean diagnosing = diagnosticWindow == currentWindow && uptime <= diagnosticUntil;
             boolean auditWindow = "parser-staging".equals(BuildConfig.PARSER_RULES_REF)

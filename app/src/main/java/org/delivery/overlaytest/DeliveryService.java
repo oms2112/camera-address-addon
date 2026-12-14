@@ -302,7 +302,7 @@ public final class DeliveryService extends AccessibilityService {
                         && !getPackageName().contentEquals(owner) && !isTemporarySystemWindow(owner)
                         && event.getWindowId() >= 0 && event.getContentChangeTypes() == 0) {
                     deliveryProgress.cancelRequestedRefresh();
-                    leaveDeliveryProgress();
+                    leaveDeliveryProgress(event.getWindowId());
                 } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                     checkDeliveryWindowCoverage();
                 }
@@ -328,7 +328,7 @@ public final class DeliveryService extends AccessibilityService {
             return;
         }
         PickupSingleReceipt.onEvent(event);
-        if (cameraEvent && enabled) leaveDeliveryProgress();
+        if (cameraEvent && enabled) leaveDeliveryProgress(event.getWindowId());
         if (cameraEvent && enabled && showPreparedCameraBanner(event)) return;
         handleAccessibilityEvent(event);
     }
@@ -417,7 +417,7 @@ public final class DeliveryService extends AccessibilityService {
         }
         try {
             CharSequence owner = root.getPackageName();
-            if (owner == null || !MALPS.contentEquals(owner)) leaveDeliveryProgress();
+            if (owner == null || !MALPS.contentEquals(owner)) leaveDeliveryProgress(root.getWindowId());
             if (owner != null && SAMSUNG_CAMERA.contentEquals(owner)) {
                 resetScanList();
                 missingRootAt = -1;
@@ -1274,8 +1274,12 @@ public final class DeliveryService extends AccessibilityService {
     }
 
     private void leaveDeliveryProgress() {
+        leaveDeliveryProgress(-1);
+    }
+
+    private void leaveDeliveryProgress(int windowId) {
         var progress = enabledDeliveryProgress();
-        if (progress != null) progress.leave();
+        if (progress != null) progress.leave(windowId);
         else if (deliveryProgress != null) deliveryProgress.disable();
     }
 

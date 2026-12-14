@@ -34,6 +34,8 @@ public final class DeliveryProgressFixtures {
         refreshButtonOnlyWhenRemainingNeedsConfirmation();
         stagedProgressDesignUsesActualZoneStarts();
         savedTodayCompletionRestoresWithoutAnotherRead();
+        outsideBannerShowsSavedProgressWithoutPolling();
+        outsideBannerExpansionFollowsScreenChangesOnly();
         bannerSettingsKeepBackgroundAndAnchorsSeparate();
         departureReportAndDirectEntryStaySeparate();
         initialLoadAndFirstCompletionAreIndependent();
@@ -761,6 +763,74 @@ public final class DeliveryProgressFixtures {
         stable(watch,generic,new DeliveryProgress.Sample(Map.of(),false,true),1);
         check(DeliveryProgressText.savedCompletionPanel(generic,START+2*M) == null && !generic.hasFirstDelivery(),
                 "a generic zero card or empty list never manufactures finished state");
+    }
+
+    private static void outsideBannerShowsSavedProgressWithoutPolling() throws Exception {
+        var watch = new DeliveryProgress.Watch();
+        var day = day();
+        stable(watch,day,route(10,10),0);
+        var scoped = route(8,10);
+        stable(watch,day,scoped,1);
+        day.rememberVisibleRemaining(scoped);
+        day.rememberNames(Map.of(A,"가상 구역"));
+        var reopened = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        String before = reopened.json().toString();
+        var saved = DeliveryProgressText.lastConfirmedOverview(reopened,START+30*M);
+        check(saved.panel().percent().equals("20%") && saved.panel().headline().equals("2 / 10건 완료")
+                && saved.panel().detail().equals("남은 8건") && saved.panel().scope().contains("마지막 확인")
+                && saved.eta().isEmpty() && saved.rows().size() == 1 && saved.rows().get(0).name().equals("가상 구역")
+                && saved.rows().get(0).remaining() == 8 && !saved.rows().get(0).selected(),
+                "outside overview restores progress, total, and zone data without presenting it as live");
+        check(before.equals(reopened.json().toString()) && reopened.metrics(START+30*M,false).completed() == 2
+                && saved.equals(DeliveryProgressText.lastConfirmedOverview(reopened,START+60*M)),
+                "reopening the saved snapshot does not record completion or compute a changing rate while away");
+
+        var partial = day();
+        watch = new DeliveryProgress.Watch();
+        var two = sample(false,Map.of(A,z(3,4),B,z(1,1)));
+        stable(watch,partial,two,0);
+        partial.rememberNames(Map.of(A,"가상 1",B,"가상 2"));
+        check(partial.canConfirmLast(B),"fixture includes a last package that can be confirmed on the delivery screen");
+        var one = sample(false,Map.of(A,z(3,4)));
+        stable(watch,partial,one,1);
+        partial.rememberVisibleRemaining(one);
+        var only = DeliveryProgressText.lastConfirmedOverview(partial,START+10*M);
+        check(only.panel().percent().equals("–") && only.panel().detail().equals("남은 3건")
+                && only.panel().scope().startsWith("마지막 확인 · 확인한 구역 기준") && only.rows().size() == 2
+                && only.rows().stream().noneMatch(row -> row.canConfirm() || row.reviewDeferred()),
+                "outside partial snapshot keeps previous rows, identifies its scope, and exposes no completion actions");
+        partial.acceptSweepSnapshot(new DeliveryZoneSweep.Result(two.zones(),false),true);
+        var swept = DeliveryProgressText.lastConfirmedOverview(partial,START+10*M);
+        check(swept.panel().detail().equals("남은 4건") && swept.rows().size() == 2,
+                "the saved sweep remains the last confirmed aggregate after leaving its screen");
+
+        stable(new DeliveryProgress.Watch(),reopened,route(0,10),31);
+        var complete = DeliveryProgressText.lastConfirmedOverview(
+                DeliveryProgress.Day.read(day.date,reopened.json()),START+45*M);
+        check(complete.panel().complete() && complete.panel().percent().equals("100%")
+                && complete.panel().headline().equals("배송 종료 · 10건"),
+                "the non-delivery path restores the saved completion summary after a restart");
+        check(DeliveryProgressText.lastConfirmedOverview(day(),START) == null,
+                "a day without observations does not invent a last confirmed snapshot");
+    }
+
+    private static void outsideBannerExpansionFollowsScreenChangesOnly() {
+        var state = new DeliveryProgressPlacement.Expansion();
+        state.toggle();
+        check(state.showOutside(10) && !state.shownExpanded(),"leaving the delivery screen collapses the card");
+        state.toggle();
+        check(!state.showOutside(10) && !state.showOutside(-1) && state.shownExpanded(),
+                "tapping the dot works outside and repeated reads or a missing root cannot close it");
+        check(state.showOutside(11) && !state.shownExpanded(),"a different foreground window collapses the card once");
+        state.toggle();
+        check(state.showDelivery() && !state.shownExpanded(),"returning to the delivery screen does not auto-open it");
+        state.reset();
+        state.showOutside(12);
+        state.present(true);
+        check(state.shownExpanded(),"startup with completed history opens the mint summary without a delivery visit");
+        state.toggle();
+        state.present(true);
+        check(!state.shownExpanded(),"an unchanged completion summary stays collapsed after a tap");
     }
 
     private static void bannerSettingsKeepBackgroundAndAnchorsSeparate() {

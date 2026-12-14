@@ -44,6 +44,18 @@ final class DeliveryProgressText {
     static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
                              boolean entire,boolean current,Map<String,DeliveryProgress.Zone> observed,
                              boolean readable,String selected,long now) {
+        return overview(day,counted,entire,current,observed,readable,selected,now,false);
+    }
+
+    static Overview lastConfirmedOverview(DeliveryProgress.Day day,long now) {
+        var counted = day.lastBannerZones();
+        var sweep = day.sweepSnapshot();
+        return overview(day,counted,sweep != null && sweep.entire(),false,counted,true,null,now,true);
+    }
+
+    private static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
+                                     boolean entire,boolean current,Map<String,DeliveryProgress.Zone> observed,
+                                     boolean readable,String selected,long now,boolean snapshotOnly) {
         var order = new LinkedHashSet<>(observed.keySet());
         order.addAll(counted.keySet());
         order.addAll(day.zoneNames().keySet());
@@ -58,8 +70,8 @@ final class DeliveryProgressText {
             var compared = day.comparedZone(key);
             rows.add(new ZoneRow(key,name,zone.remaining(),key.equals(selected) && readable && visible,
                     !visible || !readable || observed.get(key).remaining() != zone.remaining(),
-                    readable && !visible && day.canConfirmLast(key),day.driverConfirmed(key),
-                    !readable && !visible && day.canConfirmLast(key),initial == null ? null : initial.count(),
+                    !snapshotOnly && readable && !visible && day.canConfirmLast(key),day.driverConfirmed(key),
+                    !snapshotOnly && !readable && !visible && day.canConfirmLast(key),initial == null ? null : initial.count(),
                     zone.remaining() == 0 && compared != null && compared.remaining() == 0));
         }
         Long last = counted.isEmpty() ? day.lastBannerRemaining() : null;
@@ -69,10 +81,11 @@ final class DeliveryProgressText {
                 + orders(counted.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum());
         String coverage = counted.isEmpty() ? (last == null ? "" : "마지막 확인") : !current ? (entire ? "마지막 확인" : "마지막 확인 · 확인한 구역 기준")
                 : entire ? "전체 구역" : "확인한 구역 기준";
-        var metrics = day.metrics(now,true);
+        var metrics = day.metrics(now,!snapshotOnly);
         String stats = day.paused() ? "일시정지" : "";
         if (day.hasFirstDelivery()) {
-            String measured = (day.speedReady(now) ? "시간당 평균 " + rate(metrics.rate()) : "속도 측정 중")
+            String measured = (day.speedReady(snapshotOnly ? metrics.last() : now)
+                    ? "시간당 평균 " + rate(metrics.rate()) : "속도 측정 중")
                     + " · 첫 확인 " + time(metrics.first());
             stats = stats.isEmpty() ? measured : stats + " · " + measured;
         } else if (stats.isEmpty()) stats = (day.beganAfterDeletion() ? "초기화 후 첫 완료 확인 대기" : "첫 배송 대기 중")
@@ -82,7 +95,7 @@ final class DeliveryProgressText {
         String etaLine = eta == null ? "" : (entire ? "예상 마감 " : "확인 구역 예상 마감 ")
                 + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta)));
         return new Overview(day.date,amount,coverage,stats,etaLine,List.copyOf(rows),
-                makePanel(day,progress,amount,current,observed,eta,now));
+                makePanel(day,progress,amount,current,observed,eta,now,snapshotOnly));
     }
 
     static String panelPercent(DeliveryProgress.RouteProgress progress) {
@@ -98,10 +111,12 @@ final class DeliveryProgressText {
     }
 
     private static Panel makePanel(DeliveryProgress.Day day,DeliveryProgress.RouteProgress progress,String amount,
-                                   boolean current,Map<String,DeliveryProgress.Zone> observed,Long eta,long now) {
+                                   boolean current,Map<String,DeliveryProgress.Zone> observed,Long eta,long now,
+                                   boolean snapshotOnly) {
         var done = savedCompletionPanel(day,now);
         if (done != null) return done;
-        String speed = measuredSpeed(day,day.metrics(now,true),now);
+        var metrics = day.metrics(now,!snapshotOnly);
+        String speed = measuredSpeed(day,metrics,snapshotOnly ? metrics.last() : now);
         boolean latest = current && (!progress.entire() || day.allPositiveRouteVisible(observed));
         String scope = !latest ? "마지막 확인" : "";
         if (!progress.entire()) scope += (scope.isEmpty() ? "" : " · ") + "확인한 구역 기준";
