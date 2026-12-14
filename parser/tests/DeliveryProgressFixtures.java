@@ -36,6 +36,7 @@ public final class DeliveryProgressFixtures {
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
         followupScanCancellationDoesNotInventDelivery();
+        missingMultiParcelScanCanBeCancelled();
         oldPendingLastCardCanBeDiscardedWithoutACompletion();
         confirmedExtraDeliveryKeepsOriginalDeparture();
         outsideBannerShowsSavedProgressWithoutPolling();
@@ -843,6 +844,38 @@ public final class DeliveryProgressFixtures {
         check(after.resolveAdditional(B,1,true,false,START+9*M)
                 && after.metrics(START+9*M,false).equals(baseline) && after.savedCompletion(START+9*M).count() == 11,
                 "backing out and deleting a scan without a visible same-card zero can be explicitly cancelled too");
+    }
+
+    private static void missingMultiParcelScanCanBeCancelled() throws Exception {
+        var watch = new DeliveryProgress.Watch();
+        var day = day();
+        day.setManualDeparture(12);
+        stable(watch,day,route(12,12),0);
+        stable(watch,day,route(5,12),1);
+        stable(watch,day,route(0,12),2);
+        var baseline = day.metrics(START+2*M,false);
+        var scanned = sample(false,Map.of(B,z(2,null)));
+        stable(watch,day,scanned,3);
+        day.rememberNames(Map.of(B,"EE"));
+        var present = DeliveryProgressText.overview(day,Map.of(),false,false,scanned.zones(),true,null,START+3*M);
+        check(present.panel().headline().equals("배송 중 · 남은 2건") && !present.rows().get(0).canConfirm(),
+                "the visible unchanged extra is not offered as a delivery or cancellation");
+        var generic = sample(false,Map.of(C,z(0,null)));
+        stable(watch,day,generic,4);
+        var reopened = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        var missing = DeliveryProgressText.overview(reopened,Map.of(),false,false,generic.zones(),true,null,START+4*M);
+        check(missing.panel().headline().equals("처리 확인 대기 · 마지막 확인 2건")
+                && missing.rows().get(0).name().equals("EE") && missing.rows().get(0).additionalReview() == 2
+                && reopened.metrics(START+4*M,false).equals(baseline),
+                "a generic zero plus two missing parcels offers a decision but does not change the journal");
+        check(!reopened.resolveAdditional(B,2,false,false,START+4*M),"a stale two-parcel action cannot apply if the unchanged card returns");
+        check(reopened.resolveAdditional(B,2,true,false,START+5*M)
+                && !reopened.resolveAdditional(B,2,true,false,START+5*M),"explicit cancellation removes the last known two once");
+        var after = DeliveryProgress.Day.read(day.date,new JSONObject(reopened.json().toString()));
+        check(after.metrics(START+5*M,false).equals(baseline) && after.departure().count() == 12
+                && after.lastBannerRemaining() == 0 && after.savedCompletion(START+5*M).count() == 12
+                && DeliveryProgressText.hideCompletedBanner(true,after,START+5*M),
+                "after relaunch 12 completions, first/last confirmation and the hidden completed banner are preserved");
     }
 
     private static void oldPendingLastCardCanBeDiscardedWithoutACompletion() throws Exception {

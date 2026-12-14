@@ -118,10 +118,13 @@ final class DeliveryProgressText {
         String scope = (rows.stream().anyMatch(ZoneRow::lastKnown) ? "마지막 확인 · " : "") + "확인한 추가 구역 기준";
         var metric = day.metrics(now,false);
         String status = day.paused() ? "일시정지" : "배송 중";
-        if (rows.stream().anyMatch(row -> row.additionalReview() > 0) || day.additionalRemaining() == 0)
+        boolean reviewing = rows.stream().anyMatch(row -> row.additionalReview() > 0);
+        if (reviewing || day.additionalRemaining() == 0)
             status = "배송/취소 확인 대기";
+        String headline = reviewing && rows.stream().allMatch(ZoneRow::lastKnown)
+                ? "처리 확인 대기 · 마지막 확인 " + orders(day.additionalRemaining()) : status+" · "+amount;
         return new Overview(day.date,amount,scope,"","",List.copyOf(rows),
-                new Panel("–",null,status+" · "+amount,measuredSpeed(day,metric,metric.last()),
+                new Panel("–",null,headline,measuredSpeed(day,metric,metric.last()),
                         "오늘 완료 " + orders(metric.completed()),scope,false));
     }
 

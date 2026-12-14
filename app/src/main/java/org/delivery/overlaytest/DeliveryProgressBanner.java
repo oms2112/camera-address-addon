@@ -326,8 +326,10 @@ final class DeliveryProgressBanner {
                     : confirming.name()+"의 마지막 1건은 실제 배송했나요, 아니면 오스캔으로 취소했나요?");
             prompt.setPadding(dp(2),dp(3),dp(2),dp(6));
             rows.addView(prompt,new LinearLayout.LayoutParams(-1,-2));
-            addAction("실제 배송 완료로 기록",() -> resolveReview(true));
-            addAction("오스캔·취소 · 기록 안 함",() -> resolveReview(false));
+            boolean multiple = confirming.additionalReview() > 1;
+            String all = multiple ? confirming.additionalReview()+"건 모두 " : "";
+            addAction(all+"실제 배송 완료로 기록",() -> resolveReview(true));
+            addAction(all+"오스캔·취소 · 기록 안 함",() -> resolveReview(false));
             addAction("닫기",this::returnToZoneList);
         } else if (!outside && menuOpened) {
             if (manualBrowsing) addAction("수동 훑기 끝내기",manualAction);

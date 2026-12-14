@@ -55,7 +55,8 @@ final class DeliveryProgress {
             if (unresolved < 1 || unresolved > 999_999 || remaining < 0 || remaining > unresolved)
                 throw new IllegalArgumentException("Invalid additional load");
         }
-        int toReview(boolean missing) { return missing && remaining == 1 ? unresolved : unresolved-remaining; }
+        // Disappearance only offers a manual decision. It proves neither delivery nor cancellation.
+        int toReview(boolean missing) { return missing ? unresolved : unresolved-remaining; }
     }
     enum DepartureSource { UNKNOWN, DIRECT, INITIAL_SWEEP }
     record Departure(Integer count,DepartureSource source) {}
