@@ -17,6 +17,7 @@ import org.json.JSONObject;
 /** Private, no-backup daily records. Only verified upper zone-card labels are stored with keyed digests. */
 final class DeliveryProgressStore {
     static final String ENABLED = "deliveryProgressEnabled";
+    static final String BACKGROUND_TRANSPARENCY = "deliveryBannerBackgroundTransparency";
     static boolean bannerEnabled(android.content.SharedPreferences settings) {
         return settings.getBoolean(ENABLED, false);
     }

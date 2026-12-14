@@ -49,6 +49,7 @@ final class DeliveryProgress {
         long completed() { return Math.max(0,total-remaining); }
         Double fraction() { return total <= 0 || remaining > total ? null : (double)completed()/total; }
     }
+    record SavedCompletion(long count,boolean referenceOnly) {}
     enum DepartureSource { UNKNOWN, DIRECT, INITIAL_SWEEP }
     record Departure(Integer count,DepartureSource source) {}
     record InitialOffer(int count,long observedAt) {}
@@ -354,14 +355,16 @@ final class DeliveryProgress {
                 }
                 if (!current.equals(old)) {
                     changed = true;
-                    if (!recorded && (old == null ? started : changedInitial || old.remaining() != current.remaining())) {
+                    if (!recorded && (old == null ? started && current.remaining() > 0
+                            : changedInitial || old.remaining() != current.remaining())) {
                         partial = true;
                     }
                     zones.put(key, current);
                 }
             }
             started = true;
-            if (sample.allZones() && !sample.zones().keySet().equals(zones.keySet()) && !partial) {
+            if (sample.allZones() && sample.zones().values().stream().anyMatch(z -> z.remaining() > 0)
+                    && !sample.zones().keySet().equals(zones.keySet()) && !partial) {
                 partial = true;
                 changed = true;
             }
@@ -439,6 +442,22 @@ final class DeliveryProgress {
                     return false;
             }
             return true;
+        }
+
+        /** Read-only projection for startup. A generic empty card can never create an entry. */
+        SavedCompletion savedCompletion(long now) {
+            if (!date(now).equals(date) || changes.isEmpty()) return null;
+            var route = routeProgress(Map.of());
+            if (route.complete()) return new SavedCompletion(route.total(),route.referenceOnly());
+            long delivered = metrics(now,false).completed();
+            Integer initial = departure().count();
+            boolean exactSession = !partial && !beganAfterDeletion && !hasKnownRemaining()
+                    && initial != null && initial > 0 && delivered == initial;
+            if (exactSession) return new SavedCompletion(initial,false);
+            // Older builds also saved a real finished day before the per-zone start table existed.
+            // Require the journal and no positive saved zone to avoid trusting an old placeholder.
+            if (finished && !hasKnownRemaining() && delivered > 0) return new SavedCompletion(delivered,partial);
+            return null;
         }
 
         Scope scope(Sample current) {

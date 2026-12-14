@@ -341,8 +341,11 @@ final class DeliveryProgressController {
     private void showOutside() {
         long now = System.currentTimeMillis();
         var day = store.today(now);
-        banner.showOutside(day.lastBannerRemaining(),day.routeProgress(Map.of()),viewport());
+        banner.showOutside(day.lastBannerRemaining(),day.routeProgress(Map.of()),
+                DeliveryProgressText.savedCompletionPanel(day,now),viewport());
     }
+
+    void updateBannerAppearance() { banner.updateAppearance(); }
 
     private void clearVisit() {
         lastReviewAllowed = false;
@@ -745,7 +748,8 @@ final class DeliveryProgressController {
             }
             if (!result.stable()) {
                 if (reading.cards().isEmpty()) {
-                    if (reading.headerBottom() < 0) banner.hide();
+                    if (reading.headerBottom() < 0 && day.savedCompletion(now) != null) showOutside();
+                    else if (reading.headerBottom() < 0) banner.hide();
                     else showTracked(DeliveryProgressText.unreadable(day.paused()),day,reading,viewport,
                             Map.of(),false,false,keys,canReviewLast,null,now);
                 }
@@ -1406,9 +1410,18 @@ final class DeliveryProgressController {
             return new DeliveryProgressReader.Box(bounds.left + insets.left, bounds.top + insets.top,
                     bounds.right - insets.right, bounds.bottom - insets.bottom);
         }
-        var size = new android.graphics.Point();
-        manager.getDefaultDisplay().getRealSize(size);
-        return new DeliveryProgressReader.Box(0, 0, size.x, size.y);
+        var display = manager.getDefaultDisplay();
+        var full = new android.graphics.Point();
+        var usable = new android.graphics.Point();
+        display.getRealSize(full);
+        display.getSize(usable);
+        var res = service.getResources();
+        int statusId = res.getIdentifier("status_bar_height","dimen","android");
+        int top = statusId == 0 ? 0 : res.getDimensionPixelSize(statusId);
+        // Pre-30 display dimensions expose the horizontal exclusion but not its side.
+        // Conservatively allow either side of a landscape navigation bar/cutout.
+        int side = Math.max(0,full.x-usable.x);
+        return new DeliveryProgressReader.Box(side,top,full.x-side,Math.min(full.y,usable.y));
     }
 
     /** A bounded diagnostic walk of the card row, including clipped/invisible provider nodes. */

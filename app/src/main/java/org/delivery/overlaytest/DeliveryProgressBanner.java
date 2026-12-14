@@ -22,14 +22,15 @@ import java.time.LocalDate;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 
-/** Non-modal companion overlay. A confirmed card row and footer bound the entire touchable window. */
+/** Non-modal companion overlay. The initial anchor protects the source controls; saved anchors use the screen. */
 final class DeliveryProgressBanner {
-    private static final int DARK = 0xF225272B, RING_BG = 0xFA25272B, TRACK = 0xFF66696E;
+    private static final int TRACK = 0xFF66696E;
     private static final int WHITE = 0xFFF9FAFB, MUTED = 0xFFD6D8DD, DONE_ROW = 0xFFADB2BA;
     private static final int YELLOW = 0xFFFFD34E, MINT = 0xFF82F5B7;
     private final Context context;
     private final WindowManager manager;
     private final android.content.SharedPreferences placementPrefs;
+    private final android.content.SharedPreferences settings;
     private final Runnable refreshAction, cancelAction, diagnosticAction, detailedDiagnosticAction, manualDiagnosticAction, manualAction;
     private final BiConsumer<LocalDate,String> confirmAction;
     private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
@@ -43,10 +44,11 @@ final class DeliveryProgressBanner {
     private Track track;
     private GradientDrawable background;
     private WindowManager.LayoutParams params;
-    private DeliveryProgressReader.Box safe, position;
+    private DeliveryProgressReader.Box safe, screenSafe, initialGap, position;
     private DeliveryProgressText.Banner data;
     private DeliveryProgressText.Overview overview;
     private DeliveryProgress.RouteProgress awayProgress;
+    private DeliveryProgressText.Panel awayCompletion;
     private DeliveryProgressText.ZoneRow confirming;
     private LocalDate confirmationDate;
     private Object rendered;
@@ -68,6 +70,7 @@ final class DeliveryProgressBanner {
         this.manualAction = manualAction;
         this.confirmAction = confirmAction;
         manager = context.getSystemService(WindowManager.class);
+        settings = AddonState.preferences(context);
         placementPrefs = context.getSharedPreferences("delivery_banner_placement",Context.MODE_PRIVATE);
         if (placementPrefs.contains("x") && placementPrefs.contains("y")) {
             x = placementPrefs.getInt("x",0);
@@ -84,15 +87,19 @@ final class DeliveryProgressBanner {
         manualBrowsing = browsing;
     }
 
+    void updateAppearance() { apply(); }
+
     void show(DeliveryProgressText.Banner data,DeliveryProgressReader.Box viewport,int headerBottom,int controlsTop) {
         show(data,viewport,headerBottom,controlsTop,null);
     }
 
     void show(DeliveryProgressText.Banner data,DeliveryProgressReader.Box viewport,int headerBottom,int controlsTop,
               DeliveryProgressText.Overview overview) {
-        safe = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(4));
-        if (safe == null || safe.height() < dp(48) || safe.width() < dp(48)) { hide(); return; }
+        screenSafe = DeliveryProgressPlacement.screenBounds(viewport,dp(4));
+        initialGap = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(4));
         outside = false;
+        safe = permittedBounds();
+        if (safe == null || safe.height() < dp(48) || safe.width() < dp(48)) { hide(); return; }
         this.data = data;
         this.overview = overview;
         if (confirming != null && (overview == null || !overview.date().equals(confirmationDate)
@@ -102,14 +109,18 @@ final class DeliveryProgressBanner {
         apply();
     }
 
-    void showOutside(Long remaining,DeliveryProgress.RouteProgress progress,DeliveryProgressReader.Box viewport) {
+    void showOutside(Long remaining,DeliveryProgress.RouteProgress progress,DeliveryProgressText.Panel completion,
+                     DeliveryProgressReader.Box viewport) {
         if (!outside) collapse();
         outside = true;
-        safe = DeliveryProgressPlacement.screenBounds(viewport,dp(4));
+        screenSafe = DeliveryProgressPlacement.screenBounds(viewport,dp(4));
+        initialGap = null;
+        safe = permittedBounds();
         if (safe == null || safe.height() < dp(48) || safe.width() < dp(48)) { hide(); return; }
         data = DeliveryProgressText.outside(remaining);
         overview = null;
         awayProgress = progress;
+        awayCompletion = completion;
         if (window == null) makeView();
         apply();
     }
@@ -124,7 +135,7 @@ final class DeliveryProgressBanner {
 
     void hide() {
         placement("숨김 · 표시 영역 미확인");
-        safe = position = null;
+        safe = screenSafe = initialGap = position = null;
         data = null;
         overview = null;
         clearConfirmation();
@@ -153,7 +164,7 @@ final class DeliveryProgressBanner {
 
     private void makeView() {
         window = column();
-        background = shape(DARK,14);
+        background = shape(backgroundColor(),14);
         window.setBackground(background);
         window.setElevation(dp(3));
         ring = new Ring();
@@ -269,6 +280,8 @@ final class DeliveryProgressBanner {
                         if (view == ring) ring.performClick();
                         else if (refreshing) cancelAction.run();
                     } else {
+                        safe = permittedBounds();
+                        if (safe == null) return true;
                         int diameter = diameter();
                         var anchor = DeliveryProgressPlacement.place(safe,diameter,diameter,x,y);
                         if (anchor != null) {
@@ -390,21 +403,24 @@ final class DeliveryProgressBanner {
     }
 
     private void apply() {
-        if (window == null || data == null || safe == null) return;
-        var panel = overview == null ? null : overview.panel();
-        boolean done = outside ? awayProgress != null && awayProgress.complete() : panel != null && panel.complete();
+        if (window == null || data == null) return;
+        safe = permittedBounds();
+        if (safe == null) return;
+        var panel = outside ? awayCompletion : overview == null ? null : overview.panel();
+        boolean done = panel != null && panel.complete();
         expandable = !outside && DeliveryProgressPlacement.canExpand(safe,dp(48),dp(done ? 49 : 75));
-        boolean expanded = expandable && (done || expansion.shownExpanded() || manualBrowsing);
+        boolean expanded = done ? DeliveryProgressPlacement.canExpand(safe,dp(48),dp(49))
+                : expandable && (expansion.shownExpanded() || manualBrowsing);
         int accent = done ? MINT : YELLOW;
         int size = diameter();
         int width = expanded ? Math.min(safe.width(),dp(310)) : size;
-        background.setColor(expanded ? DARK : RING_BG);
+        background.setColor(backgroundColor());
         background.setCornerRadius(dp(expanded ? 13 : 80));
         background.setStroke(dp(1),0x566A6D72);
         ring.setVisibility(expanded ? View.GONE : View.VISIBLE);
-        String value = outside && awayProgress != null ? DeliveryProgressText.panelPercent(awayProgress)
+        String value = done ? panel.percent() : outside && awayProgress != null ? DeliveryProgressText.panelPercent(awayProgress)
                 : panel == null ? "–" : panel.percent();
-        Double f = outside && awayProgress != null ? DeliveryProgressText.panelFraction(awayProgress)
+        Double f = done ? panel.fraction() : outside && awayProgress != null ? DeliveryProgressText.panelFraction(awayProgress)
                 : panel == null ? null : panel.fraction();
         ring.update(value,f,accent);
         ring.setContentDescription(data.compact() + ("–".equals(value) ? "" : " · 진행률 "+value)
@@ -451,7 +467,7 @@ final class DeliveryProgressBanner {
         }
         var target=DeliveryProgressPlacement.place(safe,width,height,x,y);
         if (target == null) { hide(); return; }
-        placement("표시 · " + (outside ? "외부 원형" : expanded ? done ? "배송 완료" : "펼침" : "접힘")
+        placement("표시 · " + (expanded && done ? "배송 완료" : outside ? "외부 원형" : expanded ? "펼침" : "접힘")
                 +" · x "+target.left()+"–"+target.right()+" / y "+target.top()+"–"+target.bottom());
         if (target.equals(position) && installed) { window.requestLayout(); return; }
         position=target;
@@ -492,6 +508,13 @@ final class DeliveryProgressBanner {
         var s=new GradientDrawable(); s.setColor(color); s.setCornerRadius(dp(radius)); return s;
     }
     private int diameter() { return Math.min(dp(60),Math.min(safe.width(),safe.height())); }
+    private DeliveryProgressReader.Box permittedBounds() {
+        return DeliveryProgressPlacement.movementBounds(screenSafe,initialGap,x != null && y != null,outside);
+    }
+    private int backgroundColor() {
+        return DeliveryProgressText.bannerBackground(settings.getInt(DeliveryProgressStore.BACKGROUND_TRANSPARENCY,
+                DeliveryProgressText.DEFAULT_TRANSPARENCY));
+    }
     private int dp(int n) { return Math.round(n*context.getResources().getDisplayMetrics().density); }
 
     private final class Ring extends View {

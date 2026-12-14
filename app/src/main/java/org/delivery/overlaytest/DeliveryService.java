@@ -89,6 +89,10 @@ public final class DeliveryService extends AccessibilityService {
                     if (!preferences.getBoolean(key, false)) leaveDeliveryProgress();
                     else if (this.enabled) handler.post(refresh);
                 }
+                if (DeliveryProgressStore.BACKGROUND_TRANSPARENCY.equals(key) && this.deliveryProgress != null)
+                    handler.post(() -> {
+                        if (this.deliveryProgress != null) this.deliveryProgress.updateBannerAppearance();
+                    });
                 if (DeliveryMemoStore.KEY.equals(key) && this.externalCamera && this.overlay != null) showOverlay();
                 if (AddressAliasStore.KEY.equals(key)) aliases = new AddressAliases(AddressAliasStore.read(preferences));
             };

@@ -33,6 +33,8 @@ public final class DeliveryProgressFixtures {
         footerFallbackAndLastConfirmedRemaining();
         refreshButtonOnlyWhenRemainingNeedsConfirmation();
         stagedProgressDesignUsesActualZoneStarts();
+        savedTodayCompletionRestoresWithoutAnotherRead();
+        bannerSettingsKeepBackgroundAndAnchorsSeparate();
         departureReportAndDirectEntryStaySeparate();
         initialLoadAndFirstCompletionAreIndependent();
         ongoingCardDecreasesSurviveChangingViewport();
@@ -710,6 +712,81 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressPlacement.place(gap,260,165,-100,999).bottom() < 720
                 && DeliveryProgressPlacement.place(gap,58,58,null,null).top() > 230,
                 "both badge and expanded card stay below the original filters and above the original footer");
+    }
+
+    private static void savedTodayCompletionRestoresWithoutAnotherRead() throws Exception {
+        var day = day();
+        day.setManualDeparture(10);
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,route(10,10),0);
+        stable(watch,day,route(4,10),1);
+        var active = DeliveryProgress.Day.read(day.date,day.json());
+        check(DeliveryProgressText.savedCompletionPanel(active,START+2*M) == null
+                && active.metrics(START+2*M,false).completed() == 6,
+                "restarting a partially completed delivery remains in progress");
+        active.setManualDeparture(6);
+        check(DeliveryProgressText.savedCompletionPanel(active,START+2*M) == null,
+                "an equal direct-entry count cannot override positive known remaining stock");
+        stable(watch,day,route(0,10),3);
+        var old = day.json();
+        old.remove("routeStarts");
+        old.remove("coveredRoute");
+        var historyOnly = DeliveryProgress.Day.read(day.date,old);
+        var before = historyOnly.json().toString();
+        var saved = DeliveryProgressText.savedCompletionPanel(historyOnly,START+5*M);
+        check(saved.complete() && saved.percent().equals("100%") && saved.headline().equals("배송 종료 · 10건")
+                && before.equals(historyOnly.json().toString()) && historyOnly.metrics(START+5*M,false).completed() == 10,
+                "finished legacy history restores the mint compact card without a read, write or extra completion");
+        old.put("finished",false);
+        var equal = DeliveryProgress.Day.read(day.date,old);
+        check(DeliveryProgressText.savedCompletionPanel(equal,START+5*M).headline().equals("배송 종료 · 10건")
+                && !equal.finished() && equal.metrics(START+5*M,false).completed() == 10,
+                "matching verified same-session departure and completion also restore 100% without changing the history");
+        stable(new DeliveryProgress.Watch(),equal,sample(true,Map.of(B,z(0,null))),5);
+        check(!equal.partial() && DeliveryProgressText.savedCompletionPanel(equal,START+5*M) != null,
+                "a late generic zero card also cannot invalidate a separately verified finished day");
+        old.put("partial",true);
+        var partial = DeliveryProgress.Day.read(day.date,old);
+        check(DeliveryProgressText.savedCompletionPanel(partial,START+5*M) == null,
+                "partial scope cannot use the arithmetic fallback even with an equal number");
+        old.put("partial",false);
+        old.remove("manualDeparted");
+        var noTotal = DeliveryProgress.Day.read(day.date,old);
+        check(DeliveryProgressText.savedCompletionPanel(noTotal,START+5*M) == null
+                && DeliveryProgressText.savedCompletionPanel(historyOnly,START+24*60*M) == null,
+                "unknown original load or a previous date never fills in a completed banner");
+        var generic = day();
+        watch = new DeliveryProgress.Watch();
+        stable(watch,generic,route(0,0),0);
+        stable(watch,generic,new DeliveryProgress.Sample(Map.of(),false,true),1);
+        check(DeliveryProgressText.savedCompletionPanel(generic,START+2*M) == null && !generic.hasFirstDelivery(),
+                "a generic zero card or empty list never manufactures finished state");
+    }
+
+    private static void bannerSettingsKeepBackgroundAndAnchorsSeparate() {
+        var screen = DeliveryProgressPlacement.screenBounds(VIEW,4);
+        var gap = DeliveryProgressPlacement.bannerBounds(VIEW,235,714,4);
+        var first = DeliveryProgressPlacement.movementBounds(screen,gap,false,false);
+        var moved = DeliveryProgressPlacement.movementBounds(screen,gap,true,false);
+        var away = DeliveryProgressPlacement.movementBounds(screen,gap,true,true);
+        var defaultDot = DeliveryProgressPlacement.place(first,60,60,null,null);
+        check(defaultDot.top() > 235 && defaultDot.bottom() < 714 && first.equals(gap),
+                "a never-moved banner still starts below the filter and above the app footer");
+        var top = DeliveryProgressPlacement.place(moved,60,60,-25,-120);
+        var bottom = DeliveryProgressPlacement.place(away,60,60,350,820);
+        check(top.top() == screen.top() && top.top() < gap.top()
+                && bottom.bottom() == screen.bottom() && bottom.bottom() > gap.bottom(),
+                "drag may leave the list but must stop at the system safe limits");
+        var expanded = DeliveryProgressPlacement.place(moved,310,180,bottom.left(),bottom.top());
+        check(expanded.bottom() == screen.bottom()
+                && DeliveryProgressPlacement.place(moved,60,60,bottom.left(),bottom.top()).equals(bottom),
+                "expanding may clamp the larger rectangle without losing the draggable compact anchor");
+        int defaultColor = DeliveryProgressText.bannerBackground(DeliveryProgressText.DEFAULT_TRANSPARENCY);
+        int faint = DeliveryProgressText.bannerBackground(1000);
+        check((defaultColor >>> 24) == 217 && (faint >>> 24) == 64
+                && (defaultColor & 0xFFFFFF) == (faint & 0xFFFFFF)
+                && DeliveryProgressText.bannerBackground(-20) >>> 24 == 255,
+                "the persisted slider only changes the background alpha across supported bounds");
     }
 
     private static void departureReportAndDirectEntryStaySeparate() throws Exception {

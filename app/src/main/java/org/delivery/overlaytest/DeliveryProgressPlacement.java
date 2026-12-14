@@ -112,6 +112,12 @@ final class DeliveryProgressPlacement {
         return safe(screen,screen.top(),screen.bottom(),gap);
     }
 
+    static DeliveryProgressReader.Box movementBounds(DeliveryProgressReader.Box screenSafe,
+                                                      DeliveryProgressReader.Box initialGap,
+                                                      boolean userPosition,boolean outside) {
+        return userPosition || outside ? screenSafe : initialGap;
+    }
+
     /** Use the delivery gap as the initial anchor, not as a limit on dragging or expansion. */
     static DeliveryProgressReader.Box anchored(DeliveryProgressReader.Box screen,DeliveryProgressReader.Box initial,
                                               int width,int height,Integer savedX,Integer savedY) {

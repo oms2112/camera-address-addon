@@ -17,6 +17,13 @@ final class DeliveryProgressText {
     static final String WAITING = "배송 감지 대기";
     static final String FIRST_DELIVERY_HINT = "첫 배송이 확인되면 기록을 시작해요";
     enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
+    static final int DEFAULT_TRANSPARENCY = 15, MAX_TRANSPARENCY = 75;
+    static int transparency(int requested) {
+        return Math.max(0,Math.min(MAX_TRANSPARENCY,requested));
+    }
+    static int bannerBackground(int requested) {
+        return Math.round(255*(100-transparency(requested))/100f)<<24 | 0x25272B;
+    }
 
     record ZoneRow(String key,String name,int remaining,boolean selected,boolean lastKnown,boolean canConfirm,
                    boolean driverConfirmed,boolean reviewDeferred,Integer routeTotal,boolean routeDone) {
@@ -57,7 +64,7 @@ final class DeliveryProgressText {
         }
         Long last = counted.isEmpty() ? day.lastBannerRemaining() : null;
         var progress = day.routeProgress(counted);
-        if (counted.isEmpty() && rows.isEmpty() && last == null && !progress.complete()) return null;
+        if (counted.isEmpty() && rows.isEmpty() && last == null && day.savedCompletion(now) == null) return null;
         String amount = counted.isEmpty() ? (last == null ? "잔여 수량 갱신 대기" : "남은 " + orders(last)) : "남은 "
                 + orders(counted.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum());
         String coverage = counted.isEmpty() ? (last == null ? "" : "마지막 확인") : !current ? (entire ? "마지막 확인" : "마지막 확인 · 확인한 구역 기준")
@@ -92,13 +99,9 @@ final class DeliveryProgressText {
 
     private static Panel makePanel(DeliveryProgress.Day day,DeliveryProgress.RouteProgress progress,String amount,
                                    boolean current,Map<String,DeliveryProgress.Zone> observed,Long eta,long now) {
-        boolean done = progress.complete();
-        var metrics = day.metrics(now,!done);
-        String speed = day.speedReady(now) ? "시간당 평균 " + String.format(Locale.KOREA,"%,.1f건",metrics.rate())
-                : "시간당 평균 측정 전";
-        if (done) return new Panel("100%",1.0,"배송 종료 · " + orders(progress.total())
-                + (progress.referenceOnly() ? " (최초 확인 기준)" : ""),speed,
-                time(metrics.first()) + " ~ " + time(metrics.last()),"",true);
+        var done = savedCompletionPanel(day,now);
+        if (done != null) return done;
+        String speed = measuredSpeed(day,day.metrics(now,true),now);
         boolean latest = current && (!progress.entire() || day.allPositiveRouteVisible(observed));
         String scope = !latest ? "마지막 확인" : "";
         if (!progress.entire()) scope += (scope.isEmpty() ? "" : " · ") + "확인한 구역 기준";
@@ -109,6 +112,20 @@ final class DeliveryProgressText {
                 + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta)));
         return new Panel(panelPercent(progress),panelFraction(progress),headline,
                 day.paused() ? "일시정지 · " + speed : speed,remaining,scope,false);
+    }
+
+    static Panel savedCompletionPanel(DeliveryProgress.Day day,long now) {
+        var done = day.savedCompletion(now);
+        if (done == null) return null;
+        var metrics = day.metrics(now,false);
+        return new Panel("100%",1.0,"배송 종료 · " + orders(done.count())
+                + (done.referenceOnly() ? " (최초 확인 기준)" : ""),measuredSpeed(day,metrics,metrics.last()),
+                time(metrics.first()) + " ~ " + time(metrics.last()),"",true);
+    }
+
+    private static String measuredSpeed(DeliveryProgress.Day day,DeliveryProgress.Metrics metrics,long asOf) {
+        return day.speedReady(asOf) ? "시간당 평균 " + String.format(Locale.KOREA,"%,.1f건",metrics.rate())
+                : "시간당 평균 측정 전";
     }
 
     record Banner(State state, String compact, List<String> details, Double gauge, String zoneLine, String schedule,
