@@ -27,6 +27,12 @@ final class DeliveryProgressReader {
         int horizontalCandidates, siblingCandidates, spatialTimeCandidates, spatialMatched, conflictingStrips;
         int horizontalClipped, siblingVisible, siblingClipped, siblingMisaligned, siblingFilterRejected, siblingDuplicate;
         String path = "미결정";
+        final List<Card> beforeFilters = new ArrayList<>();
+
+        void candidates(List<Card> cards) {
+            for (var card : cards)
+                if (beforeFilters.size() < 64 && !beforeFilters.contains(card)) beforeFilters.add(card);
+        }
     }
 
     private static final String CLOCK = "[0-9]{1,2}(?::[0-5][0-9]|\\h*시)?";
@@ -170,7 +176,10 @@ final class DeliveryProgressReader {
                             name.box().top(), Math.max(name.box().right(), Math.max(time.box().right(), count.box().right())),
                             count.box().bottom()), -1));
         }
-        if (trace != null) trace.spatialMatched = cards.size();
+        if (trace != null) {
+            trace.spatialMatched = cards.size();
+            trace.candidates(cards);
+        }
         return !cards.isEmpty() && aligned(cards) ? List.copyOf(cards) : List.of();
     }
 
@@ -232,7 +241,10 @@ final class DeliveryProgressReader {
             Card candidate = card(child, child.selected(), child.column());
             if (candidate != null) candidates.add(candidate);
         }
-        if (trace != null) trace.siblingCandidates = Math.max(trace.siblingCandidates,candidates.size());
+        if (trace != null) {
+            trace.siblingCandidates = Math.max(trace.siblingCandidates,candidates.size());
+            trace.candidates(candidates);
+        }
         var visible = visibleSiblings(candidates, node.box(), viewport);
         if (trace != null && candidates.size() >= 2) {
             trace.siblingVisible = Math.max(trace.siblingVisible,visible.size());
@@ -320,6 +332,7 @@ final class DeliveryProgressReader {
             for (Node child : node.children()) findCards(child, viewport, candidates, false, -1);
             var visible = visibleSiblings(candidates,node.box(),viewport);
             if (trace != null) {
+                trace.candidates(candidates);
                 trace.horizontalCandidates = Math.max(trace.horizontalCandidates,candidates.size());
                 trace.horizontalClipped = Math.max(trace.horizontalClipped,candidates.size()-visible.size());
             }
@@ -342,6 +355,28 @@ final class DeliveryProgressReader {
         int title = headingBottom(root,viewport.top() + viewport.height()/5);
         int filter = filterTop(root,viewport.top() + viewport.height()/9,viewport.top() + viewport.height()*2/5);
         return title >= viewport.top() && filter > title ? new Box(viewport.left(),title,viewport.right(),filter) : null;
+    }
+
+    /** Diagnostic only. Inspect raw upper-window card groups before visibility and strip filters. */
+    static List<Card> diagnosticRawCards(Node header, Box band) {
+        if (header == null || band == null) return List.of();
+        var found = new ArrayList<Card>();
+        rawCards(header,band,found);
+        return found.stream().sorted(Comparator.comparingInt(card -> card.box().left())).toList();
+    }
+
+    private static void rawCards(Node node, Box band, List<Card> output) {
+        Box box = node.box();
+        int center = centerY(box);
+        if (box.width() > 0 && box.width()*2L <= band.width() && box.height() > 0
+                && center >= band.top() && center < band.bottom()) {
+            Card candidate = card(node,node.selected(),node.column());
+            if (candidate != null) {
+                if (output.size() < 64) output.add(candidate);
+                return;
+            }
+        }
+        for (var child : node.children()) rawCards(child,band,output);
     }
 
     /** Classify without retaining or returning text, numbers, zone labels, or other input strings. */

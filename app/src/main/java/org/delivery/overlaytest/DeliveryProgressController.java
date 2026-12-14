@@ -52,6 +52,7 @@ final class DeliveryProgressController {
     private final java.util.Set<GeometryAttempt> geometryRetries = new java.util.HashSet<>();
     private record GeometryAttempt(DeliveryZoneSweep.Move direction, List<String> order) {}
     private DeliverySwipeProbe.Trial manualProbe;
+    private DeliveryWindowReadAudit.Frame lastWindowRead;
     private long manualPrepareUntil, manualCaptureUntil, manualLastEvent, manualStableSince;
     private DeliverySwipeProbe.Snapshot manualLastFrame;
     private record PendingMove(DeliveryZoneSweep.Move direction, List<String> before, boolean swipe, boolean requested,
@@ -147,6 +148,7 @@ final class DeliveryProgressController {
 
     private void deliveryHidden() {
         manualPrepareUntil = manualCaptureUntil = 0;
+        lastWindowRead = null;
         diagnosticWindow = -1;
         finishSweep(false,"배달완료 화면 이탈로 중단");
         watch.suspend();
@@ -192,6 +194,25 @@ final class DeliveryProgressController {
         return new DeliveryProgressReader.Box(bounds.left, bounds.top, bounds.right, bounds.bottom);
     }
 
+    private record WindowRoot(AccessibilityNodeInfo node,String source,Boolean focused,Boolean active) {}
+
+    /** Reacquire the exact delivery application's window. Never use the caller's earlier root after movement. */
+    private WindowRoot deliveryWindowRoot() {
+        var windows = service.getWindows();
+        try {
+            for (var window : windows) {
+                if (window.getId() != currentWindow || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                var node = Build.VERSION.SDK_INT >= 33 ? window.getRoot(0) : window.getRoot();
+                if (node != null) return new WindowRoot(node,"스마일마스터 지정 창 새 루트",window.isFocused(),window.isActive());
+                break;
+            }
+        } finally {
+            for (var window : windows) window.recycle();
+        }
+        var node = Build.VERSION.SDK_INT >= 33 ? service.getRootInActiveWindow(0) : service.getRootInActiveWindow();
+        return new WindowRoot(node,"활성 창 새 루트 · 창 ID·앱 대조",null,node == null ? null : Boolean.TRUE);
+    }
+
     void observe(AccessibilityNodeInfo root, boolean definitelyNotDelivery) {
         long uptime = SystemClock.elapsedRealtime(), now = System.currentTimeMillis();
         LocalDate today = DeliveryProgress.date(now);
@@ -204,22 +225,51 @@ final class DeliveryProgressController {
         if (deliveryPage && definitelyNotDelivery && pendingMove == null) deliveryHidden();
         if (sampledAt >= 0 && uptime - sampledAt < 300) return;
         sampledAt = uptime;
+        AccessibilityNodeInfo acquiredRoot = null;
+        boolean cacheDisabled = false;
         try {
             if (coveredByActiveWindow()) { leave(); return; }
             var viewport = viewport();
             boolean diagnosing = diagnosticWindow == currentWindow && uptime <= diagnosticUntil;
+            boolean auditWindow = "parser-staging".equals(BuildConfig.PARSER_RULES_REF)
+                    && (sweep != null || requestedUntil != 0);
+            String source = "이동 전 활성 루트";
+            Boolean active = null, focused = null;
             if (sweep != null && pendingMove != null) {
                 // A gesture callback confirms input delivery, not a fresh accessibility tree.
                 if (gesturePending || uptime < nextFrameAt) return;
-                if (!refreshMovedTree(root)) {
-                    awaitMissingMoveFrame(uptime,"이동 후 노드 새 조회 실패");
+                if (Build.VERSION.SDK_INT >= 33) {
+                    cacheDisabled = service.setCacheEnabled(false);
+                    if (!cacheDisabled) {
+                        rejectFreshWindow(uptime,"이동 후 캐시 우회 요청 실패");
+                        return;
+                    }
+                }
+                var fresh = deliveryWindowRoot();
+                acquiredRoot = fresh.node();
+                if (acquiredRoot == null || acquiredRoot.getWindowId() != currentWindow
+                        || acquiredRoot.getPackageName() == null
+                        || !DeliveryService.MALPS.contentEquals(acquiredRoot.getPackageName())) {
+                    rejectFreshWindow(uptime,"이동 후 같은 스마일마스터 창을 재확인하지 못함");
                     return;
                 }
+                if (!cacheDisabled && !acquiredRoot.refresh()) {
+                    rejectFreshWindow(uptime,"이동 후 구형 Android 새 루트 새로고침 실패");
+                    return;
+                }
+                root = acquiredRoot;
+                source = fresh.source() + (cacheDisabled ? " · 캐시·선조회 끔" : " · 구형 Android 루트 갱신");
+                active = fresh.active();
+                focused = fresh.focused();
+                motionTrace.refreshedTrees++;
+                pendingMove.step().freshReads++;
             }
-            var reader = new Tree(viewport,diagnosing);
+            var reader = new Tree(viewport,diagnosing,cacheDisabled);
             var tree = reader.read(root, 0);
             if (tree == null || !hasDeliveryHeading(tree, viewport)) {
-                if (!definitelyNotDelivery && pendingMove != null) {
+                if (pendingMove != null) {
+                    if (pendingMove.step().windowRead != null)
+                        pendingMove.step().windowRead.failure(source + " · 배달완료 제목 미확인");
                     awaitMissingMoveFrame(uptime,"이동 후 배달완료 화면 노드 미확인");
                     return;
                 }
@@ -234,7 +284,7 @@ final class DeliveryProgressController {
                 return;
             }
             deliveryPage = true;
-            var trace = diagnosing ? new DeliveryProgressReader.Trace() : null;
+            var trace = diagnosing || auditWindow ? new DeliveryProgressReader.Trace() : null;
             var reading = DeliveryProgressReader.read(tree, viewport, trace);
             var keys = new LinkedHashMap<String, DeliveryProgress.Zone>();
             String selectedKey = null, selectedName = "", schedule = "";
@@ -257,8 +307,24 @@ final class DeliveryProgressController {
             }
             var sample = new DeliveryProgress.Sample(keys, reading.allZones() && !reader.missingNodes, reading.explicitZero());
             boolean needGeometry = sweep != null || requestedUntil != 0 || manualPrepareUntil != 0 || manualCaptureUntil != 0;
-            var geometry = needGeometry
-                    ? geometry(DeliveryProgressReader.diagnosticBand(tree,viewport),reading.cards(),keys.keySet()) : null;
+            var band = needGeometry ? DeliveryProgressReader.diagnosticBand(tree,viewport) : null;
+            var geometry = needGeometry ? geometry(band,reading.cards(),keys.keySet()) : null;
+            if (auditWindow) {
+                var checkBand = band == null ? scrollBand : band;
+                var header = new RawHeader(checkBand,cacheDisabled);
+                DeliveryProgressReader.Node raw = null;
+                try { raw = header.read(root,0); }
+                catch (RuntimeException unavailable) { header.limited = true; }
+                var rawCards = DeliveryProgressReader.diagnosticRawCards(raw,checkBand);
+                lastWindowRead = new DeliveryWindowReadAudit.Frame(source,currentWindow,focused,active,reader.nodes,
+                        auditGeometry(rawCards,checkBand,today),auditGeometry(trace.beforeFilters,checkBand,today),
+                        geometry,trace.path + " · 잘림(가로/형제) " + trace.horizontalClipped + "/" + trace.siblingClipped
+                                + " · 행 제외 " + trace.siblingMisaligned + " · 상단 조건 제외 " + trace.siblingFilterRejected
+                                + " · 중복 제외 " + trace.siblingDuplicate
+                                + (header.limited ? " · 범위 전 검사 미완료" : ""));
+                if (pendingMove != null && pendingMove.step().windowRead != null)
+                    pendingMove.step().windowRead.add(lastWindowRead);
+            }
             if (manualPrepareUntil != 0 || manualCaptureUntil != 0) observeManualProbe(geometry,uptime);
             if (diagnosing) {
                 manualCaptureUntil = 0;
@@ -335,7 +401,23 @@ final class DeliveryProgressController {
             finishSweep(false,"접근성 조회 예외로 중단");
             deliveryHidden();
             evidence = null;
+        } finally {
+            try { if (acquiredRoot != null) acquiredRoot.recycle(); }
+            finally { if (cacheDisabled) service.setCacheEnabled(true); }
         }
+    }
+
+    private DeliverySwipeProbe.Snapshot auditGeometry(List<DeliveryProgressReader.Card> cards,
+            DeliveryProgressReader.Box band,LocalDate today) {
+        var spots = new ArrayList<DeliverySwipeProbe.Spot>();
+        cards.stream().sorted(java.util.Comparator.comparingInt(card -> card.box().left())).forEach(card -> {
+            String token = store.token(today,card.name(),card.schedule());
+            if (token != null) {
+                var spot = new DeliverySwipeProbe.Spot(token,card.box());
+                if (!spots.contains(spot)) spots.add(spot);
+            }
+        });
+        return new DeliverySwipeProbe.Snapshot(band,spots);
     }
 
     private void copyCardDiagnostic(Tree reader, DeliveryProgressReader.Node tree,
@@ -415,17 +497,10 @@ final class DeliveryProgressController {
         }
     }
 
-    private boolean refreshMovedTree(AccessibilityNodeInfo root) {
-        try {
-            if (Build.VERSION.SDK_INT >= 33) service.clearCachedSubtree(root);
-            if (root.refresh()) {
-                motionTrace.refreshedTrees++;
-                pendingMove.step().freshReads++;
-                return true;
-            }
-        } catch (RuntimeException unavailable) { /* Retry without trusting an old snapshot. */ }
+    private void rejectFreshWindow(long uptime,String reason) {
         motionTrace.refreshErrors++;
-        return false;
+        if (pendingMove.step().windowRead != null) pendingMove.step().windowRead.failure(reason);
+        awaitMissingMoveFrame(uptime,reason);
     }
 
     private void awaitMissingMoveFrame(long uptime, String reason) {
@@ -508,7 +583,7 @@ final class DeliveryProgressController {
                 pendingGeometry = geometry;
             }
             pendingFrame = frame;
-            long stableFor = uptime - pendingSince;
+            long stableFor = uptime - Math.max(pendingSince,pendingGeometrySince);
             long quietFor = uptime - Math.max(nextFrameAt,lastStripMotionAt);
             DeliveryZoneSweep.Move move;
             String endReason = "자동 순회 종료";
@@ -648,6 +723,8 @@ final class DeliveryProgressController {
     private void initProbe(DeliveryZoneSweep.MotionTrace.Step step, DeliverySwipeProbe.Snapshot geometry) {
         step.geometryTolerance = geometryTolerance();
         step.probe = new DeliverySwipeProbe.Trial(geometry);
+        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF))
+            step.windowRead = new DeliveryWindowReadAudit.Comparison(lastWindowRead);
     }
 
     private void beginSwipe(DeliveryZoneSweep.Move direction, DeliveryZoneSweep.Frame frame,
@@ -856,15 +933,56 @@ final class DeliveryProgressController {
         return new DeliveryProgressReader.Box(0, 0, size.x, size.y);
     }
 
+    /** A bounded diagnostic walk of the card row, including clipped/invisible provider nodes. */
+    private static final class RawHeader {
+        private final DeliveryProgressReader.Box band;
+        private final boolean fresh;
+        private int visited;
+        private boolean limited;
+        RawHeader(DeliveryProgressReader.Box band,boolean fresh) { this.band = band; this.fresh = fresh; }
+
+        DeliveryProgressReader.Node read(AccessibilityNodeInfo info,int depth) {
+            if (band == null) return null;
+            if (++visited > 250 || depth > 24) { limited = true; return null; }
+            CharSequence packageName = info.getPackageName();
+            if (packageName == null || !DeliveryService.MALPS.contentEquals(packageName)) return null;
+            var rect = new Rect();
+            info.getBoundsInScreen(rect);
+            var box = new DeliveryProgressReader.Box(rect.left,rect.top,rect.right,rect.bottom);
+            if (box.height() > 0 && (box.bottom() <= band.top() || box.top() >= band.bottom())) return null;
+            String text = "";
+            if (box.width() > 0 && box.width()*2L <= band.width()
+                    && box.top() >= band.top() && box.bottom() <= band.bottom()
+                    && !info.isEditable() && !info.isPassword()) {
+                var value = info.getText();
+                if (value == null || value.length() == 0) value = info.getContentDescription();
+                if (DeliveryProgressReader.diagnosticFields(value) != 0) text = value.toString().strip();
+            }
+            var children = new ArrayList<DeliveryProgressReader.Node>();
+            for (int i=0;i<info.getChildCount() && !limited;i++) {
+                var child = fresh && Build.VERSION.SDK_INT >= 33 ? info.getChild(i,0) : info.getChild(i);
+                if (child == null) continue;
+                try {
+                    var value = read(child,depth+1);
+                    if (value != null) children.add(value);
+                } finally { child.recycle(); }
+            }
+            return new DeliveryProgressReader.Node(text,box,false,false,-1,-1,children);
+        }
+    }
+
     private static final class Tree {
         private final DeliveryProgressReader.Box viewport;
+        private final boolean fresh;
         private final ArrayList<AuditNode> auditNodes;
         private int nodes;
         private boolean missingNodes;
         private record AuditNode(DeliveryProgressReader.Box box,int textMask,int descriptionMask,
                                  boolean visible,boolean usesDescription) {}
-        Tree(DeliveryProgressReader.Box viewport, boolean diagnosing) {
+        Tree(DeliveryProgressReader.Box viewport, boolean diagnosing) { this(viewport,diagnosing,false); }
+        Tree(DeliveryProgressReader.Box viewport, boolean diagnosing, boolean fresh) {
             this.viewport = viewport;
+            this.fresh = fresh;
             auditNodes = diagnosing ? new ArrayList<>() : null;
         }
 
@@ -920,7 +1038,7 @@ final class DeliveryProgressController {
             boolean selected = info.isSelected() || info.isCheckable() && info.isChecked() || item != null && item.isSelected();
             var children = new ArrayList<DeliveryProgressReader.Node>();
             for (int i = 0; i < info.getChildCount(); i++) {
-                var child = info.getChild(i);
+                var child = fresh && Build.VERSION.SDK_INT >= 33 ? info.getChild(i,0) : info.getChild(i);
                 if (child == null) { missingNodes = true; continue; }
                 try {
                     var childNode = read(child, depth + 1);

@@ -24,6 +24,7 @@ public final class DeliveryProgressFixtures {
         delayedRereadAfterCardSwipe();
         sweepIdentityAndQuantitiesAreIndependent();
         swipeGeometryIndependentOfEvents();
+        freshWindowStagesDistinguishFilterFromProvider();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -182,6 +183,47 @@ public final class DeliveryProgressFixtures {
                 && !evidence.contains(A), "manual and automatic trial output uses only repeatable aliases, coordinates and event fields");
     }
 
+    private static void freshWindowStagesDistinguishFilterFromProvider() {
+        var band = box(0,56,410,159);
+        var a = new DeliverySwipeProbe.Spot(A,box(9,75,98,150));
+        var b = new DeliverySwipeProbe.Spot(B,box(108,75,197,150));
+        var c = new DeliverySwipeProbe.Spot(C,box(206,75,295,150));
+        var d = new DeliverySwipeProbe.Spot("private-d",box(304,75,393,150));
+        var e = new DeliverySwipeProbe.Spot("private-e",box(401,75,485,150));
+        var f = new DeliverySwipeProbe.Spot("private-f",box(298,75,387,150));
+        var first = new DeliverySwipeProbe.Snapshot(band,List.of(a,b,c,d));
+        var newRaw = new DeliverySwipeProbe.Snapshot(band,List.of(a,b,c,d,e));
+        var moved = new DeliverySwipeProbe.Snapshot(band,List.of(c,d,e,f));
+        String source = "지정 창 새 루트 · 캐시·선조회 끔";
+        var before = new DeliveryWindowReadAudit.Frame("이동 전 활성 루트",17,null,null,40,first,first,first,"형제");
+        var unchanged = new DeliveryWindowReadAudit.Frame(source,17,true,true,40,first,first,first,"형제");
+        var range = new DeliveryWindowReadAudit.Frame(source,17,true,true,43,newRaw,first,first,"형제");
+        var filter = new DeliveryWindowReadAudit.Frame(source,17,true,true,43,newRaw,newRaw,first,"형제");
+        var accepted = new DeliveryWindowReadAudit.Frame(source,17,true,true,41,moved,moved,moved,"형제");
+        check(DeliveryWindowReadAudit.outcome(before,unchanged).contains("후보와 채택 순서·좌표 동일")
+                && DeliveryWindowReadAudit.outcome(before,range).contains("범위 적용 전 후보가 바뀌었으나")
+                && DeliveryWindowReadAudit.outcome(before,filter).contains("카드 필터 전 후보가 바뀌었으나")
+                && DeliveryWindowReadAudit.outcome(before,accepted).contains("최종 판독 구역 순서 변경"),
+                "new root versus same candidates, viewport drop, filter drop and accepted IDs are separate");
+        var compare = new DeliveryWindowReadAudit.Comparison(before);
+        compare.failure("창 ID 미확인");
+        compare.add(unchanged);
+        compare.add(unchanged);
+        compare.add(range);
+        compare.add(filter);
+        compare.add(accepted);
+        var trace = new DeliveryZoneSweep.MotionTrace();
+        String report = compare.report(trace::aliasFor);
+        check(report.contains("활성 미확인 / 포커스 미확인") && report.contains("캐시·선조회 끔 · 창 17")
+                && report.contains("동일 조회 1회") && report.contains("창 ID 미확인")
+                && report.contains("범위 적용 전") && report.contains("카드 필터 전") && report.contains("채택")
+                && !report.contains("private-") && !report.contains(A), "fresh window diagnostics are bounded, anonymous and explicit");
+        var raw = root(group(0,65,410,180,text("가상 구역 외부, 09~11시, 10",401,77,487,151)));
+        check(DeliveryProgressReader.diagnosticRawCards(raw,band).stream().anyMatch(card -> card.remaining() == 10)
+                && DeliveryProgressReader.read(raw,VIEW).cards().isEmpty(),
+                "a real range-excluded candidate is observable without admitting it into pickup counts");
+    }
+
     private static void safeSweepFallback() {
         String d="d".repeat(64), e="e".repeat(64), f="f".repeat(64), g="1".repeat(64);
         var a = new DeliveryZoneSweep.Entry(A,z(4,null),-1);
@@ -269,6 +311,8 @@ public final class DeliveryProgressFixtures {
         var result = DeliveryProgressReader.read(root(title,row,filter,zone,sort,bottom),VIEW,trace);
         check(trace.siblingCandidates == 5 && trace.siblingVisible == 4 && trace.siblingClipped == 1,
                 "fifth clipped sibling is kept in diagnostics but excluded from the four visible cards");
+        check(trace.beforeFilters.size() == 5 && trace.beforeFilters.stream().anyMatch(card -> card.name().equals("가상 E")),
+                "filter trace shows the excluded identity without changing final parsing");
         check(result.cards().stream().map(DeliveryProgressReader.Card::remaining).toList().equals(List.of(4,5,1,11))
                 && result.cards().stream().mapToInt(DeliveryProgressReader.Card::remaining).sum() == 21,
                 "known complete visible siblings yield 4 cards / 21 without scrolling");

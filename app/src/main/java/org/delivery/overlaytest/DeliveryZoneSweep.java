@@ -46,6 +46,7 @@ final class DeliveryZoneSweep {
             int afterCount = -1, afterTotal, added, cumulativeCount;
             long cumulativeTotal;
             DeliverySwipeProbe.Trial probe;
+            DeliveryWindowReadAudit.Comparison windowRead;
             int geometryTolerance;
 
             Step(int index, Move direction,String method,Frame frame) {
@@ -82,7 +83,8 @@ final class DeliveryZoneSweep {
                         + "\n구역 순서 " + beforeOrder + " → " + afterOrder + " · 새 구역 " + added + "개"
                         + swipePath
                         + "\n새 조회 " + freshReads + "회 / 빈 응답 " + emptyReads + "회 / 같은 카드 " + repeatedReads + "회 · " + decision
-                        + (probe == null ? "" : probe.format(MotionTrace.this::aliasFor,geometryTolerance));
+                        + (probe == null ? "" : probe.format(MotionTrace.this::aliasFor,geometryTolerance))
+                        + (windowRead == null ? "" : windowRead.report(MotionTrace.this::aliasFor));
             }
         }
 
