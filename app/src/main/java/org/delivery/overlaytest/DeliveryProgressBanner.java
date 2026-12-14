@@ -479,13 +479,14 @@ final class DeliveryProgressBanner {
         };
         boolean showGauge = !outside && !showDetails && data.state() == DeliveryProgressText.State.ACTIVE;
         String title = showDetails ? data.expandedTitle() : data.compact();
+        boolean showTopAction = data.showTopAction(outside,manualBrowsing);
         String refreshLabel = manualBrowsing ? "끝내기" : "갱신";
-        int desiredRefreshWidth = outside ? 0 : Math.max(dp(52), (int)Math.ceil(refresh.getPaint().measureText(refreshLabel))+dp(12));
+        int desiredRefreshWidth = !showTopAction ? 0 : Math.max(dp(52), (int)Math.ceil(refresh.getPaint().measureText(refreshLabel))+dp(12));
         int needed = Math.max(dp(146), (int) Math.ceil(compact.getPaint().measureText(title))
                 + dp((showGauge ? 70 : 54) - (expandable ? 0 : 18)) + desiredRefreshWidth);
         int width = Math.min(safe.width(), showDetails ? dp(326) : needed);
-        int refreshWidth = DeliveryProgressPlacement.reserveRefreshWidth(width,desiredRefreshWidth,dp(48),
-                dp(22 + (expandable ? 18 : 0) + (showGauge ? 16 : 0) + 20));
+        int refreshWidth = showTopAction ? DeliveryProgressPlacement.reserveRefreshWidth(width,desiredRefreshWidth,dp(48),
+                dp(22 + (expandable ? 18 : 0) + (showGauge ? 16 : 0) + 20)) : 0;
         header.getLayoutParams().height = Math.min(headerHeight, safe.height());
         background.setColor(showDetails ? 0xFFFFFFFF : 0xF2FFFFFF);
         compact.setText(title);
@@ -495,7 +496,7 @@ final class DeliveryProgressBanner {
                 : expandable ? data.compact() + " · 배너 펼치기" : data.compact());
         header.setClickable(expandable);
         refresh.setEnabled(!refreshing);
-        refresh.setVisibility(outside ? View.GONE : View.VISIBLE);
+        refresh.setVisibility(showTopAction ? View.VISIBLE : View.GONE);
         refresh.setText(refreshLabel);
         refresh.setContentDescription(manualBrowsing ? "수동 구역 훑기 끝내기" : "배송 현황 갱신");
         refresh.getLayoutParams().width = refreshWidth;

@@ -31,6 +31,7 @@ public final class DeliveryProgressFixtures {
         firstCompletionReachesTodayAndCalendar();
         consecutiveDeliveriesAndVanishingLastCard();
         footerFallbackAndLastConfirmedRemaining();
+        refreshButtonOnlyWhenRemainingNeedsConfirmation();
         departureReportAndDirectEntryStaySeparate();
         initialLoadAndFirstCompletionAreIndependent();
         ongoingCardDecreasesSurviveChangingViewport();
@@ -622,6 +623,34 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressText.sweepCountIsCurrent(updated,next)
                 && confirmedDay.metrics(START+2*M,false).completed() == 1,
                 "the already confirmed absent zero is not an unseen positive or a second completion");
+    }
+
+    private static void refreshButtonOnlyWhenRemainingNeedsConfirmation() {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var zones = Map.of(A,z(5,null),B,z(5,null));
+        var partial = sample(false,zones);
+        stable(watch,day,partial,0);
+        var live = DeliveryProgressText.banner(day,partial,null,"","",START);
+        var expanded = DeliveryProgressText.overview(day,zones,false,true,zones,true,null,START);
+        check(!day.hasFirstDelivery() && expanded.amount().equals("남은 10건")
+                && expanded.coverage().equals("확인한 구역 기준") && !live.showTopAction(false,false),
+                "two confirmed but partial zones hide refresh regardless of whether a first delivery has been recorded");
+        var sweep = new DeliveryZoneSweep.Result(zones,false);
+        check(!DeliveryProgressText.refreshed(sweep,day,START,true).showTopAction(false,false)
+                && !DeliveryProgressText.manualFinished(sweep,day,START,true).showTopAction(false,false),
+                "a current partial automatic or manual total does not need another refresh");
+        var stale = DeliveryProgressText.refreshed(sweep,day,START,false);
+        check(stale.compact().equals("마지막 확인 10건") && stale.showTopAction(false,false)
+                && DeliveryProgressText.manualFinished(sweep,day,START,false).showTopAction(false,false)
+                && DeliveryProgressText.unreadable(false).showTopAction(false,false)
+                && DeliveryProgressText.refreshed(new DeliveryZoneSweep.Result(Map.of(),false),day,START,false)
+                        .showTopAction(false,false),
+                "stale results, unknown quantities and failures make refresh visible again");
+        check(!DeliveryProgressText.refreshing(2).showTopAction(false,false)
+                && DeliveryProgressText.manualBrowsing(sweep).showTopAction(false,true)
+                && !stale.showTopAction(true,false),
+                "no duplicate refresh during one already running, manual finish remains available and outside remains quiet");
     }
 
     private static void departureReportAndDirectEntryStaySeparate() throws Exception {

@@ -67,8 +67,11 @@ final class DeliveryProgressText {
     }
 
     record Banner(State state, String compact, List<String> details, Double gauge, String zoneLine, String schedule,
-                  String progressLabel, Double zoneProgress) {
+                  String progressLabel, Double zoneProgress, boolean needsRefresh) {
         String expandedTitle() { return TITLE; }
+        boolean showTopAction(boolean outside,boolean manualBrowsing) {
+            return !outside && (manualBrowsing || needsRefresh);
+        }
         List<String> expandedDetails() {
             if (state != State.PAUSED && state != State.COMPLETE) return details;
             var lines = new ArrayList<String>(details.size() + 1);
@@ -79,24 +82,24 @@ final class DeliveryProgressText {
     }
 
     private static Banner waiting() {
-        return new Banner(State.WAITING, WAITING, List.of(FIRST_DELIVERY_HINT), null, "", "", "", null);
+        return new Banner(State.WAITING, WAITING, List.of(FIRST_DELIVERY_HINT), null, "", "", "", null,true);
     }
 
     static Banner outside(Long remaining) {
         String compact = remaining == null ? "수량 확인 전" : "마지막 확인 " + orders(remaining);
-        return new Banner(State.WAITING,compact,List.of(),null,"","","",null);
+        return new Banner(State.WAITING,compact,List.of(),null,"","","",null,false);
     }
 
     static Banner unreadable(boolean paused) {
         return new Banner(paused ? State.PAUSED : State.ACTIVE, paused ? "일시정지 · 갱신 대기" : "갱신 대기",
                 List.of("배달완료 화면 확인 · 구역 카드 읽기 대기", "구역 목록이 바뀌면 다시 확인해요."),
-                null, "", "", "", null);
+                null, "", "", "", null,true);
     }
 
     static Banner refreshing(int count) {
         String title = "구역 확인 중 · " + count + "개 확인";
         return new Banner(State.WAITING, title, List.of(title, "화면을 터치하면 갱신을 멈춰요."),
-                null, "", "", "", null);
+                null, "", "", "", null,false);
     }
 
     static Banner manualBrowsing(DeliveryZoneSweep.Result result) {
@@ -104,7 +107,7 @@ final class DeliveryProgressText {
                 : "확인한 구역 기준 · " + result.zones().size() + "구역 · 남은 " + orders(result.remaining());
         String compact = result.zones().isEmpty() ? "수동 훑기 · 읽기 대기" : "훑기 · " + orders(result.remaining());
         return new Banner(State.WAITING,compact,List.of(progress,"위의 카드 줄을 손으로 밀고, 숫자가 바뀔 때까지 잠깐 멈춰 주세요."),
-                null,"","","",null);
+                null,"","","",null,false);
     }
 
     static Banner manualFinished(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now) {
@@ -119,7 +122,8 @@ final class DeliveryProgressText {
                 + "확인한 구역 기준 · 남은 " + orders(result.remaining()));
         details.set(1,"수동 훑기 · " + result.zones().size() + "개 구역 확인"
                 + (!current && !result.entire() ? " · 확인한 구역 기준" : ""));
-        return new Banner(original.state(),current ? details.get(0) : original.compact(),List.copyOf(details),null,"","","",null);
+        return new Banner(original.state(),current ? details.get(0) : original.compact(),List.copyOf(details),null,"","","",null,
+                original.needsRefresh());
     }
 
     static Banner refreshed(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now) {
@@ -143,7 +147,7 @@ final class DeliveryProgressText {
         if (result.zones().isEmpty()) {
             String title = "구역을 읽지 못했어요 · 다시 갱신";
             return new Banner(State.WAITING, title, List.of(title, "배달완료 화면 확인 · 읽은 구역 0개"),
-                    null, "", "", "", null);
+                    null, "", "", "", null,true);
         }
         String orders = orders(result.remaining());
         String title = !result.entire() ? "일부 구역 · 남은 " + orders
@@ -167,7 +171,7 @@ final class DeliveryProgressText {
                         + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta))));
             }
         }
-        return new Banner(State.ACTIVE, title, List.copyOf(details), null, "", "", "", null);
+        return new Banner(State.ACTIVE, title, List.copyOf(details), null, "", "", "", null,!current);
     }
 
     static Banner checking(DeliveryProgress.Day day, DeliveryProgress.Sample sample, long now) {
@@ -187,13 +191,13 @@ final class DeliveryProgressText {
             details.add("배송 속도 · 측정 전");
             if (!day.paused()) details.add("예상 마감 · 측정 전");
             return new Banner(day.paused() ? State.PAUSED : State.ACTIVE,
-                    day.paused() ? "일시정지 · " + compact : compact, List.copyOf(details), null, "", "", "", null);
+                    day.paused() ? "일시정지 · " + compact : compact, List.copyOf(details), null, "", "", "", null,true);
         }
         Long previous = day.lastConfirmedRemaining(sample);
         String compact = previous == null ? "수량 확인 중" : "마지막 확인 " + orders(previous);
         return new Banner(day.paused() ? State.PAUSED : State.ACTIVE,
                 day.paused() ? "일시정지 · " + compact : compact,
-                List.of("구역 카드의 남은 수량을 확인하고 있어요."), null, "", "", "", null);
+                List.of("구역 카드의 남은 수량을 확인하고 있어요."), null, "", "", "", null,true);
     }
 
     static Banner banner(DeliveryProgress.Day day, DeliveryProgress.Sample sample,
@@ -241,7 +245,8 @@ final class DeliveryProgressText {
                     + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta))));
             else if (!day.finished()) details.add("마감 계산 대기");
         }
-        return new Banner(state, compact, List.copyOf(details), gauge, zoneLine, selected == null ? "" : schedule, progressLabel, zoneProgress);
+        return new Banner(state, compact, List.copyOf(details), gauge, zoneLine, selected == null ? "" : schedule,
+                progressLabel, zoneProgress, state != State.COMPLETE && sample.zones().isEmpty());
     }
 
     private static String countLabel(boolean all, long remaining) {
