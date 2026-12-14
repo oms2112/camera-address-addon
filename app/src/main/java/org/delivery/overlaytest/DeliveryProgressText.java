@@ -18,7 +18,14 @@ final class DeliveryProgressText {
     static final String FIRST_DELIVERY_HINT = "첫 배송이 확인되면 기록을 시작해요";
     enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
 
-    record ZoneRow(String key,String name,int remaining,boolean selected,boolean lastKnown,boolean canConfirm,boolean driverConfirmed) {}
+    record ZoneRow(String key,String name,int remaining,boolean selected,boolean lastKnown,boolean canConfirm,
+                   boolean driverConfirmed,boolean reviewDeferred) {
+        String status() {
+            if (driverConfirmed) return "완료 · 기사 확인";
+            return (lastKnown ? "마지막 확인 " : "남은 ") + orders(remaining)
+                    + (reviewDeferred ? "\n구역 판독 대기" : "");
+        }
+    }
     record Overview(LocalDate date,String amount,String coverage,String stats,String eta,List<ZoneRow> rows) {}
 
     static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
@@ -35,7 +42,8 @@ final class DeliveryProgressText {
             boolean visible = observed.containsKey(key);
             rows.add(new ZoneRow(key,name,zone.remaining(),key.equals(selected) && readable && visible,
                     !visible || !readable || observed.get(key).remaining() != zone.remaining(),
-                    readable && !visible && day.canConfirmLast(key),day.driverConfirmed(key)));
+                    readable && !visible && day.canConfirmLast(key),day.driverConfirmed(key),
+                    !readable && !visible && day.canConfirmLast(key)));
         }
         Long last = counted.isEmpty() ? day.lastBannerRemaining() : null;
         if (counted.isEmpty() && rows.isEmpty() && last == null) return null;

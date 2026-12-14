@@ -123,6 +123,15 @@ final class DeliveryProgressPlacement {
         return Math.max(0,Math.min(contentHeight,bodyHeight-fixedHeight-margin));
     }
 
+    enum ZoneRowLayout { INLINE, ACTION_BELOW, STACKED }
+
+    static ZoneRowLayout zoneRowLayout(int available,int nameWidth,int statusWidth,int actionWidth,int gap) {
+        long titleAndStatus = (long)nameWidth+gap+statusWidth;
+        if (titleAndStatus > available) return ZoneRowLayout.STACKED;
+        return actionWidth == 0 || titleAndStatus+gap+actionWidth <= available
+                ? ZoneRowLayout.INLINE : ZoneRowLayout.ACTION_BELOW;
+    }
+
     static boolean canExpand(DeliveryProgressReader.Box safe,int headerHeight,int minDetailHeight) {
         return safe != null && safe.height() >= headerHeight + minDetailHeight;
     }

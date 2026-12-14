@@ -99,16 +99,23 @@ final class DeliveryProgressController {
         long now = System.currentTimeMillis();
         if (!deliveryPage || !lastReviewAllowed || lastVisibleZoneKeys.contains(key)
                 || sweep != null || manualScan != null || requestedUntil != 0 || manualStartUntil != 0
-                || !DeliveryProgress.date(now).equals(offeredDate)) return;
+                || !DeliveryProgress.date(now).equals(offeredDate)) {
+            Toast.makeText(service,"구역 상태가 바뀌었어요. 목록을 다시 확인해 주세요.",Toast.LENGTH_SHORT).show();
+            service.requestDeliveryRead();
+            return;
+        }
         if (!store.confirmLastZone(offeredDate,key,now)) {
-            if (store.saveError()) Toast.makeText(service,"기사 확인을 저장하지 못했어요. 다시 시도해 주세요.",Toast.LENGTH_SHORT).show();
+            Toast.makeText(service,store.saveError() ? "기사 확인을 저장하지 못했어요. 다시 시도해 주세요."
+                    : "이미 기록됐거나 마지막 1건이 아니에요.",Toast.LENGTH_SHORT).show();
         } else {
+            sendReceipt.clear();
             var saved = store.today(now);
             if (saved.sweepSnapshot() != null) lastRefresh = saved.sweepSnapshot();
             if (lastRefreshManual) finishedManualDiagnostic = lastRefresh;
             completionDiagnostic("기사 확인 · 마지막 1건 기록 저장");
             Toast.makeText(service,"기사 확인으로 완료 1건을 기록했어요.",Toast.LENGTH_SHORT).show();
         }
+        sampledAt = -1;
         service.requestDeliveryRead();
     }
 
@@ -728,10 +735,12 @@ final class DeliveryProgressController {
             ordinaryCardBand = band;
             ordinaryHeaderBottom = reading.headerBottom();
             lastReviewAllowed = false;
+            boolean isLoading = DeliveryProgressReader.reloadVisible(tree,viewport);
+            boolean canReviewLast = DeliveryProgressReader.allowsLastReview(reading,reader.missingNodes,isLoading);
             boolean partialReload = reader.missingNodes && !sample.explicitZero()
                     && reading.headerBottom() >= 0 && watch.lostCards(sample);
             if (sample.zones().isEmpty() && !sample.explicitZero() && reading.headerBottom() >= 0
-                    && (reader.missingNodes || DeliveryProgressReader.reloadVisible(tree,viewport))) {
+                    && (reader.missingNodes || isLoading)) {
                 // This is still the verified delivery page in the same window, not a
                 // manual/automatic sweep or a foreign screen. Only a new stable count can count.
                 watch.loading(uptime);
@@ -746,7 +755,7 @@ final class DeliveryProgressController {
             var receipt = sendReceipt.observe(day,sample,footer == null ? null : footer.queued(),uptime);
             if (receipt.state() == DeliveryProgress.SendReceipt.State.WAITING) {
                 completionDiagnostic(receipt.reason());
-                showWhileLoading(day,reading,viewport,now);
+                showWhileLoading(day,reading,viewport,keys,canReviewLast,selections == 1 ? selectedKey : null,now);
                 return;
             }
             if (receipt.state() == DeliveryProgress.SendReceipt.State.REJECTED)
@@ -803,9 +812,7 @@ final class DeliveryProgressController {
                         }
                         confirmed = recorded;
                     }
-                    var updated = lastRefreshManual
-                            ? DeliveryManualZoneScan.refreshKnown(lastRefresh,confirmed)
-                            : lastRefresh.visibleUpdate(confirmed);
+                    var updated = DeliveryManualZoneScan.refreshKnown(lastRefresh,confirmed);
                     if (updated != null && updated != lastRefresh && day.setSweepSnapshot(updated,lastRefreshManual))
                         store.save(day);
                     // A different viewport may introduce unknown keys without invalidating a saved sweep.
@@ -817,7 +824,7 @@ final class DeliveryProgressController {
                     boolean current = DeliveryProgressText.sweepCountIsCurrent(lastRefresh,result);
                     showTracked(lastRefreshManual ? DeliveryProgressText.manualFinished(lastRefresh,day,now,current)
                                     : DeliveryProgressText.refreshed(lastRefresh,day,now,current),day,reading,viewport,
-                            lastRefresh.zones(),lastRefresh.entire(),current,keys,!reader.missingNodes,
+                            lastRefresh.zones(),lastRefresh.entire(),current,keys,canReviewLast,
                             selections == 1 ? selectedKey : null,now);
                     return;
                 }
@@ -826,20 +833,20 @@ final class DeliveryProgressController {
                 if (reading.cards().isEmpty()) {
                     if (reading.headerBottom() < 0) banner.hide();
                     else showTracked(DeliveryProgressText.unreadable(day.paused()),day,reading,viewport,
-                            Map.of(),false,false,keys,!reader.missingNodes,null,now);
+                            Map.of(),false,false,keys,canReviewLast,null,now);
                 }
                 else {
                     var previous = new LinkedHashMap<String,DeliveryProgress.Zone>();
                     keys.keySet().forEach(key -> { if (day.zone(key) != null) previous.put(key,day.zone(key)); });
                     showTracked(DeliveryProgressText.checking(day,sample,now),day,reading,viewport,previous,false,false,keys,
-                            !reader.missingNodes && reading.headerBottom() >= 0,selections == 1 ? selectedKey : null,now);
+                            canReviewLast,selections == 1 ? selectedKey : null,now);
                 }
                 return;
             }
             var data = DeliveryProgressText.banner(day, result.sample(), selections == 1 ? day.zone(selectedKey) : null,
                     selectedName, schedule, now);
             showTracked(data,day,reading,viewport,result.sample().zones(),result.sample().allZones(),true,keys,
-                    !reader.missingNodes && reading.headerBottom() >= 0,selections == 1 ? selectedKey : null,now);
+                    canReviewLast,selections == 1 ? selectedKey : null,now);
         } catch (RuntimeException unavailable) {
             // A display-only feature must not interrupt the existing delivery/scan flow.
             finishSweep(false,"접근성 조회 예외로 중단");
@@ -1056,11 +1063,17 @@ final class DeliveryProgressController {
 
     private void showWhileLoading(DeliveryProgress.Day day,DeliveryProgressReader.Reading reading,
                                   DeliveryProgressReader.Box viewport,long now) {
+        showWhileLoading(day,reading,viewport,Map.of(),false,null,now);
+    }
+
+    private void showWhileLoading(DeliveryProgress.Day day,DeliveryProgressReader.Reading reading,
+                                  DeliveryProgressReader.Box viewport,Map<String,DeliveryProgress.Zone> observed,
+                                  boolean reviewable,String selected,long now) {
         if (lastRefresh != null && !lastRefresh.zones().isEmpty()) {
             showTracked(DeliveryProgressText.refreshed(lastRefresh,day,now,false),day,reading,viewport,
-                    lastRefresh.zones(),lastRefresh.entire(),false,Map.of(),false,null,now);
+                    lastRefresh.zones(),lastRefresh.entire(),false,observed,reviewable,selected,now);
         } else showTracked(DeliveryProgressText.unreadable(day.paused()),day,reading,viewport,
-                Map.of(),false,false,Map.of(),false,null,now);
+                Map.of(),false,false,observed,reviewable,selected,now);
     }
 
     private void saveSweep(DeliveryProgress.Day day,DeliveryZoneSweep.Result result,boolean manual,

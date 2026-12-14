@@ -35,6 +35,7 @@ public final class DeliveryProgressFixtures {
         initialLoadAndFirstCompletionAreIndependent();
         ongoingCardDecreasesSurviveChangingViewport();
         driverConfirmsDisappearingLastZoneOnce();
+        visibleActionForTheLastOfSixteen();
         recordedThroughInterruptedProvider();
         deletedDayStartsAsPartial();
         firstDeliveryImmediatelyAfterSweep();
@@ -886,6 +887,49 @@ public final class DeliveryProgressFixtures {
         check(afterRestart.metrics(START+M,false).completed() == 1
                 && afterRestart.metrics(START+M,false).first() == START+M && afterRestart.partial(),
                 "only a new observable delivery after deletion enters the fresh partial record");
+    }
+
+    private static void visibleActionForTheLastOfSixteen() throws Exception {
+        var day = day();
+        var lastSeen = Map.of(A,z(1,null),B,z(5,null),C,z(10,null));
+        var visible = Map.of(B,z(5,null),C,z(10,null));
+        day.refreshRemaining(lastSeen);
+        day.rememberNames(Map.of(A,"가상 구역(1)",B,"가상 구역(2)",C,"가상 구역(3)"));
+        day.setSweepSnapshot(new DeliveryZoneSweep.Result(lastSeen,false),false);
+        var upper = new DeliveryProgressReader.Reading(List.of(
+                new DeliveryProgressReader.Card("가상 구역(2)","09시~11시",5,null,false,box(10,110,190,160),0),
+                new DeliveryProgressReader.Card("가상 구역(3)","09시~11시",10,null,false,box(200,110,390,160),1)),
+                false,false,231,729);
+        var empty = new DeliveryProgressReader.Reading(List.of(),false,false,231,729);
+        check(DeliveryProgressReader.allowsLastReview(upper,true,false)
+                && !DeliveryProgressReader.allowsLastReview(empty,true,false)
+                && !DeliveryProgressReader.allowsLastReview(upper,false,true),
+                "staging allows review with good upper cards despite lower missing nodes but not while actively loading");
+        var shown = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,false,visible,
+                DeliveryProgressReader.allowsLastReview(upper,true,false),null,START);
+        var row = shown.rows().stream().filter(it -> it.key().equals(A)).findFirst().orElseThrow();
+        check(shown.amount().equals("남은 16건") && row.status().equals("마지막 확인 1건") && row.canConfirm()
+                && !day.hasFirstDelivery(),"16 includes the retained last parcel and displays a confirmation action, not an invented completion");
+        var deferred = DeliveryProgressText.overview(day,lastSeen,false,false,visible,false,null,START);
+        check(deferred.rows().stream().anyMatch(it -> it.key().equals(A) && !it.canConfirm()
+                && it.status().equals("마지막 확인 1건\n구역 판독 대기")),
+                "a temporarily unavailable action leaves readable quantity and reason");
+        check(DeliveryProgressPlacement.zoneRowLayout(282,76,96,75,6) == DeliveryProgressPlacement.ZoneRowLayout.INLINE
+                && DeliveryProgressPlacement.zoneRowLayout(235,76,96,75,6) == DeliveryProgressPlacement.ZoneRowLayout.ACTION_BELOW
+                && DeliveryProgressPlacement.zoneRowLayout(180,120,140,108,6) == DeliveryProgressPlacement.ZoneRowLayout.STACKED,
+                "width-aware layouts make room for the complete label, quantity and action");
+        check(day.confirmLast(A,START+M) && day.sweepSnapshot().remaining() == 15
+                && day.metrics(START+M,false).completed() == 1,
+                "explicit driver confirmation changes 16 to 15 and records exactly one completion");
+        var saved = DeliveryProgress.Day.read(day.date,day.json());
+        var watcher = new DeliveryProgress.Watch();
+        stable(watcher,saved,sample(false,lastSeen),2);
+        stable(watcher,saved,sample(false,Map.of(A,z(0,null),B,z(5,null),C,z(10,null))),3);
+        var done = DeliveryProgressText.overview(saved,saved.sweepSnapshot().zones(),false,true,visible,true,null,START+3*M);
+        check(done.rows().stream().anyMatch(it -> it.key().equals(A) && it.driverConfirmed()
+                && !it.canConfirm() && it.status().equals("완료 · 기사 확인"))
+                && !saved.confirmLast(A,START+4*M) && saved.metrics(START+4*M,false).completed() == 1,
+                "the completed status and ineligible button survive reopen and a late zero signal");
     }
 
     private static void firstDeliveryImmediatelyAfterSweep() throws Exception {

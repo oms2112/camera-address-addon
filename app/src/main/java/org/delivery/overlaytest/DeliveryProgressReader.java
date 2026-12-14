@@ -21,6 +21,12 @@ final class DeliveryProgressReader {
                 int columns, int column, List<Node> children) {}
     record Card(String name, String schedule, int remaining, Integer initial, boolean selected, Box box, int column) {}
     record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int headerBottom, int controlsTop) {}
+    static boolean allowsLastReview(Reading reading,boolean missingNodes,boolean loading) {
+        // Explicit driver confirmation only. A good upper row remains usable when, for example,
+        // a list-row child below it is missing. An empty, incomplete tree is not usable.
+        return reading.headerBottom() >= 0 && !loading
+                && (!reading.cards().isEmpty() || !missingNodes);
+    }
     record SendFooter(Box slot, Integer queued) {
         boolean matchesClick(Box source) {
             if (source == null || !source.visibleIn(slot) || source.width() > slot.width()*6/5) return false;
