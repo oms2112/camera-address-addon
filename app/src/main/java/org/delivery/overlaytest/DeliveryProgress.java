@@ -57,6 +57,81 @@ final class DeliveryProgress {
     static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
     static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
 
+    /** A read-only receipt for a driver's actual send tap. A missing card, a click, a cleared
+     * badge or a partial total alone is never evidence of completion. */
+    static final class SendReceipt {
+        private static final long LIMIT_MS = 20_000;
+        enum State { NONE, WAITING, VERIFIED, REJECTED }
+        record Result(State state, Sample before,String reason) {}
+        private LocalDate date;
+        private Sample before, candidate;
+        private String selected;
+        private int queued;
+        private long armedAt, candidateAt;
+        private boolean left;
+
+        boolean arm(Day day,Sample frame,String selected,int queued,long uptime) {
+            clear();
+            if (queued <= 0 || frame.zones().isEmpty() || frame.explicitZero()
+                    || frame.zones().values().stream().noneMatch(z -> z.remaining() >= queued)) return false;
+            for (var entry : frame.zones().entrySet()) {
+                Zone saved = day.zone(entry.getKey());
+                if (saved == null || saved.remaining() != entry.getValue().remaining()) return false;
+            }
+            this.date = day.date;
+            this.before = frame;
+            this.selected = selected;
+            this.queued = queued;
+            this.armedAt = uptime;
+            return true;
+        }
+
+        void leftScreen() { if (before != null) left = true; }
+        void clear() { before = candidate = null; left = false; }
+
+        Result observe(Day day,Sample after,Integer queueNow,long uptime) {
+            if (before == null) return new Result(State.NONE,null,"");
+            if (!day.date.equals(date) || uptime-armedAt > LIMIT_MS)
+                return end(State.REJECTED,null,"전송 전후 재확인 시간 초과");
+            if (!left) return new Result(State.NONE,null,"");
+            if (queueNow == null || queueNow != 0 || after.zones().isEmpty() || after.explicitZero()) {
+                candidate = null;
+                return new Result(State.WAITING,null,"전송 배지 해제·같은 구역 재확인 대기");
+            }
+            if (!after.equals(candidate)) {
+                candidate = after;
+                candidateAt = uptime;
+                return new Result(State.WAITING,null,"전송 후 수량 안정화 대기");
+            }
+            if (uptime-candidateAt < STABILITY_MS) return new Result(State.WAITING,null,"전송 후 수량 안정화 대기");
+            if (!new ArrayList<>(before.zones().keySet()).equals(new ArrayList<>(after.zones().keySet())))
+                return end(State.REJECTED,null,"전송 전후 구역이 달라 마지막 카드 또는 숨은 구역 제외");
+            String matched = null;
+            for (var entry : before.zones().entrySet()) {
+                var prior = entry.getValue();
+                Zone current = after.zones().get(entry.getKey());
+                Zone stored = day.zone(entry.getKey());
+                if (prior.remaining() == current.remaining()) continue;
+                if (matched != null || current.remaining() <= 0 || prior.remaining()-current.remaining() != queued
+                        || stored == null || stored.remaining() != prior.remaining() || day.driverConfirmed(entry.getKey())
+                        || selected != null && !selected.equals(entry.getKey())
+                        || prior.initial() != null && current.initial() != null && !prior.initial().equals(current.initial()))
+                    return end(State.REJECTED,null,"전송 수량·구역 근거 불일치 또는 이미 기록한 수량");
+                matched = entry.getKey();
+            }
+            if (matched == null) {
+                candidate = null; // Badge may clear just before the zone list refreshes.
+                return new Result(State.WAITING,null,"전송 배지 해제 · 구역 수량 갱신 대기");
+            }
+            return end(State.VERIFIED,before,"기사 전송·배지 해제·같은 구역 수량 일치");
+        }
+
+        private Result end(State state,Sample anchor,String reason) {
+            clear();
+            return new Result(state,anchor,reason);
+        }
+    }
+
     /** Stable readings record reductions only for individually continuous zone identities. */
     static final class Watch {
         private static final long LOADING_GRACE_MS = 2_000;
@@ -88,6 +163,16 @@ final class DeliveryProgress {
         }
 
         boolean hasBaseline() { return accepted != null; }
+
+        Observation recordVerifiedSend(Day day,Sample before,Sample after,long now,long uptime) {
+            suspend();
+            accepted = before;
+            continuouslyVisible.addAll(before.zones().keySet());
+            connected = true;
+            pending = after;
+            pendingAt = uptime-STABILITY_MS;
+            return observe(day,after,now,uptime);
+        }
 
         /** Adopt only the last settled on-screen frame of a finished sweep, not the aggregate.
          * The controller calls this after stopping all gesture/scan work on that same window. */

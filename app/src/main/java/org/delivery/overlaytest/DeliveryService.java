@@ -298,6 +298,7 @@ public final class DeliveryService extends AccessibilityService {
                         && !getPackageName().contentEquals(owner) && !isTemporarySystemWindow(owner)
                         && event.getWindowId() >= 0 && event.getContentChangeTypes() == 0) {
                     deliveryProgress.cancelRequestedRefresh();
+                    deliveryProgress.externalAppShown();
                     leaveDeliveryProgress();
                 } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                     checkDeliveryWindowCoverage();
@@ -413,7 +414,11 @@ public final class DeliveryService extends AccessibilityService {
         }
         try {
             CharSequence owner = root.getPackageName();
-            if (owner == null || !MALPS.contentEquals(owner)) leaveDeliveryProgress();
+            if (owner == null || !MALPS.contentEquals(owner)) {
+                if (owner != null && !isTemporarySystemWindow(owner) && deliveryProgress != null)
+                    deliveryProgress.externalAppShown();
+                leaveDeliveryProgress();
+            }
             if (owner != null && SAMSUNG_CAMERA.contentEquals(owner)) {
                 resetScanList();
                 missingRootAt = -1;

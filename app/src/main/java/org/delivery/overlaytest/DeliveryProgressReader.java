@@ -21,6 +21,13 @@ final class DeliveryProgressReader {
                 int columns, int column, List<Node> children) {}
     record Card(String name, String schedule, int remaining, Integer initial, boolean selected, Box box, int column) {}
     record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int headerBottom, int controlsTop) {}
+    record SendFooter(Box slot, Integer queued) {
+        boolean matchesClick(Box source) {
+            if (source == null || !source.visibleIn(slot) || source.width() > slot.width()*6/5) return false;
+            int x = centerX(source), y = source.top()+source.height()/2;
+            return x >= slot.left() && x < slot.right() && y >= slot.top() && y < slot.bottom();
+        }
+    }
     record Reconciliation(Integer departed, Integer matchedWithoutDeparture) {}
     static final class ReportWatch {
         private Reconciliation candidate;
@@ -541,6 +548,55 @@ final class DeliveryProgressReader {
     private static int controlKind(String label) {
         return label.matches("사진(?:촬영)?[/·]?서명|사진촬영") ? 1 : label.matches("(?:바코드)?스캔") ? 2
                 : label.matches("전송(?:\\(?[0-9]+(?:건)?\\)?)?|배달완료전송") ? 3 : 0;
+    }
+
+    private static final Pattern SEND_LABEL = Pattern.compile("^(?:배달완료)?전송(?:\\(?([0-9]{1,4})(?:건)?\\)?)?$");
+    private static final Pattern MERGED_SEND = Pattern.compile("^(?:지도[·,|]?문자[·,|]?)?사진(?:촬영)?[/·]?서명[·,|]?"
+            + "(?:바코드)?스캔[·,|]?(?:배달완료)?전송(?:\\(?([0-9]{1,4})(?:건)?\\)?)?$");
+
+    static Integer explicitSendCount(CharSequence label) {
+        if (label == null || label.length() > 40) return null;
+        var send = SEND_LABEL.matcher(label.toString().replaceAll("\\s+",""));
+        if (!send.matches() || send.group(1) == null) return null;
+        return Integer.valueOf(send.group(1));
+    }
+
+    static boolean isSendLabel(CharSequence label) {
+        return label != null && label.length() <= 40 && SEND_LABEL.matcher(label.toString().replaceAll("\\s+","")).matches();
+    }
+
+    static SendFooter sendFooter(Node root,Box viewport,Reading reading) {
+        if (reading.controlsTop() < viewport.top()+viewport.height()*3/4
+                || reading.controlsTop() >= viewport.bottom() || viewport.width() < 50) return null;
+        var slot = new Box(viewport.right()-viewport.width()/4,reading.controlsTop(),viewport.right(),viewport.bottom());
+        var amounts = new HashSet<Integer>();
+        var bare = new HashSet<Integer>();
+        if (!sendFooter(root,slot,viewport,amounts,bare)) return null;
+        amounts.addAll(bare);
+        // Bare '전송' on the verified bottom control has no badge. Conflicting digits are unknown.
+        Integer queued = null;
+        if (amounts.isEmpty()) queued = 0;
+        if (amounts.size() == 1) queued = amounts.iterator().next();
+        return new SendFooter(slot,queued);
+    }
+
+    private static boolean sendFooter(Node node,Box slot,Box viewport,Set<Integer> amounts,Set<Integer> bare) {
+        var box = node.box();
+        boolean found = false;
+        String label = node.text().replaceAll("\\s+","");
+        if (box.visibleIn(slot) && box.top() >= slot.top() && box.bottom() <= slot.bottom()) {
+            boolean right = box.left() >= slot.left() && box.right() <= slot.right();
+            var match = (right ? SEND_LABEL : MERGED_SEND).matcher(label);
+            if ((right || box.width()*2L > viewport.width()) && match.matches()) {
+                found = true;
+                if (match.group(1) != null) amounts.add(Integer.valueOf(match.group(1)));
+            } else if (right && label.matches("[0-9]{1,4}") && box.width()*2 < slot.width()
+                    && box.height()*2 < slot.height() && box.bottom() < slot.top()+slot.height()*3/4) {
+                bare.add(Integer.valueOf(label));
+            }
+        }
+        for (var child : node.children()) found |= sendFooter(child,slot,viewport,amounts,bare);
+        return found;
     }
 
     private static int controlsTop(Node node, Box parent, int after, Box viewport, Set<Integer> kinds) {

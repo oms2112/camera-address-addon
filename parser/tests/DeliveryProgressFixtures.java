@@ -39,6 +39,8 @@ public final class DeliveryProgressFixtures {
         deletedDayStartsAsPartial();
         firstDeliveryImmediatelyAfterSweep();
         firstDeliveryWithUnsettledNeighbors();
+        sentBadgeConnectsTheSameZoneAcrossAVisit();
+        sendFooterEvidence();
         freeBannerPlacement();
         tracking();
         briefWindowTransitions();
@@ -937,6 +939,80 @@ public final class DeliveryProgressFixtures {
         var confirmed = watch.observe(day,sample(false,Map.of(A,z(5,null),B,z(8,null))),START+M+400,2_400);
         check(confirmed.completed() == 1 && day.metrics(START+2*M,false).first() == START+M+400,
                 "one same-zone decrease records first delivery without waiting for other zone counts");
+    }
+
+    private static void sentBadgeConnectsTheSameZoneAcrossAVisit() throws Exception {
+        var day = DeliveryProgress.Day.afterDeletion(DeliveryProgress.date(START));
+        var watch = new DeliveryProgress.Watch();
+        var receipt = new DeliveryProgress.SendReceipt();
+        var before = sample(false,new java.util.LinkedHashMap<>(Map.of(A,z(3,null),B,z(5,null),C,z(10,null))));
+        for (int n=3;n>=2;n--) {
+            day.refreshRemaining(before.zones());
+            check(receipt.arm(day,before,A,1,1000*n) && !day.driverConfirmed(A),
+                    "actual send click arms a receipt but does not record anything");
+            watch.suspend();
+            receipt.leftScreen();
+            var next = new java.util.LinkedHashMap<>(before.zones());
+            next.put(A,z(n-1,null));
+            var after = sample(false,next);
+            check(receipt.observe(day,after,1,1000*n+100).state() == DeliveryProgress.SendReceipt.State.WAITING,
+                    "a pending badge must not be interpreted as delivery");
+            check(receipt.observe(day,after,0,1000*n+200).state() == DeliveryProgress.SendReceipt.State.WAITING,
+                    "one badge-free post-send read is not enough");
+            var verified = receipt.observe(day,after,0,1000*n+650);
+            long now = START+(4-n)*M;
+            check(verified.state() == DeliveryProgress.SendReceipt.State.VERIFIED
+                    && watch.recordVerifiedSend(day,verified.before(),after,now,1000*n+650).completed() == 1,
+                    "badge clearance and the same zone's exact reduction survive loss of the live watch");
+            check(receipt.observe(day,after,0,1000*n+1000).state() == DeliveryProgress.SendReceipt.State.NONE,
+                    "the same receipt cannot apply twice");
+            before = after;
+        }
+        var saved = DeliveryProgress.Day.read(day.date,day.json());
+        check(saved.metrics(START+2*M,false).completed() == 2 && saved.metrics(START+2*M,false).first() == START+M
+                && saved.metrics(START+2*M,false).last() == START+2*M && saved.zone(A).remaining() == 1,
+                "3 to 2 to 1 on a new partial day persists two completions and both times");
+        for (int mode=0;mode<6;mode++) {
+            var d = day();
+            var initial = new java.util.LinkedHashMap<>(before.zones());
+            initial.put(A,z(2,null));
+            var base = sample(false,initial);
+            d.refreshRemaining(base.zones());
+            var next = new java.util.LinkedHashMap<>(base.zones());
+            next.put(A,z(1,null));
+            receipt.clear();
+            if (mode != 0) receipt.arm(d,base,A,mode == 4 ? 2 : 1,1000);
+            if (mode == 1) next.remove(A);        // disappearance alone must not finish the last parcel.
+            if (mode == 2) next.put(B,z(4,null)); // more than one changed zone is ambiguous.
+            if (mode == 3) receipt.clear();       // visited an unrelated app or touched a filter.
+            receipt.leftScreen();
+            if (mode == 5) d.refreshRemaining(next); // already consumed for this zone.
+            var newer = sample(false,next);
+            receipt.observe(d,newer,0,2000);
+            var rejected = receipt.observe(d,newer,0,2500);
+            check(rejected.state() != DeliveryProgress.SendReceipt.State.VERIFIED
+                    && !d.hasFirstDelivery(), "no click, disappearance, scope changes, external app, mismatch or prior result cannot count");
+        }
+    }
+
+    private static void sendFooterEvidence() {
+        var reading = new DeliveryProgressReader.Reading(List.of(),false,false,230,722);
+        var separate = root(text("전송",348,767,403,790),text("1",386,726,404,746),
+                text("999",357,681,392,703),text("7",177,726,199,746));
+        var badge = DeliveryProgressReader.sendFooter(separate,VIEW,reading);
+        check(badge.queued() == 1 && badge.matchesClick(box(327,722,409,797))
+                && !badge.matchesClick(box(160,722,240,797)) && !badge.matchesClick(box(0,120,410,799)),
+                "read the rightmost verified send action and badge, not other toolbars or a large wrapper");
+        var cleared = root(text("지도 문자 사진/서명 스캔 전송",0,722,410,794));
+        check(DeliveryProgressReader.sendFooter(cleared,VIEW,reading).queued() == 0
+                && DeliveryProgressReader.sendFooter(cleared,VIEW,
+                        new DeliveryProgressReader.Reading(List.of(),false,false,230,-1)) == null,
+                "badge clearance is only usable in a verified footer");
+        var combined = root(text("전송 (2건)",346,767,403,790));
+        var conflict = root(text("전송 (2건)",346,767,403,790),text("1",386,726,404,746));
+        check(DeliveryProgressReader.sendFooter(combined,VIEW,reading).queued() == 2
+                && DeliveryProgressReader.sendFooter(conflict,VIEW,reading).queued() == null,
+                "combined label supported, ambiguous numeric input is not recorded as zero");
     }
 
     private static void freeBannerPlacement() {
