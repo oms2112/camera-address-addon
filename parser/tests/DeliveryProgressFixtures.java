@@ -25,6 +25,7 @@ public final class DeliveryProgressFixtures {
         sweepIdentityAndQuantitiesAreIndependent();
         swipeGeometryIndependentOfEvents();
         freshWindowStagesDistinguishFilterFromProvider();
+        passiveAfterSweepComparison();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -222,6 +223,55 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressReader.diagnosticRawCards(raw,band).stream().anyMatch(card -> card.remaining() == 10)
                 && DeliveryProgressReader.read(raw,VIEW).cards().isEmpty(),
                 "a real range-excluded candidate is observable without admitting it into pickup counts");
+    }
+
+    private static void passiveAfterSweepComparison() {
+        var band = box(0,56,410,159);
+        var left = new DeliverySwipeProbe.Snapshot(band,List.of(
+                new DeliverySwipeProbe.Spot(A,box(8,75,96,150)), new DeliverySwipeProbe.Spot(B,box(107,75,195,150)),
+                new DeliverySwipeProbe.Spot(C,box(205,75,293,150)), new DeliverySwipeProbe.Spot("d",box(303,75,391,150))));
+        var middle = new DeliverySwipeProbe.Snapshot(band,List.of(
+                new DeliverySwipeProbe.Spot(C,box(8,75,96,150)), new DeliverySwipeProbe.Spot("d",box(107,75,195,150)),
+                new DeliverySwipeProbe.Spot("e",box(205,75,293,150)), new DeliverySwipeProbe.Spot("f",box(303,75,391,150))));
+        var startZones = Map.of(A,z(4,null),B,z(5,null),C,z(1,null),"d",z(11,null));
+        var visibleAfter = Map.of(C,z(1,null),"d",z(11,null),"e",z(5,null),"f",z(10,null));
+        var automatic = new DeliveryWindowReadAudit.PassiveComparison.Read(17,950,left,startZones);
+        var trial = new DeliveryWindowReadAudit.PassiveComparison(1_000,17,automatic,startZones);
+        var trace = new DeliveryZoneSweep.MotionTrace();
+        trial.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(17,1_200,left,startZones),false);
+        trial.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(17,1_550,middle,visibleAfter),false);
+        trial.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(17,2_150,middle,visibleAfter),true);
+        trial.finish();
+        String report = trial.report(trace::aliasFor);
+        check(report.contains("자동 마지막 판독 · 창 17 · 종료 50ms 전 · 4구역·21건")
+                && report.contains("평소 판독 첫 조회 · 창 17 · 종료 +200ms · 4구역·21건")
+                && report.contains("평소 판독 안정값 · 창 17 · 종료 +1150ms · 4구역·27건")
+                && report.contains("C=1·D=11·E=5·F=10") && !report.contains(A),
+                "the first and stable ordinary reads are kept separately from the final automatic read");
+        check(report.contains("평소 판독과 자동 누적의 구역별 합산 예시(미적용) · 6구역·36건")
+                && startZones.size() == 4 && !startZones.containsKey("e"),
+                "hypothetical six-zone union does not alter the automatic result");
+        trial.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(17,2_400,left,startZones),true);
+        check(trial.report(trace::aliasFor).equals(report),"more navigation after capture cannot overwrite the trial");
+
+        var same = new DeliveryWindowReadAudit.PassiveComparison(1_000,17,automatic,startZones);
+        same.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(17,1_900,left,startZones),true);
+        same.finish();
+        check(same.report(trace::aliasFor).contains("두 판독의 구역 순서·수량·좌표가 같음"),
+                "ordinary read still stale is distinct from a newer ordinary viewport");
+        var wrongWindow = new DeliveryWindowReadAudit.PassiveComparison(1_000,17,automatic,startZones);
+        wrongWindow.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(42,1_900,middle,visibleAfter),true);
+        var interrupted = new DeliveryWindowReadAudit.PassiveComparison(1_000,17,automatic,startZones);
+        interrupted.interrupt("기사앱 클릭 감지",1_500);
+        interrupted.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(17,1_900,middle,visibleAfter),true);
+        var unstable = new DeliveryWindowReadAudit.PassiveComparison(1_000,17,automatic,startZones);
+        unstable.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(17,1_900,middle,visibleAfter),false);
+        unstable.finish();
+        check(wrongWindow.report(trace::aliasFor).contains("비교 중단 · 스마일마스터 창 변경")
+                && interrupted.report(trace::aliasFor).contains("비교 중단 · 기사앱 클릭 감지")
+                && unstable.report(trace::aliasFor).contains("비교 미확정")
+                && !unstable.report(trace::aliasFor).contains("6구역·36건"),
+                "wrong-window, interrupted and unsettled reads are not compared as confirmed data");
     }
 
     private static void safeSweepFallback() {

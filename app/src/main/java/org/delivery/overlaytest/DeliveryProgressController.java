@@ -53,6 +53,11 @@ final class DeliveryProgressController {
     private record GeometryAttempt(DeliveryZoneSweep.Move direction, List<String> order) {}
     private DeliverySwipeProbe.Trial manualProbe;
     private DeliveryWindowReadAudit.Frame lastWindowRead;
+    private DeliveryWindowReadAudit.PassiveComparison.Read lastAutomaticRead;
+    private DeliveryWindowReadAudit.PassiveComparison passiveComparison;
+    private final Runnable endPassiveComparison = () -> {
+        if (passiveComparison != null) passiveComparison.finish();
+    };
     private long manualPrepareUntil, manualCaptureUntil, manualLastEvent, manualStableSince;
     private DeliverySwipeProbe.Snapshot manualLastFrame;
     private record PendingMove(DeliveryZoneSweep.Move direction, List<String> before, boolean swipe, boolean requested,
@@ -80,6 +85,7 @@ final class DeliveryProgressController {
     }
 
     void onDeliveryClick() {
+        if (passiveComparison != null) passiveComparison.interrupt("기사앱 클릭 감지",SystemClock.elapsedRealtime());
         finishSweep(false,"기사앱 클릭 이벤트로 중단 · 입력 주체 미확인");
     }
 
@@ -147,6 +153,7 @@ final class DeliveryProgressController {
     }
 
     private void deliveryHidden() {
+        if (passiveComparison != null) passiveComparison.interrupt("배달완료 화면 이탈",SystemClock.elapsedRealtime());
         manualPrepareUntil = manualCaptureUntil = 0;
         lastWindowRead = null;
         diagnosticWindow = -1;
@@ -306,7 +313,9 @@ final class DeliveryProgressController {
                 if (card.selected()) { selections++; selectedKey = key; selectedName = card.name(); schedule = card.schedule(); }
             }
             var sample = new DeliveryProgress.Sample(keys, reading.allZones() && !reader.missingNodes, reading.explicitZero());
-            boolean needGeometry = sweep != null || requestedUntil != 0 || manualPrepareUntil != 0 || manualCaptureUntil != 0;
+            boolean comparePassive = sweep == null && passiveComparison != null && passiveComparison.capturing(uptime);
+            boolean needGeometry = sweep != null || requestedUntil != 0 || manualPrepareUntil != 0 || manualCaptureUntil != 0
+                    || comparePassive;
             var band = needGeometry ? DeliveryProgressReader.diagnosticBand(tree,viewport) : null;
             var geometry = needGeometry ? geometry(band,reading.cards(),keys.keySet()) : null;
             if (auditWindow) {
@@ -344,6 +353,9 @@ final class DeliveryProgressController {
                         geometryRetries.clear();
                         manualPrepareUntil = manualCaptureUntil = 0;
                         manualProbe = null;
+                        lastAutomaticRead = null;
+                        passiveComparison = null;
+                        service.cancelDeliveryTimeout(endPassiveComparison);
                         motionTrace = new DeliveryZoneSweep.MotionTrace();
                         scrollX = maxScrollX = -1;
                         lastStripMotionAt = -1;
@@ -370,6 +382,12 @@ final class DeliveryProgressController {
                 return;
             }
             var result = watch.observe(day, sample, now, uptime);
+            if (comparePassive && passiveComparison != null) {
+                // This is the ordinary service read, before an older sweep result can mask
+                // what is displayed on the banner. Never feed it back into the closed sweep.
+                passiveComparison.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(
+                        currentWindow,uptime,geometry,sample.zones()),result.stable());
+            }
             if (result.changed()) store.save(day);
             if (lastRefresh != null) {
                 if (result.stable()) {
@@ -431,6 +449,8 @@ final class DeliveryProgressController {
             String build = BuildConfig.VERSION_NAME + " · " + commit.substring(0,Math.min(7,commit.length()));
             var report = audit.report(build,band != null,trace,reading,sum,accepted,state);
             if (motionTrace != null) report += "\n\n" + motionTrace.summary();
+            if (passiveComparison != null && motionTrace != null)
+                report += "\n\n" + passiveComparison.report(motionTrace::aliasFor);
             if (manualProbe != null) {
                 var aliases = motionTrace == null ? new DeliveryZoneSweep.MotionTrace() : motionTrace;
                 report += "\n\n수동 스와이프 비교" + manualProbe.format(aliases::aliasFor,geometryTolerance());
@@ -539,6 +559,13 @@ final class DeliveryProgressController {
         long now = System.currentTimeMillis();
         var day = store.today(now);
         if (!day.date.equals(date)) { lastRefresh = new DeliveryZoneSweep.Result(java.util.Map.of(),false); return; }
+        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+            long finished = SystemClock.elapsedRealtime();
+            passiveComparison = new DeliveryWindowReadAudit.PassiveComparison(
+                    finished,currentWindow,lastAutomaticRead,result.zones());
+            service.cancelDeliveryTimeout(endPassiveComparison);
+            service.postDeliveryTimeout(endPassiveComparison,DeliveryWindowReadAudit.PassiveComparison.WINDOW_MS+100);
+        }
         lastRefresh = result;
         if (day.refreshRemaining(result.zones())) store.save(day);
         store.setLatestSweep(day.date, result);
@@ -550,6 +577,8 @@ final class DeliveryProgressController {
         var band = geometry.band();
         if (uptime >= deadline) { finishSweep(true,"전체 갱신 제한 시간"); return; }
         if (gesturePending || uptime < nextFrameAt) return;
+        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF))
+            lastAutomaticRead = new DeliveryWindowReadAudit.PassiveComparison.Read(currentWindow,uptime,geometry,sample.zones());
         if (sample.zones().isEmpty()) {
             if (pendingMove != null) awaitMissingMoveFrame(uptime,"이동 후 묶인 카드 없음");
             else {
@@ -683,6 +712,8 @@ final class DeliveryProgressController {
 
     void onStripScroll(AccessibilityEvent event) {
         long uptime = SystemClock.elapsedRealtime();
+        if (sweep == null && passiveComparison != null && event.getWindowId() == currentWindow)
+            passiveComparison.scroll(uptime);
         boolean automatic = sweep != null && scrollBand != null;
         boolean manual = sweep == null && manualProbe != null && manualCaptureUntil > uptime;
         if ((!automatic && !manual) || event.getWindowId() != currentWindow) return;
