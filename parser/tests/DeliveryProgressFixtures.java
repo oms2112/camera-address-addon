@@ -32,6 +32,8 @@ public final class DeliveryProgressFixtures {
         consecutiveDeliveriesAndVanishingLastCard();
         footerFallbackAndLastConfirmedRemaining();
         departureReportAndDirectEntryStaySeparate();
+        initialLoadAndFirstCompletionAreIndependent();
+        ongoingCardDecreasesSurviveChangingViewport();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -623,7 +625,7 @@ public final class DeliveryProgressFixtures {
         }
         day.refreshRemaining(Map.of(A,z(120,null)));
         check(day.departure().source() == DeliveryProgress.DepartureSource.UNKNOWN && day.departure().count() == null
-                && DeliveryProgressText.departureLabel(day.departure(),true).equals("출발 건수 확인 불가"),
+                && DeliveryProgressText.departureLabel(day.departure()).equals("출발 건수 확인 불가"),
                 "remaining, scheduled and per-press results cannot stand for the day's departed total");
         check(day.setManualDeparture(0) && day.departure().count() == 0
                 && day.departure().source() == DeliveryProgress.DepartureSource.DIRECT,
@@ -641,14 +643,20 @@ public final class DeliveryProgressFixtures {
         var report = DeliveryProgressReader.reconciliation(resultScreen);
         check(report.departed() == 120 && !proof.observe(day,report,900) && day.departure().count() == 128,
                 "a separate results screen exposes a candidate only after its own verified title and total");
-        check(proof.observe(day,report,1300) && day.departure().count() == 120
-                && day.departure().source() == DeliveryProgress.DepartureSource.CONFIRMED
+        check(proof.observe(day,report,1300) && day.departureTransmissions() == 120
+                && day.departure().source() == DeliveryProgress.DepartureSource.DIRECT
                 && !proof.observe(day,report,1800) && day.manualDeparture() == 128,
-                "stable confirmed count takes priority without summing repeats or erasing the direct value");
+                "stable transmission count stays independent of direct departure load");
         var sameDay = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
         check(sameDay.departure().equals(day.departure()) && sameDay.manualDeparture() == 128
-                && DeliveryProgressText.departureLabel(sameDay.departure(),true).equals("배송출발 120건 (자동 확인)"),
-                "confirmed and direct fields serialize independently");
+                && sameDay.departureTransmissions() == 120
+                && DeliveryProgressText.departureLabel(sameDay.departure()).equals("배송출발 128건 (직접 입력)"),
+                "transmission and direct fields serialize independently");
+        var legacy = day();
+        legacy.reconcile(120,null);
+        var old = DeliveryProgress.Day.read(legacy.date,legacy.json());
+        check(old.departureTransmissions() == 120 && old.departure().count() == null,
+                "legacy transmission totals are not retroactively relabeled as initial loads");
         var ambiguous = root(text("배송출발 전송 내역",10,24,265,54),
                 text("금일 배송출발 전송 누계 120건",10,80,360,110),
                 text("금일 배송출발 전송 누계 131건",10,115,360,141));
@@ -657,6 +665,92 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressReader.reconciliation(ambiguous).departed() == null
                 && DeliveryProgressReader.reconciliation(oversized).departed() == null,
                 "conflicting totals and out-of-range values are not automatically stored");
+    }
+
+    private static void initialLoadAndFirstCompletionAreIndependent() throws Exception {
+        var partial = new DeliveryZoneSweep.Result(Map.of(A,z(37,null)),false);
+        var full = new DeliveryZoneSweep.Result(Map.of(A,z(40,null)),true);
+        var day = day();
+        check(!day.offerInitialSweep(partial,START) && day.initialOffer() == null,
+                "only a positively complete scan can provide an initial-load candidate");
+        check(day.offerInitialSweep(full,START) && day.departure().count() == null,
+                "an empty local history does not prove the driver has not started");
+        check(!day.offerInitialSweep(new DeliveryZoneSweep.Result(Map.of(A,z(36,null)),true),START+M)
+                && day.initialOffer().count() == 40, "later refreshes cannot overwrite the candidate");
+        var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        check(saved.initialOffer().count() == 40 && saved.confirmInitialSweep(saved.initialOffer())
+                && saved.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP
+                && DeliveryProgressText.departureLabel(saved.departure()).equals("배송출발 40건 · 최초 집계 기준"),
+                "confirmation of a genuine first full scan locks its count and source");
+        saved.refreshRemaining(Map.of(A,z(39,null)));
+        saved.reconcile(70,null);
+        var waiting = DeliveryProgressText.refreshed(new DeliveryZoneSweep.Result(Map.of(A,z(39,null)),true),saved,START+M);
+        check(!saved.setManualDeparture(30) && saved.departure().count() == 40
+                && !saved.hasFirstDelivery() && saved.metrics(START+M,true).workMs() == 0
+                && waiting.compact().equals("첫 배송 대기 중 · 남은 39건")
+                && waiting.details().contains("배송 속도 · 측정 전"),
+                "sweep, direct edit and transmission report cannot overwrite locked departure or start the clock");
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,saved,sample(true,Map.of(A,z(39,null))),1);
+        stable(watch,saved,sample(true,Map.of(A,z(38,null))),2);
+        var first = DeliveryProgress.Day.read(saved.date,new JSONObject(saved.json().toString()));
+        var measured = first.metrics(START+2*M,true);
+        check(first.departure().count() == 40 && measured.completed() == 1
+                && measured.first() == START+2*M && measured.last() == measured.first() && measured.workMs() == 0
+                && !first.speedReady(START+2*M),
+                "one positive, persisted decrease records both first and last without premature speed");
+        check(!first.offerInitialSweep(full,START+3*M), "a known active delivery day cannot offer an initial baseline");
+        var declined = day();
+        check(declined.offerInitialSweep(full,START) && declined.declineInitialSweep(declined.initialOffer())
+                && declined.setManualDeparture(42) && !declined.offerInitialSweep(full,START+M)
+                && declined.departure().source() == DeliveryProgress.DepartureSource.DIRECT,
+                "mid-route rejection keeps the existing direct-entry fallback");
+    }
+
+    private static void ongoingCardDecreasesSurviveChangingViewport() throws Exception {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,sample(false,Map.of(A,z(5,null),B,z(27,null))),0);
+        stable(watch,day,sample(false,Map.of(A,z(4,null),B,z(27,null))),1);
+        stable(watch,day,sample(false,Map.of(A,z(3,null),B,z(27,null))),2);
+        long now = START+M+2_322_000;
+        check(day.metrics(now,true).completed() == 2
+                && DeliveryProgressText.speedBasis(day,now).contains("완료 2건 · 휴식 제외 2322.000초 · 3.1건/시간"),
+                "rate diagnostic agrees with exact numerator and work seconds, not the minute display");
+        watch.observe(day,sample(false,Map.of(A,z(2,null),B,z(28,null))),now,100_000);
+        var first = watch.observe(day,sample(false,Map.of(A,z(2,null),B,z(29,null))),now,100_400);
+        check(!first.stable() && first.changed() && first.completed() == 1 && first.recordedKeys().equals(java.util.Set.of(A))
+                && day.zone(A).remaining() + day.zone(B).remaining() == 29,
+                "same card 3 to 2 records even though a neighbor prevents whole-frame stabilization");
+        now += M;
+        watch.observe(day,sample(false,Map.of(A,z(1,null),B,z(28,null))),now,160_000);
+        var next = watch.observe(day,sample(false,Map.of(A,z(1,null),B,z(29,null))),now,160_400);
+        check(!next.stable() && next.changed() && next.completed() == 1 && next.recordedKeys().equals(java.util.Set.of(A))
+                && day.zone(A).remaining() + day.zone(B).remaining() == 28,
+                "same card 2 to 1 adds exactly a second confirmed completion");
+        stableAt(watch,day,sample(false,Map.of(A,z(1,null),B,z(27,null))),now+M);
+        watch.suspend();
+        stableAt(watch,day,sample(false,Map.of(A,z(1,null),B,z(27,null))),now+2*M);
+        var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        check(saved.metrics(now+2*M,true).completed() == 4 && saved.metrics(now+2*M,true).last() == now
+                && DeliveryProgressDashboard.summary(saved,now+2*M,true).values().get(0).equals("4건")
+                && DeliveryProgressDashboard.summary(saved,now+2*M,false).values().get(0).equals("4건")
+                && saved.partial() && DeliveryProgressText.firstDeliveryLabel(saved).equals("첫 확인 배송 시각"),
+                "saved totals and timestamps reach Today and Calendar without repeat counting on stable refresh or reentry");
+        saved.refreshRemaining(Map.of(A,z(0,null)));
+        check(saved.metrics(now+2*M,true).completed() == 4,
+                "sweep changes the remaining count, not the completion journal");
+        var rest = day();
+        var rested = new DeliveryProgress.Watch();
+        stable(rested,rest,route(3,3),0);
+        stable(rested,rest,route(2,3),1);
+        rest.pause(START+2*M);
+        rest.resume(START+4*M);
+        stable(rested,rest,route(1,3),5);
+        check(rest.metrics(START+6*M,true).workingCompleted() == 2
+                && rest.metrics(START+6*M,true).workMs() == 180_000
+                && DeliveryProgressText.speedBasis(rest,START+6*M).contains("휴식 제외 180.000초"),
+                "diagnostic denominator excludes actual saved rest");
     }
 
     private static void safeSweepFallback() {
@@ -854,7 +948,7 @@ public final class DeliveryProgressFixtures {
         var day = day();
         check(DeliveryProgressText.refreshed(noCards.result(),day,START).compact().equals("구역을 읽지 못했어요 · 다시 갱신"),
                 "empty sweep is not represented as zero deliveries");
-        check(DeliveryProgressText.refreshed(sweep.result(),day,START).compact().equals("첫 배송 대기 중 · 남은 40건")
+        check(DeliveryProgressText.refreshed(sweep.result(),day,START).compact().equals("남은 40건")
                 && DeliveryProgressText.refreshed(noChange.result(),day,START).compact().equals("일부 구역 · 남은 21건")
                 && DeliveryProgressText.refreshing(4).compact().equals("구역 확인 중 · 4개 확인"),
                 "refresh states distinguish full, partial, failure and active traversal");
@@ -1182,6 +1276,8 @@ public final class DeliveryProgressFixtures {
     private static void reconciliation() {
         var day = day();
         var watch = new DeliveryProgress.Watch();
+        day.offerInitialSweep(new DeliveryZoneSweep.Result(Map.of(A,z(120,null)),true),START);
+        day.confirmInitialSweep(day.initialOffer());
         stable(watch,day,route(122,122),0);
         day.reconcile(120,null);
         stable(watch,day,route(1,122),5);
@@ -1191,7 +1287,7 @@ public final class DeliveryProgressFixtures {
         stable(watch,day,route(1,122),7);
         stable(watch,day,new DeliveryProgress.Sample(Map.of(),false,true),8);
         check(day.finished() && day.comparison().completed() == 122 && day.comparison().difference() == 2, "verified final zero counts one");
-        check(DeliveryProgressText.comparison(day).equals(List.of("배송출발 120건 · 배송완료 122건 · 차이 +2건",
+        check(DeliveryProgressText.comparison(day).equals(List.of("배송출발 120건 · 최초 집계 기준 · 배송완료 122건 · 차이 +2건",
                 "수량 차이 2건 · 원인 미확인")), "comparison without invented cause");
         day.reconcile(null,2);
         check(DeliveryProgressText.comparison(day).contains("배송출발 미전송 상태로 완료 2건"), "separate confirmed cause");

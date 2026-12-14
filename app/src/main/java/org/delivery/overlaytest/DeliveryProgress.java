@@ -44,14 +44,15 @@ final class DeliveryProgress {
     }
     record SpeedSample(long completed, long workMs) {}
     record Scope(int areaCount, long remaining, Long initial, boolean entire) {}
-    enum DepartureSource { UNKNOWN, DIRECT, CONFIRMED }
+    enum DepartureSource { UNKNOWN, DIRECT, INITIAL_SWEEP }
     record Departure(Integer count,DepartureSource source) {}
+    record InitialOffer(int count,long observedAt) {}
     record Comparison(Integer departed, long completed, Long difference, Integer withoutDeparture, boolean partial,
                       DepartureSource departureSource) {}
     record Reduction(int before,int after,boolean recorded) {}
     enum LastCardEvidence { NONE, CARD_ZERO, DAY_ZERO, DISAPPEARED_UNVERIFIED }
     record Observation(boolean stable, boolean changed, Sample sample, long decreased, long completed,
-                       List<Reduction> reductions, LastCardEvidence lastCardEvidence) {}
+                       List<Reduction> reductions, LastCardEvidence lastCardEvidence, Set<String> recordedKeys) {}
 
     static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
     static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
@@ -62,20 +63,30 @@ final class DeliveryProgress {
         private static final long LAST_CARD_GRACE_MS = 2_000;
         private Sample pending, accepted;
         private final Set<String> continuouslyVisible = new HashSet<>();
+        private record CardReading(Zone zone,long since) {}
+        private final Map<String,CardReading> cardReadings = new LinkedHashMap<>();
         private record LastZero(String key,Zone zero,Set<String> neighbors,long at) {}
         private LastZero lastZero;
         private long pendingAt, loadingAt = -1, missingAt = -1;
-        private boolean connected, navigationPending;
+        private boolean connected, navigationPending, needsScopeCommit;
 
         // Drop only volatile evidence. A Day owns all saved totals, timestamps and manual breaks.
         void suspend() {
             pending = accepted = null;
             connected = false;
             continuouslyVisible.clear();
+            cardReadings.clear();
+            needsScopeCommit = false;
             loadingAt = -1;
             missingAt = -1;
             lastZero = null;
             navigationPending = false;
+        }
+
+        boolean hasBaseline() { return accepted != null; }
+
+        boolean lostCards(Sample current) {
+            return accepted != null && continuouslyVisible.stream().anyMatch(key -> !current.zones().containsKey(key));
         }
 
         /** Generic taps cannot prove completion. Scrolling/filter changes also block a pending
@@ -85,12 +96,14 @@ final class DeliveryProgress {
             if (missingAt >= 0) suspend();
             lastZero = null;
             pending = null;
+            cardReadings.clear();
             navigationPending = true;
         }
 
         /** The caller must still see the same verified delivery header and evidence of a reload. */
         void loading(long uptime) {
             if (accepted == null) return;
+            cardReadings.clear();
             if (loadingAt < 0) loadingAt = uptime;
             if (uptime-loadingAt > LOADING_GRACE_MS) suspend();
             else pending = null;
@@ -148,13 +161,14 @@ final class DeliveryProgress {
             if (!sample.equals(pending)) {
                 pending = sample;
                 pendingAt = uptime;
-                return waiting(sample,evidence);
+                return confirmStableCards(day,sample,now,uptime,evidence);
             }
-            if (uptime - pendingAt < STABILITY_MS) return waiting(sample,evidence);
+            if (uptime - pendingAt < STABILITY_MS) return confirmStableCards(day,sample,now,uptime,evidence);
             boolean changed = false;
             long decreased = 0, completed = 0;
             var reductions = new ArrayList<Reduction>();
-            if (!sample.equals(accepted) || !connected) {
+            var recorded = new HashSet<String>();
+            if (!sample.equals(accepted) || !connected || needsScopeCommit) {
                 var eligible = new HashSet<String>();
                 var oldCounts = new LinkedHashMap<String,Integer>();
                 for (var entry : sample.zones().entrySet()) {
@@ -169,7 +183,6 @@ final class DeliveryProgress {
                 }
                 int prior = day.changes.size();
                 changed = day.accept(sample, connected, eligible, now);
-                var recorded = new HashSet<String>();
                 for (int i=prior;i<day.changes.size();i++) {
                     completed += day.changes.get(i).count();
                     recorded.add(day.changes.get(i).key());
@@ -182,15 +195,64 @@ final class DeliveryProgress {
             missingAt = -1;
             lastZero = null;
             navigationPending = false;
+            cardReadings.clear();
+            needsScopeCommit = false;
             accepted = sample;
             connected = true;
             continuouslyVisible.clear();
             continuouslyVisible.addAll(sample.zones().keySet());
-            return new Observation(true,changed,sample,decreased,completed,List.copyOf(reductions),evidence);
+            return new Observation(true,changed,sample,decreased,completed,List.copyOf(reductions),evidence,Set.copyOf(recorded));
         }
 
         private static Observation waiting(Sample sample,LastCardEvidence evidence) {
-            return new Observation(false,false,sample,0,0,List.of(),evidence);
+            return new Observation(false,false,sample,0,0,List.of(),evidence,Set.of());
+        }
+
+        /** Keep normal per-card evidence independent of unrelated viewport changes. The special
+         * vanishing-card proofs still go through whole-frame stabilization. */
+        private Observation confirmStableCards(Day day,Sample sample,long now,long uptime,LastCardEvidence evidence) {
+            if (accepted == null || navigationPending || evidence == LastCardEvidence.CARD_ZERO
+                    || evidence == LastCardEvidence.DAY_ZERO) {
+                cardReadings.clear();
+                return waiting(sample,evidence);
+            }
+            cardReadings.keySet().retainAll(continuouslyVisible);
+            var settled = new LinkedHashMap<String,Zone>();
+            for (var entry : sample.zones().entrySet()) {
+                String key = entry.getKey();
+                Zone old = accepted.zones().get(key), ledger = day.zone(key), next = entry.getValue();
+                if (!continuouslyVisible.contains(key) || old == null || ledger == null
+                        || ledger.remaining() != old.remaining() || next.remaining() >= old.remaining()
+                        || ledger.initial() != null && next.initial() != null && !ledger.initial().equals(next.initial())) {
+                    cardReadings.remove(key);
+                    continue;
+                }
+                var previous = cardReadings.get(key);
+                if (previous == null || !previous.zone().equals(next)) cardReadings.put(key,new CardReading(next,uptime));
+                else if (uptime-previous.since() >= STABILITY_MS) settled.put(key,next);
+            }
+            if (settled.isEmpty()) return waiting(sample,evidence);
+            int start = day.changes.size();
+            boolean changed = day.accept(new Sample(settled,false,false),connected,settled.keySet(),now);
+            var recorded = new HashSet<String>();
+            var reductions = new ArrayList<Reduction>();
+            var acceptedNow = new LinkedHashMap<>(accepted.zones());
+            long completed = 0;
+            for (int index=start;index<day.changes.size();index++) {
+                Change change = day.changes.get(index);
+                String key = change.key();
+                Zone next = settled.get(key);
+                recorded.add(key);
+                reductions.add(new Reduction(acceptedNow.get(key).remaining(),next.remaining(),true));
+                acceptedNow.put(key,next);
+                cardReadings.remove(key);
+                completed += change.count();
+            }
+            if (!recorded.isEmpty()) {
+                accepted = new Sample(acceptedNow,accepted.allZones(),accepted.explicitZero());
+                needsScopeCommit = true;
+            }
+            return new Observation(false,changed,sample,completed,completed,List.copyOf(reductions),evidence,Set.copyOf(recorded));
         }
 
         private boolean canConfirmDayZero() {
@@ -223,17 +285,20 @@ final class DeliveryProgress {
         private final List<Break> breaks = new ArrayList<>();
         private long pausedAt;
         private boolean started, partial, finished;
-        private Integer departed, manualDeparted, matchedWithoutDeparture;
+        // An old transmission total is retained separately for compatibility, never used as load.
+        private Integer departed, manualDeparted, initialDeparture, matchedWithoutDeparture;
+        private InitialOffer initialOffer;
+        private boolean initialOfferDeclined;
         private int measuredInterval;
 
         Day(LocalDate date) { this.date = date; }
         boolean paused() { return pausedAt != 0; }
         boolean partial() { return partial; }
         boolean finished() { return finished; }
-        boolean observed() { return started || departed != null || manualDeparted != null || paused() || !breaks.isEmpty(); }
+        boolean observed() { return started || departure().count() != null || paused() || !breaks.isEmpty(); }
         boolean detected() { return started; }
         boolean hasDeliveryRecord() { return started || hasReconciliation(); }
-        boolean hasReconciliation() { return departed != null || manualDeparted != null || matchedWithoutDeparture != null; }
+        boolean hasReconciliation() { return departure().count() != null || matchedWithoutDeparture != null; }
         boolean hasFirstDelivery() { return !changes.isEmpty(); }
         boolean hasKnownRemaining() { return zones.values().stream().anyMatch(zone -> zone.remaining() > 0); }
 
@@ -264,16 +329,48 @@ final class DeliveryProgress {
         }
 
         Departure departure() {
-            if (departed != null) return new Departure(departed,DepartureSource.CONFIRMED);
+            if (initialDeparture != null) return new Departure(initialDeparture,DepartureSource.INITIAL_SWEEP);
             return new Departure(manualDeparted,manualDeparted == null ? DepartureSource.UNKNOWN : DepartureSource.DIRECT);
         }
 
+        Integer departureTransmissions() { return departed; }
         Integer manualDeparture() { return manualDeparted; }
+        InitialOffer initialOffer() { return initialOffer; }
+
+        boolean offerInitialSweep(DeliveryZoneSweep.Result sweep,long now) {
+            if (!sweep.entire() || sweep.zones().isEmpty() || sweep.remaining() <= 0 || sweep.remaining() > 999_999
+                    || initialDeparture != null || manualDeparted != null || initialOffer != null || initialOfferDeclined
+                    || hasFirstDelivery() || !date(now).equals(date)) return false;
+            // No local completion history is not proof that the driver has not started.
+            initialOffer = new InitialOffer((int)sweep.remaining(),now);
+            return true;
+        }
+
+        boolean confirmInitialSweep(InitialOffer shown) {
+            if (shown == null || !shown.equals(initialOffer) || initialDeparture != null
+                    || manualDeparted != null || initialOfferDeclined
+                    || hasFirstDelivery() && changes.get(0).at() <= shown.observedAt()) return false;
+            initialDeparture = shown.count();
+            initialOffer = null;
+            return true;
+        }
+
+        boolean declineInitialSweep(InitialOffer shown) {
+            if (shown == null || !shown.equals(initialOffer)) return false;
+            initialOffer = null;
+            initialOfferDeclined = true;
+            return true;
+        }
 
         boolean setManualDeparture(Integer count) {
             if (count != null && (count < 0 || count > 999_999)) throw new IllegalArgumentException("Invalid departure count");
+            if (initialDeparture != null) return false;
             if (Objects.equals(manualDeparted,count)) return false;
             manualDeparted = count;
+            if (count != null && initialOffer != null) {
+                initialOffer = null;
+                initialOfferDeclined = true;
+            }
             return true;
         }
 
@@ -456,7 +553,10 @@ final class DeliveryProgress {
             return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
                     .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial)
                     .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture)
-                    .put("manualDeparted",manualDeparted);
+                    .put("manualDeparted",manualDeparted).put("initialDeparture",initialDeparture)
+                    .put("initialOfferAt",initialOffer == null ? null : initialOffer.observedAt())
+                    .put("initialOfferCount",initialOffer == null ? null : initialOffer.count())
+                    .put("initialOfferDeclined",initialOfferDeclined);
         }
 
         static Day read(LocalDate date, JSONObject value) throws JSONException {
@@ -510,6 +610,15 @@ final class DeliveryProgress {
             day.departed = value.has("departed") ? value.getInt("departed") : null;
             int manual = value.optInt("manualDeparted",-1);
             if (manual >= 0 && manual <= 999_999) day.manualDeparted = manual;
+            int initial = value.optInt("initialDeparture",-1);
+            if (initial > 0 && initial <= 999_999) day.initialDeparture = initial;
+            day.initialOfferDeclined = value.optBoolean("initialOfferDeclined",false);
+            int offer = value.optInt("initialOfferCount",-1);
+            long offeredAt = value.optLong("initialOfferAt",0);
+            if (day.initialDeparture == null && day.manualDeparted == null && !day.initialOfferDeclined
+                    && offer > 0 && offer <= 999_999 && offeredAt > 0 && date(offeredAt).equals(date)
+                    && (!day.hasFirstDelivery() || day.changes.get(0).at() > offeredAt))
+                day.initialOffer = new InitialOffer(offer,offeredAt);
             day.matchedWithoutDeparture = value.has("withoutDeparture") ? value.getInt("withoutDeparture") : null;
             return day;
         }

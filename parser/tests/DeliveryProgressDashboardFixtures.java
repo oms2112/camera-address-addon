@@ -23,7 +23,7 @@ public final class DeliveryProgressDashboardFixtures {
         JSONObject waiting = today(empty,now);
         check(waiting.getBoolean("waiting"), "standby card replaces unmeasured fields");
         check(!empty.hasDeliveryRecord(), "empty date shows only empty state");
-        check(empty.reconcile(120,null) && empty.hasDeliveryRecord()
+        check(empty.setManualDeparture(120) && empty.hasDeliveryRecord()
                 && DeliveryProgressDashboard.summary(empty,now,true).values().get(0).equals("확인 전"),
                 "departure-only is not a verified zero completion count");
         check(DeliveryProgressDashboard.today(true,empty).action() == DeliveryProgressDashboard.Action.NONE,
@@ -84,7 +84,7 @@ public final class DeliveryProgressDashboardFixtures {
                 "active route keeps its compact count and shares the expanded title");
 
         var finished = completed(TODAY.minusDays(1), 122, 45, 4*H);
-        finished.reconcile(120,null);
+        finished.setManualDeparture(120);
         check(DeliveryProgressDashboard.today(true,finished).action() == DeliveryProgressDashboard.Action.NONE, "finished day has no pause controls");
         var completeSample = new DeliveryProgress.Sample(Map.of(A,new DeliveryProgress.Zone(0,122)),true,false);
         var completeBanner = DeliveryProgressText.banner(finished,completeSample,finished.zone(A),"가상 구역(1)","12~14시",now);

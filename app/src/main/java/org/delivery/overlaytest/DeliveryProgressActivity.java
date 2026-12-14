@@ -129,10 +129,12 @@ public final class DeliveryProgressActivity extends Activity {
         var refreshed = store.latestSweep(day.date);
         if (refreshed != null && status.waiting()) {
             var result = DeliveryProgressText.refreshed(refreshed,day,now,false);
-            bold(box, result.compact(), 16);
-            for (int i=1;i<result.details().size();i++) text(box,result.details().get(i),13,MUTED);
+            boolean initial = day.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP;
+            bold(box, initial ? "첫 배송 대기 중" : result.compact(), 16);
+            for (int i=initial ? 0 : 1;i<result.details().size();i++) text(box,result.details().get(i),13,MUTED);
         } else if (status.waiting()) {
-            bold(box, DeliveryProgressText.WAITING, 16);
+            bold(box, day.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP
+                    ? "첫 배송 대기 중" : DeliveryProgressText.WAITING, 16);
             String additional = day.paused() ? "휴식 중" : enabled ? "배너 켜짐" : "배너 꺼짐";
             text(box, additional + " · " + DeliveryProgressText.FIRST_DELIVERY_HINT, 13, MUTED);
         } else {
@@ -157,21 +159,46 @@ public final class DeliveryProgressActivity extends Activity {
         var departure = card(page);
         bold(departure,"배송출발",16);
         var value = day.departure();
-        text(departure,DeliveryProgressText.departureLabel(value,true),14,MUTED);
-        if (value.source() != DeliveryProgress.DepartureSource.CONFIRMED)
-            fullAction(departure,"출발 건수 입력",TONAL,INK,() -> editDeparture(day.date));
+        text(departure,DeliveryProgressText.departureLabel(value),14,MUTED);
+        if (value.source() != DeliveryProgress.DepartureSource.INITIAL_SWEEP) {
+            if (day.initialOffer() != null)
+                text(departure,"첫 전체 집계 " + DeliveryProgressText.orders(day.initialOffer().count())
+                        + " · 첫 배송 전이었는지 확인해 주세요.",13,MUTED);
+            fullAction(departure,"출발 건수 입력",TONAL,INK,() -> reviewDeparture(day.date));
+        }
+    }
+
+    private void reviewDeparture(LocalDate date) {
+        var day = store.today(System.currentTimeMillis());
+        if (!day.date.equals(date)) { render(false,true); return; }
+        var offer = day.initialOffer();
+        if (offer == null) { editDeparture(date); return; }
+        new AlertDialog.Builder(this).setTitle("첫 배송 전 집계였나요?")
+                .setMessage("처음 확인한 전체 물량은 " + DeliveryProgressText.orders(offer.count())
+                        + "입니다. 실제 첫 배송을 하기 전에 가지고 출발한 전체 물량인 경우에만 저장해 주세요.")
+                .setPositiveButton("최초 집계로 저장",(dialog,which) -> {
+                    var current = store.today(System.currentTimeMillis());
+                    if (current.date.equals(date) && current.confirmInitialSweep(offer)) store.save(current);
+                    render(false,true);
+                }).setNeutralButton("아니요 · 직접 입력",(dialog,which) -> {
+                    var current = store.today(System.currentTimeMillis());
+                    if (!current.date.equals(date)) { render(false,true); return; }
+                    if (current.declineInitialSweep(offer)) store.save(current);
+                    render(false,true);
+                    editDeparture(date);
+                }).setNegativeButton("나중에",null).show();
     }
 
     private void editDeparture(LocalDate date) {
         var body = column();
         body.setPadding(ui.dp(20),ui.dp(6),ui.dp(20),ui.dp(6));
-        text(body,"실제로 전송을 마친 오늘 출발 건수를 입력하세요. 비워서 저장하면 확인 불가로 남아요.",14,INK);
+        text(body,"첫 배송 전에 가지고 출발한 전체 물량을 입력하세요. 비워서 저장하면 확인 불가로 남아요.",14,INK);
         var input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setSingleLine(true);
         ui.input(input);
         input.setHint("배송출발 건수");
-        input.setContentDescription("오늘 배송출발 전송 완료 건수");
+        input.setContentDescription("첫 배송 전 실제 출발 물량");
         var prior = store.day(date).manualDeparture();
         if (prior != null) input.setText(Integer.toString(prior));
         var field = new LinearLayout.LayoutParams(-1,-2);
@@ -278,7 +305,7 @@ public final class DeliveryProgressActivity extends Activity {
             else if (configuration.fontScale >= 1.25f || configuration.screenWidthDp < 355) label.setMinLines(2);
             bold(cell, summary.values().get(i), 16);
         }
-        pair(box, "첫 배송 시각", summary.times().get(0));
+        pair(box, DeliveryProgressText.firstDeliveryLabel(day), summary.times().get(0));
         pair(box, "마지막 배송 시각", summary.times().get(1));
         pair(box, "휴식 시간", summary.times().get(2));
         if (!forHistory) return;

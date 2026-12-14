@@ -89,7 +89,7 @@ final class DeliveryProgressText {
         }
         String orders = orders(result.remaining());
         String title = !result.entire() ? "일부 구역 · 남은 " + orders
-                : !day.hasFirstDelivery() ? "첫 배송 대기 중 · 남은 " + orders : "남은 " + orders;
+                : waitingCount(day,true,result.remaining());
         if (day.paused()) title = "일시정지 · " + title;
         var details = new ArrayList<String>();
         if (!current) title = (day.paused() ? "일시정지 · " : "") + "마지막 확인 " + orders;
@@ -98,9 +98,10 @@ final class DeliveryProgressText {
         if (!day.hasFirstDelivery()) {
             details.add("배송 속도 · 측정 전");
             if (!day.paused()) details.add(current ? "예상 마감 · 측정 전" : "예상 마감 · 갱신 대기");
+            if (day.initialOffer() != null) details.add("첫 배송 전 집계 여부는 오늘 배송에서 확인해 주세요.");
         } else {
             details.add(day.speedReady(now) ? "시간당 평균 " + rate(day.metrics(now,true).rate()) : "배송 속도 · 측정 전");
-            details.add("첫 배송 " + time(day.metrics(now,true).first()));
+            details.add(firstDeliveryLabel(day) + " " + time(day.metrics(now,true).first()));
             if (!day.paused() && !current) details.add("예상 마감 · 갱신 대기");
             else if (!day.paused()) {
                 Long eta = day.eta(new DeliveryProgress.Sample(result.zones(),result.entire(),false),now);
@@ -122,7 +123,7 @@ final class DeliveryProgressText {
             // Display the current readable snapshot without registering a completion or
             // changing the persisted baseline before the watcher confirms it.
             long remaining = sample.zones().values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum();
-            String compact = countLabel(sample.allZones(), remaining);
+            String compact = waitingCount(day,sample.allZones(),remaining);
             var details = new ArrayList<String>();
             details.add(coverageLabel(sample.allZones(), sample.zones().size(), remaining));
             details.add("배송 속도 · 측정 전");
@@ -145,7 +146,7 @@ final class DeliveryProgressText {
         State state = day.paused() ? State.PAUSED
                 : day.finished() && day.hasFirstDelivery() && scope.remaining() == 0 ? State.COMPLETE : State.ACTIVE;
         boolean allCounts = sample.allZones();
-        String count = countLabel(allCounts, scope.remaining());
+        String count = waitingCount(day,allCounts,scope.remaining());
         String compact = day.paused() ? "일시정지 · " + (allCounts ? count : "남은 " + orders(scope.remaining()) + " (확인)")
                 : state == State.COMPLETE ? "배송 완료" : count;
         var details = new ArrayList<String>();
@@ -174,7 +175,7 @@ final class DeliveryProgressText {
         } else {
             details.add(day.speedReady(now) ? "시간당 평균 " + rate(metrics.rate()) : "속도 측정 중");
             details.add("최근 60분 완료 " + orders(day.recent(now)));
-            details.add("첫 배송 " + time(metrics.first()));
+            details.add(firstDeliveryLabel(day) + " " + time(metrics.first()));
         }
         if (!day.paused() && day.hasFirstDelivery()) {
             Long eta = day.eta(sample, now);
@@ -189,13 +190,23 @@ final class DeliveryProgressText {
         return (all ? "남은 " : "확인 ") + orders(remaining);
     }
 
+    private static String waitingCount(DeliveryProgress.Day day,boolean all,long remaining) {
+        if (!day.hasFirstDelivery() && day.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP)
+            return "첫 배송 대기 중 · " + (all ? "남은 " : "확인한 구역 · 남은 ") + orders(remaining);
+        return countLabel(all,remaining);
+    }
+
+    static String firstDeliveryLabel(DeliveryProgress.Day day) {
+        return day.partial() ? "첫 확인 배송 시각" : "첫 배송 시각";
+    }
+
     private static String coverageLabel(boolean all, int zones, long remaining) {
         return (all ? "전체" : "확인된 " + zones + "개 구역") + " · 남은 " + orders(remaining);
     }
 
     static List<String> comparison(DeliveryProgress.Day day) {
         var status = day.comparison();
-        String departed = departureLabel(day.departure(),false);
+        String departed = departureLabel(day.departure());
         String completed = "배송완료 " + orders(status.completed()) + (status.partial() ? " (확인분)" : "");
         String line = departed + " · " + completed;
         if (status.difference() != null) {
@@ -212,13 +223,20 @@ final class DeliveryProgressText {
         return List.copyOf(result);
     }
 
-    static String departureLabel(DeliveryProgress.Departure value,boolean showConfirmedSource) {
+    static String departureLabel(DeliveryProgress.Departure value) {
         if (value.count() == null) return "출발 건수 확인 불가";
         return "배송출발 " + orders(value.count()) + switch (value.source()) {
             case DIRECT -> " (직접 입력)";
-            case CONFIRMED -> showConfirmedSource ? " (자동 확인)" : "";
+            case INITIAL_SWEEP -> " · 최초 집계 기준";
             case UNKNOWN -> "";
         };
+    }
+
+    static String speedBasis(DeliveryProgress.Day day,long now) {
+        var metrics = day.metrics(now,true);
+        return "평균 속도 기준 · 완료 " + orders(metrics.workingCompleted()) + " · 휴식 제외 "
+                + String.format(Locale.ROOT,"%.3f초",metrics.workMs()/1_000.0)
+                + (day.speedReady(now) ? " · " + rate(metrics.rate()) : " · 측정 전");
     }
 
     static String time(long timestamp) { return timestamp == 0 ? "확인 전" : TIME.format(Instant.ofEpochMilli(timestamp)); }
