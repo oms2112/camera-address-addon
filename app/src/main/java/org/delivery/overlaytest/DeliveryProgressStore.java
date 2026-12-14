@@ -73,6 +73,18 @@ final class DeliveryProgressStore {
         return false;
     }
 
+    boolean resolveAdditional(LocalDate date,String key,int count,boolean missing,boolean delivered,long now) {
+        var day = today(now);
+        if (!day.date.equals(date)) return false;
+        try {
+            var candidate = DeliveryProgress.Day.read(date,day.json());
+            if (!candidate.resolveAdditional(key,count,missing,delivered,now)) return false;
+            writeDay(candidate);
+            if (!saveError) { current = candidate; return true; }
+        } catch (Exception failed) { saveError = true; }
+        return false;
+    }
+
     void save(DeliveryProgress.Day day) {
         // A queued observer must not overwrite a date that was replaced by deletion or confirmation.
         if (current != null && current.date.equals(day.date) && current != day) return;

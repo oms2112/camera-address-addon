@@ -90,7 +90,7 @@ final class DeliveryProgressController {
         store = DeliveryProgressStore.get(service);
         banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted,
                 () -> requestCardDiagnostic(false), () -> requestCardDiagnostic(true),
-                this::prepareManualProbe, this::manualAction, this::confirmLastZone, this::hideCompletedBanner);
+                this::prepareManualProbe, this::manualAction, this::confirmLastZone, this::resolveAdditional, this::hideCompletedBanner);
     }
 
     private boolean hideCompletedBanner() {
@@ -98,6 +98,29 @@ final class DeliveryProgressController {
         if (!requested) return false;
         long now = System.currentTimeMillis();
         return DeliveryProgressText.hideCompletedBanner(requested,store.today(now),now);
+    }
+
+    private void resolveAdditional(LocalDate offeredDate,String key,int count,boolean delivered) {
+        long now = System.currentTimeMillis();
+        if (!deliveryPage || !lastReviewAllowed || sweep != null || manualScan != null || requestedUntil != 0
+                || manualStartUntil != 0 || !DeliveryProgress.date(now).equals(offeredDate)) {
+            Toast.makeText(service,"구역 상태가 바뀌었어요. 목록을 다시 확인해 주세요.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        var before = store.today(now).metrics(now,false);
+        if (!store.resolveAdditional(offeredDate,key,count,!lastVisibleZoneKeys.contains(key),delivered,now)) {
+            Toast.makeText(service,store.saveError() ? "저장하지 못했어요. 다시 시도해 주세요."
+                    : "이미 처리했거나 수량이 바뀌었어요.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        var after = store.today(now).metrics(now,false);
+        lastReviewAllowed = false;
+        completionDiagnostic((delivered ? "기사 확인 · 실제 추가 배송" : "기사 확인 · 오스캔·취소 · 잔여만 제거")
+                + " · 누계 " + before.completed() + "→" + after.completed() + "건"
+                + " · 마지막 " + DeliveryProgressText.time(before.last()) + "→" + DeliveryProgressText.time(after.last()));
+        lastRefresh = null;
+        sampledAt = -1;
+        service.requestDeliveryRead();
     }
 
     private void confirmLastZone(LocalDate offeredDate,String key) {
@@ -540,12 +563,13 @@ final class DeliveryProgressController {
             var keys = new LinkedHashMap<String, DeliveryProgress.Zone>();
             String selectedKey = null, selectedName = "", schedule = "";
             int selections = 0;
+            boolean followup = day.followupMode();
             for (var card : reading.cards()) {
                 // This screen exposes no verified route ID. Do not substitute a recycled view
                 // ID, column or quantity for the stable name + schedule pair.
                 String key = store.token(today, card.name(), card.schedule());
-                if (key == null || keys.put(key, day.applyDriverConfirmation(key,
-                        new DeliveryProgress.Zone(card.remaining(), card.initial()))) != null) {
+                var quantity = new DeliveryProgress.Zone(card.remaining(), card.initial());
+                if (key == null || keys.put(key, followup ? quantity : day.applyDriverConfirmation(key,quantity)) != null) {
                     if (diagnosing) copyCardDiagnostic(reader,tree,viewport,trace,reading,Map.of(),
                             key == null ? "구역 식별 키 사용 불가" : "동일 구역 키 충돌");
                     if (pendingMove != null) {
@@ -694,11 +718,15 @@ final class DeliveryProgressController {
                 showWhileLoading(day,reading,viewport,now);
                 return;
             }
-            if (compareSameZone && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+            var currentCards = new LinkedHashMap<>(keys);
+            if (followup) currentCards.entrySet().removeIf(e -> e.getValue().remaining() == 0
+                    && "기타".equals(names.get(e.getKey())));
+            if (compareSameZone && !followup && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 String before = watch.precheck(day,sample);
                 if (!before.isEmpty()) completionDiagnostic("접근성 판독 · " + before);
             }
-            var result = watch.observe(day,sample,now,uptime,compareSameZone);
+            var result = watch.observe(day,followup ? new DeliveryProgress.Sample(currentCards,sample.allZones(),false) : sample,
+                    now,uptime,compareSameZone);
             if (comparePassive && passiveComparison != null) {
                 // This is the ordinary service read, before an older sweep result can mask
                 // what is displayed on the banner. Never feed it back into the closed sweep.
@@ -707,7 +735,8 @@ final class DeliveryProgressController {
             }
             var verifiedNames = new LinkedHashMap<String,String>();
             names.forEach((key,name) -> {
-                if (result.stable() || result.recordedKeys().contains(key)) verifiedNames.put(key,name);
+                if (result.stable() || result.recordedKeys().contains(key) || day.additional().containsKey(key) && result.changed())
+                    verifiedNames.put(key,name);
             });
             boolean stored = day.rememberNames(verifiedNames) | result.changed();
             if (result.stable()) stored |= day.rememberVisibleRemaining(result.sample());
@@ -732,6 +761,13 @@ final class DeliveryProgressController {
                 } else if (sample.zones().isEmpty()) {
                     completionDiagnostic("구역 미판독 · 완료 추가 없음");
                 }
+            }
+            if (day.followupMode()) {
+                var text = DeliveryProgressText.outside(day.lastBannerRemaining());
+                if (reading.headerBottom() < 0) showOutside();
+                else showTracked(text,day,reading,viewport,Map.of(),false,false,currentCards,
+                        canReviewLast,selections == 1 ? selectedKey : null,now);
+                return;
             }
             if (lastRefresh != null) {
                 if (result.stable() || !result.recordedKeys().isEmpty()) {
@@ -1008,6 +1044,10 @@ final class DeliveryProgressController {
 
     private void saveSweep(DeliveryProgress.Day day,DeliveryZoneSweep.Result result,boolean manual,
                            Map<String,String> names,long now) {
+        if (day.followupMode()) {
+            if (day.observeAdditional(result.zones(),true) | day.rememberNames(names)) store.save(day);
+            return;
+        }
         boolean changed = day.offerInitialSweep(result,now);
         changed |= day.refreshRemaining(result.zones());
         var collected = new LinkedHashMap<String,String>();

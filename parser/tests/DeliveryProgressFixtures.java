@@ -35,6 +35,8 @@ public final class DeliveryProgressFixtures {
         stagedProgressDesignUsesActualZoneStarts();
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
+        followupScanCancellationDoesNotInventDelivery();
+        confirmedExtraDeliveryKeepsOriginalDeparture();
         outsideBannerShowsSavedProgressWithoutPolling();
         outsideBannerExpansionFollowsScreenChangesOnly();
         bannerSettingsKeepBackgroundAndAnchorsSeparate();
@@ -788,6 +790,86 @@ public final class DeliveryProgressFixtures {
         check(!DeliveryProgressText.hideCompletedBanner(true,placeholder,START+5*M)
                 && !DeliveryProgressText.hideCompletedBanner(true,reopened,START+24*60*M),
                 "a standalone zero or completion from a previous date cannot trigger suppression");
+    }
+
+    private static void followupScanCancellationDoesNotInventDelivery() throws Exception {
+        var watch = new DeliveryProgress.Watch();
+        var day = day();
+        day.setManualDeparture(11);
+        stable(watch,day,route(11,11),0);
+        stable(watch,day,route(4,11),1);
+        stable(watch,day,route(0,11),2);
+        var baseline = day.metrics(START+3*M,false);
+        var historical = new DeliveryZoneSweep.Result(Map.of(B,z(1,null)),false);
+        day.refreshRemaining(historical.zones());
+        day.setSweepSnapshot(historical,true);
+        check(baseline.completed() == 11 && day.savedCompletion(START+3*M).count() == 11
+                && day.lastBannerRemaining() == 0 && day.sweepSnapshot().remaining() == 1,
+                "historical sweep counts are not the current remaining load after a confirmed finish");
+
+        var newScan = sample(false,Map.of(B,z(1,null)));
+        stable(watch,day,newScan,3);
+        day.rememberNames(Map.of(B,"가상 봉신리"));
+        var reopened = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        var active = DeliveryProgressText.lastConfirmedOverview(reopened,START+4*M);
+        check(reopened.savedCompletion(START+4*M) == null && reopened.lastBannerRemaining() == 1
+                && !DeliveryProgressText.hideCompletedBanner(true,reopened,START+4*M)
+                && active.panel().headline().equals("배송 중 · 남은 1건") && active.rows().get(0).name().equals("가상 봉신리")
+                && reopened.metrics(START+4*M,false).equals(baseline),
+                "the scan reopens the banner after restart but adds nothing to the journal");
+
+        watch = new DeliveryProgress.Watch();
+        var generic = sample(false,Map.of(C,z(0,null)));
+        stable(watch,reopened,generic,4);
+        check(reopened.additional().get(B).remaining() == 1 && reopened.metrics(START+5*M,false).equals(baseline)
+                && reopened.savedCompletion(START+5*M) == null,
+                "a generic zero and a missing card are not proof of delivery or cancellation");
+        var sameCardZero = sample(false,Map.of(B,z(0,null)));
+        stable(watch,reopened,sameCardZero,5);
+        check(reopened.additional().get(B).remaining() == 0 && reopened.metrics(START+5*M,false).equals(baseline)
+                && reopened.savedCompletion(START+5*M) == null,
+                "the same directly read 1-to-0 is ambiguous too and must not modify completion timestamps");
+        check(reopened.resolveAdditional(B,1,false,false,START+6*M)
+                && !reopened.resolveAdditional(B,1,false,false,START+6*M), "a confirmed cancellation removes only the pending load once");
+        var after = DeliveryProgress.Day.read(day.date,new JSONObject(reopened.json().toString()));
+        check(after.metrics(START+6*M,false).equals(baseline) && after.departure().count() == 11
+                && after.savedCompletion(START+6*M).count() == 11 && after.lastBannerRemaining() == 0
+                && DeliveryProgressText.hideCompletedBanner(true,after,START+6*M) && after.sweepSnapshot().remaining() == 1,
+                "cancel restores the previous complete state with identical count and first/last times even after restart");
+        watch = new DeliveryProgress.Watch();
+        stable(watch,after,newScan,7);
+        stable(watch,after,generic,8);
+        check(after.resolveAdditional(B,1,true,false,START+9*M)
+                && after.metrics(START+9*M,false).equals(baseline) && after.savedCompletion(START+9*M).count() == 11,
+                "backing out and deleting a scan without a visible same-card zero can be explicitly cancelled too");
+    }
+
+    private static void confirmedExtraDeliveryKeepsOriginalDeparture() throws Exception {
+        var watch = new DeliveryProgress.Watch();
+        var day = day();
+        day.setManualDeparture(11);
+        stable(watch,day,route(11,11),0);
+        stable(watch,day,route(1,11),1);
+        day.rememberNames(Map.of(A,"가상 첫 구역"));
+        check(day.confirmLast(A,START+2*M),"first session is closed by an existing driver confirmation");
+        var baseline = day.metrics(START+2*M,false);
+        stable(watch,day,route(1,11),3); // Even the same zone can receive additional work.
+        check(day.additional().get(A).remaining() == 1 && day.metrics(START+3*M,false).equals(baseline),
+                "a previously closed zone can be reopened without undoing its driver confirmation");
+        var gone = sample(false,Map.of(C,z(0,null)));
+        stable(watch,day,gone,4);
+        var review = DeliveryProgressText.overview(day,Map.of(),false,false,gone.zones(),true,null,START+4*M);
+        check(review.rows().size() == 1 && review.rows().get(0).additionalReview() == 1
+                && day.metrics(START+4*M,false).equals(baseline), "card loss offers review only, not automatic completion");
+        check(day.resolveAdditional(A,1,true,true,START+5*M)
+                && !day.resolveAdditional(A,1,true,true,START+5*M), "confirmed actual delivery is idempotent");
+        var after = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        stable(new DeliveryProgress.Watch(),after,gone,6);
+        var result = after.metrics(START+6*M,false);
+        check(result.completed() == 12 && result.first() == baseline.first() && result.last() == START+5*M
+                && after.departure().count() == 11 && after.savedCompletion(START+6*M).count() == 12
+                && after.lastBannerRemaining() == 0 && DeliveryProgressText.hideCompletedBanner(true,after,START+6*M),
+                "verified additional delivery retains departure, advances the journal once, and restores completion");
     }
 
     private static void outsideBannerShowsSavedProgressWithoutPolling() throws Exception {

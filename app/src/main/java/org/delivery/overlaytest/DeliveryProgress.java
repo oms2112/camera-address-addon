@@ -50,6 +50,13 @@ final class DeliveryProgress {
         Double fraction() { return total <= 0 || remaining > total ? null : (double)completed()/total; }
     }
     record SavedCompletion(long count,boolean referenceOnly) {}
+    record Additional(int unresolved,int remaining) {
+        Additional {
+            if (unresolved < 1 || unresolved > 999_999 || remaining < 0 || remaining > unresolved)
+                throw new IllegalArgumentException("Invalid additional load");
+        }
+        int toReview(boolean missing) { return missing && remaining == 1 ? unresolved : unresolved-remaining; }
+    }
     enum DepartureSource { UNKNOWN, DIRECT, INITIAL_SWEEP }
     record Departure(Integer count,DepartureSource source) {}
     record InitialOffer(int count,long observedAt) {}
@@ -81,6 +88,7 @@ final class DeliveryProgress {
         boolean seedVerifiedViewport(Day day,Sample visible) {
             if (visible.zones().isEmpty() || visible.explicitZero()) return false;
             suspend();
+            if (day.followupMode()) return day.observeAdditional(visible.zones(),true);
             return day.refreshRemaining(visible.zones()) | day.seedComparison(visible.zones());
         }
 
@@ -111,7 +119,8 @@ final class DeliveryProgress {
         }
 
         Observation observe(Day day,Sample raw,long now,long uptime,boolean compare) {
-            var sample = day.applyDriverConfirmations(raw);
+            boolean followup = day.followupMode();
+            var sample = followup ? raw : day.applyDriverConfirmations(raw);
             if (!compare) sample = new Sample(sample.zones(),false,false);
             if (comparing != compare) { suspend(); comparing = compare; }
             boolean disappeared = lostCards(sample);
@@ -128,7 +137,7 @@ final class DeliveryProgress {
             for (var e : sample.zones().entrySet()) {
                 var old = pendingCards.get(e.getKey());
                 if (old == null || !old.zone().equals(e.getValue())) pendingCards.put(e.getKey(),new CardReading(e.getValue(),uptime));
-                else if (uptime-old.since() >= STABILITY_MS && (!e.getValue().equals(day.zone(e.getKey()))
+                else if (uptime-old.since() >= STABILITY_MS && (followup || !e.getValue().equals(day.zone(e.getKey()))
                         || compare && day.comparedZone(e.getKey()) != null
                         && e.getValue().remaining() < day.comparedZone(e.getKey()).remaining()))
                     independentlyStable.put(e.getKey(),e.getValue());
@@ -145,8 +154,11 @@ final class DeliveryProgress {
         private Observation commit(Day day,Sample sample,long now,boolean compare,boolean continuous,
                                    boolean stable,boolean disappeared) {
             var oldCounts = new LinkedHashMap<String,Integer>();
+            boolean followup = day.followupMode();
             for (var e : sample.zones().entrySet()) {
-                Zone old = compare ? day.comparedZone(e.getKey()) : day.zone(e.getKey());
+                var extra = day.additional.get(e.getKey());
+                Zone old = followup ? extra == null ? null : new Zone(extra.remaining(),null)
+                        : compare ? day.comparedZone(e.getKey()) : day.zone(e.getKey());
                 if (old != null && old.remaining() > e.getValue().remaining()) oldCounts.put(e.getKey(),old.remaining());
             }
             int prior = day.changes.size();
@@ -186,6 +198,8 @@ final class DeliveryProgress {
         private final List<Break> breaks = new ArrayList<>();
         private final Map<String,String> zoneNames = new LinkedHashMap<>();
         private final Set<String> driverClosed = new HashSet<>();
+        private final Map<String,Additional> additional = new LinkedHashMap<>();
+        private int additionalCompleted;
         private DeliveryZoneSweep.Result sweepSnapshot;
         private boolean manualSweepSnapshot;
         private Long lastVisibleRemaining;
@@ -207,16 +221,19 @@ final class DeliveryProgress {
             return empty;
         }
         Long lastBannerRemaining() {
+            if (!additional.isEmpty()) return additionalRemaining();
+            if (followupMode()) return 0L;
             return sweepSnapshot == null ? lastVisibleRemaining : Long.valueOf(sweepSnapshot.remaining());
         }
         Map<String,Zone> lastBannerZones() {
+            if (followupMode()) return Map.of(); // Historical sweep is diagnostic only after completion.
             if (sweepSnapshot != null) return sweepSnapshot.zones();
             var scoped = new LinkedHashMap<String,Zone>();
             zones.forEach((key,zone) -> { if (lastVisibleKeys.contains(key)) scoped.put(key,zone); });
             return Collections.unmodifiableMap(scoped);
         }
         boolean rememberVisibleRemaining(Sample sample) {
-            if (sample.zones().isEmpty()) return false;
+            if (followupMode() || sample.zones().isEmpty()) return false;
             long remaining = sample.zones().values().stream().mapToLong(Zone::remaining).sum();
             if (Objects.equals(lastVisibleRemaining,remaining) && lastVisibleKeys.equals(sample.zones().keySet())) return false;
             lastVisibleRemaining = remaining;
@@ -226,13 +243,14 @@ final class DeliveryProgress {
         boolean paused() { return pausedAt != 0; }
         boolean beganAfterDeletion() { return beganAfterDeletion; }
         boolean partial() { return partial; }
-        boolean finished() { return finished; }
+        boolean finished() { return finished && additional.isEmpty(); }
         boolean observed() { return started || departure().count() != null || paused() || !breaks.isEmpty(); }
         boolean detected() { return started; }
         boolean hasDeliveryRecord() { return started || hasReconciliation(); }
         boolean hasReconciliation() { return departure().count() != null || matchedWithoutDeparture != null; }
         boolean hasFirstDelivery() { return !changes.isEmpty(); }
-        boolean hasKnownRemaining() { return zones.values().stream().anyMatch(zone -> zone.remaining() > 0); }
+        boolean hasKnownRemaining() { return additionalRemaining() > 0 || hasOriginalRemaining(); }
+        private boolean hasOriginalRemaining() { return zones.values().stream().anyMatch(zone -> zone.remaining() > 0); }
 
         boolean pause(long when) {
             if (paused() || when <= 0 || !date(when).equals(date)) return false;
@@ -309,6 +327,7 @@ final class DeliveryProgress {
         private boolean accept(Sample sample, boolean continuous, boolean compare, long now) {
             if (!date(now).equals(date)) return false;
             for (String key : sample.zones().keySet()) if (!key.matches(KEY)) return false;
+            if (followupMode()) return compare && observeAdditional(sample.zones(),false);
             // An additional statistics-only boundary. Existing completion and pause calculations are unchanged.
             if (!continuous || measuredInterval == 0 || sample.zones().entrySet().stream().anyMatch(entry -> {
                 Zone old = zones.get(entry.getKey()), next = entry.getValue();
@@ -452,18 +471,60 @@ final class DeliveryProgress {
 
         /** Read-only projection for startup. A generic empty card can never create an entry. */
         SavedCompletion savedCompletion(long now) {
-            if (!date(now).equals(date) || changes.isEmpty()) return null;
+            return date(now).equals(date) && additional.isEmpty() ? originalCompletion() : null;
+        }
+
+        private SavedCompletion originalCompletion() {
+            if (changes.isEmpty()) return null;
             var route = routeProgress(Map.of());
-            if (route.complete()) return new SavedCompletion(route.total(),route.referenceOnly());
-            long delivered = metrics(now,false).completed();
+            if (route.complete()) return new SavedCompletion(route.total()+additionalCompleted,route.referenceOnly());
+            if (hasOriginalRemaining()) return null;
             Integer initial = departure().count();
-            boolean exactSession = !partial && !beganAfterDeletion && !hasKnownRemaining()
-                    && initial != null && initial > 0 && delivered == initial;
-            if (exactSession) return new SavedCompletion(initial,false);
+            boolean exactEligible = !partial && !beganAfterDeletion && initial != null && initial > 0;
+            if (!finished && !exactEligible) return null;
+            long delivered = changes.stream().mapToLong(Change::count).sum();
+            if (exactEligible && delivered-additionalCompleted == initial) return new SavedCompletion(delivered,false);
             // Older builds also saved a real finished day before the per-zone start table existed.
             // Require the journal and no positive saved zone to avoid trusting an old placeholder.
-            if (finished && !hasKnownRemaining() && delivered > 0) return new SavedCompletion(delivered,partial);
+            if (finished && delivered > 0) return new SavedCompletion(delivered,partial);
             return null;
+        }
+
+        boolean followupMode() { return !additional.isEmpty() || originalCompletion() != null; }
+        Map<String,Additional> additional() { return Collections.unmodifiableMap(additional); }
+        long additionalRemaining() { return additional.values().stream().mapToLong(Additional::remaining).sum(); }
+
+        /** A post-close count change has no delivery/cancellation provenance. Keep it out of the journal. */
+        boolean observeAdditional(Map<String,Zone> observed,boolean positiveOnly) {
+            boolean changed = false;
+            for (var entry : observed.entrySet()) {
+                String key = entry.getKey();
+                int remaining = entry.getValue().remaining();
+                var prior = additional.get(key);
+                if (!key.matches(KEY) || remaining == 0 && (positiveOnly || prior == null)
+                        || prior == null && additional.size() >= 100) continue;
+                // A sweep may find a new extra, but aggregate/old sweep values must not reduce it.
+                if (positiveOnly && prior != null) continue;
+                var next = new Additional(prior == null ? remaining : Math.max(prior.unresolved(),remaining),remaining);
+                if (!next.equals(prior)) { additional.put(key,next); changed = true; }
+            }
+            return changed;
+        }
+
+        boolean resolveAdditional(String key,int expected,boolean missing,boolean delivered,long now) {
+            var current = additional.get(key);
+            if (current == null || changes.isEmpty() || expected < 1 || expected != current.toReview(missing) || !date(now).equals(date)
+                    || delivered && (now < changes.get(changes.size()-1).at()
+                    || (long)additionalCompleted+expected > Integer.MAX_VALUE)) return false;
+            int remaining = current.unresolved()-expected;
+            if (remaining == 0) additional.remove(key);
+            else additional.put(key,new Additional(remaining,remaining));
+            if (delivered) {
+                zones.putIfAbsent(key,new Zone(0,null)); // Keep the old baseline and exclude extra load from departure.
+                changes.add(new Change(now,key,expected,!paused(),++measuredInterval,false));
+                additionalCompleted += expected;
+            } else if (remaining == 0 && !zones.containsKey(key)) zoneNames.remove(key);
+            return true;
         }
 
         Scope scope(Sample current) {
@@ -505,7 +566,8 @@ final class DeliveryProgress {
             boolean changed = false;
             for (var entry : observed.entrySet()) {
                 String name = entry.getValue();
-                if (!zones.containsKey(entry.getKey()) || name == null || name.isBlank() || name.length() > 52) continue;
+                if ((!zones.containsKey(entry.getKey()) && !additional.containsKey(entry.getKey()))
+                        || name == null || name.isBlank() || name.length() > 52) continue;
                 changed |= !name.equals(zoneNames.put(entry.getKey(),name));
             }
             return changed;
@@ -513,7 +575,7 @@ final class DeliveryProgress {
 
         boolean canConfirmLast(String key) {
             Zone zone = zones.get(key);
-            return zoneNames.containsKey(key) && zone != null && zone.remaining() == 1 && !driverClosed.contains(key);
+            return additional.isEmpty() && zoneNames.containsKey(key) && zone != null && zone.remaining() == 1 && !driverClosed.contains(key);
         }
 
         boolean confirmLast(String key,long now) {
@@ -669,8 +731,8 @@ final class DeliveryProgress {
         Comparison comparison() {
             long complete = changes.stream().mapToLong(Change::count).sum();
             var departure = departure();
-            Long difference = finished && !partial && departure.count() != null ? complete - departure.count() : null;
-            return new Comparison(departure.count(),complete,difference,finished ? matchedWithoutDeparture : null,partial,departure.source());
+            Long difference = finished() && !partial && departure.count() != null ? complete - departure.count() : null;
+            return new Comparison(departure.count(),complete,difference,finished() ? matchedWithoutDeparture : null,partial,departure.source());
         }
 
         JSONObject json() throws JSONException {
@@ -698,11 +760,15 @@ final class DeliveryProgress {
             if (sweepSnapshot != null) for (var e : sweepSnapshot.zones().entrySet())
                 snapshot.put(new JSONArray().put(e.getKey()).put(e.getValue().remaining())
                         .put(e.getValue().initial() == null ? JSONObject.NULL : e.getValue().initial()));
+            var extra = new JSONObject();
+            for (var e : additional.entrySet()) extra.put(e.getKey(),new JSONArray()
+                    .put(e.getValue().unresolved()).put(e.getValue().remaining()));
             return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
                     .put("zoneNames",labels).put("sweep",snapshot).put("comparedZones",compared)
                     .put("routeStarts",starts).put("coveredRoute",new JSONArray(coveredRoute))
                     .put("lastVisibleRemaining",lastVisibleRemaining).put("lastVisibleKeys",new JSONArray(lastVisibleKeys))
                     .put("beganAfterDeletion",beganAfterDeletion)
+                    .put("additional",extra).put("additionalCompleted",additionalCompleted)
                     .put("sweepEntire",sweepSnapshot != null && sweepSnapshot.entire()).put("sweepManual",manualSweepSnapshot)
                     .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial)
                     .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture)
@@ -788,11 +854,6 @@ final class DeliveryProgress {
                 for (Change c : day.changes) if (day.comparedZones.size() < 100)
                     day.comparedZones.putIfAbsent(c.key(),day.zones.get(c.key()));
             }
-            var labels = value.optJSONArray("zoneNames");
-            if (labels != null) for (int i=0;i<labels.length() && i<100;i++) {
-                var row = labels.optJSONArray(i);
-                if (row != null) day.rememberNames(Map.of(row.optString(0,""),row.optString(1,"")));
-            }
             var saved = value.optJSONArray("sweep");
             if (saved != null && saved.length() <= 100) {
                 var snapshot = new LinkedHashMap<String,Zone>();
@@ -838,6 +899,25 @@ final class DeliveryProgress {
                     && (!day.hasFirstDelivery() || day.changes.get(0).at() > offeredAt))
                 day.initialOffer = new InitialOffer(offer,offeredAt);
             day.matchedWithoutDeparture = value.has("withoutDeparture") ? value.getInt("withoutDeparture") : null;
+            int extraDone = value.optInt("additionalCompleted",0);
+            if (extraDone > 0 && extraDone <= day.changes.stream().mapToLong(Change::count).sum())
+                day.additionalCompleted = extraDone;
+            var extra = value.optJSONObject("additional");
+            if (extra != null && extra.length() <= 100 && day.originalCompletion() != null) {
+                for (var it = extra.keys(); it.hasNext();) {
+                    String key = it.next();
+                    var row = extra.optJSONArray(key);
+                    if (!key.matches(KEY) || row == null) continue;
+                    int count = row.optInt(0,0), left = row.optInt(1,-1);
+                    if (count > 0 && count <= 999_999 && left >= 0 && left <= count)
+                        day.additional.put(key,new Additional(count,left));
+                }
+            }
+            var labels = value.optJSONArray("zoneNames");
+            if (labels != null) for (int i=0;i<labels.length() && i<200;i++) {
+                var row = labels.optJSONArray(i);
+                if (row != null) day.rememberNames(Map.of(row.optString(0,""),row.optString(1,"")));
+            }
             return day;
         }
     }
