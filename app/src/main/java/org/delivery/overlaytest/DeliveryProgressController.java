@@ -271,7 +271,54 @@ final class DeliveryProgressController {
         reportWatch.reset();
     }
 
+    void disable() {
+        clearVisit();
+        currentWindow = -1;
+        sampledAt = -1;
+        reportWatch.reset();
+        banner.leaveScreen();
+    }
+
+    void historyDeleted() {
+        // Do not finish an in-flight scan with observations taken before the deletion.
+        manualScan = null;
+        manualDay = null;
+        manualLabels.clear();
+        manualEndRequested = false;
+        service.cancelDeliveryTimeout(manualTimeout);
+        banner.setManualBrowsing(false);
+        lastRefresh = null;
+        lastRefreshManual = false;
+        finishedManualDiagnostic = null;
+        finishedManualLabels = Map.of();
+        sweepNames.clear();
+        completionDiagnostics.clear();
+        disable();
+        service.requestDeliveryRead();
+    }
+
+    void rootUnavailable() {
+        if (deliveryPage) {
+            if (sweep != null) finishSweep(false,"배달완료 창 임시 미확인");
+            if (manualScan != null) finishManualScan();
+            lastReviewAllowed = false;
+            watch.rootUnavailable(SystemClock.elapsedRealtime());
+            completionDiagnostic("배달완료 창 일시 미확인 · 같은 창·같은 구역 재확인 대기");
+        }
+        showOutside();
+    }
+
     private void deliveryHidden() {
+        clearVisit();
+        showOutside();
+    }
+
+    private void showOutside() {
+        long now = System.currentTimeMillis();
+        banner.showOutside(store.today(now).lastBannerRemaining(),viewport());
+    }
+
+    private void clearVisit() {
         lastReviewAllowed = false;
         lastVisibleZoneKeys = java.util.Set.of();
         if (watch.hasBaseline()) completionDiagnostic("배달완료 화면 이탈 · 연속 관찰 종료");
@@ -285,12 +332,38 @@ final class DeliveryProgressController {
         diagnosticWindow = -1;
         finishSweep(false,"배달완료 화면 이탈로 중단");
         watch.suspend();
-        banner.leaveScreen();
+        banner.collapse();
         deliveryPage = false;
     }
 
     void checkWindowCoverage() {
-        if (deliveryPage && coveredByActiveWindow()) leave();
+        if (!deliveryPage) return;
+        if (sameAppDialog(-1)) rootUnavailable();
+        else if (coveredByActiveWindow()) leave();
+    }
+
+    /** Inspect only ownership and bounds of an inset covering window, never dialog text. */
+    private boolean sameAppDialog(int expectedWindow) {
+        var windows = service.getWindows();
+        try {
+            AccessibilityWindowInfo route = null;
+            for (var window : windows) if (window.getId() == currentWindow) { route = window; break; }
+            if (route == null) return false;
+            var bounds = windowBounds(route);
+            for (var window : windows) {
+                if (window.getLayer() <= route.getLayer() || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
+                        || !window.isActive() && !window.isFocused()
+                        || expectedWindow >= 0 && expectedWindow != window.getId()
+                        || !DeliveryProgressPlacement.isInsetDialog(bounds,windowBounds(window))) continue;
+                var root = Build.VERSION.SDK_INT >= 33 ? window.getRoot(0) : window.getRoot();
+                if (root == null) continue;
+                try { if (DeliveryService.MALPS.contentEquals(root.getPackageName() == null ? "" : root.getPackageName())) return true; }
+                finally { root.recycle(); }
+            }
+            return false;
+        } finally {
+            for (var window : windows) window.recycle();
+        }
     }
 
     /** A system shade can take focus before Android switches the reported active root.
@@ -349,8 +422,14 @@ final class DeliveryProgressController {
     void observe(AccessibilityNodeInfo root, boolean definitelyNotDelivery) {
         long uptime = SystemClock.elapsedRealtime(), now = System.currentTimeMillis();
         LocalDate today = DeliveryProgress.date(now);
+        if (deliveryPage && today.equals(date) && root.getWindowId() != currentWindow && sameAppDialog(root.getWindowId())) {
+            rootUnavailable();
+            return;
+        }
         if (root.getWindowId() != currentWindow || !today.equals(date)) {
-            leave();
+            clearVisit();
+            sampledAt = -1;
+            reportWatch.reset();
             currentWindow = root.getWindowId();
             if (!today.equals(date)) {
                 var saved = store.today(now);
@@ -368,7 +447,11 @@ final class DeliveryProgressController {
         AccessibilityNodeInfo acquiredRoot = null;
         boolean cacheDisabled = false;
         try {
-            if (coveredByActiveWindow()) { leave(); return; }
+            if (coveredByActiveWindow()) {
+                if (deliveryPage && sameAppDialog(-1)) rootUnavailable();
+                else leave();
+                return;
+            }
             var viewport = viewport();
             boolean diagnosing = diagnosticWindow == currentWindow && uptime <= diagnosticUntil;
             boolean auditWindow = "parser-staging".equals(BuildConfig.PARSER_RULES_REF)
@@ -576,12 +659,8 @@ final class DeliveryProgressController {
             ordinaryCardBand = band;
             ordinaryHeaderBottom = reading.headerBottom();
             lastReviewAllowed = false;
-            if (reader.missingNodes && !sample.explicitZero() && reading.headerBottom() >= 0 && watch.lostCards(sample)) {
-                watch.loading(uptime);
-                completionDiagnostic("같은 창 카드 노드 일부 미확인 · 재조회 대기 · 완료 추가 없음");
-                showWhileLoading(day,reading,viewport,now);
-                return;
-            }
+            boolean partialReload = reader.missingNodes && !sample.explicitZero()
+                    && reading.headerBottom() >= 0 && watch.lostCards(sample);
             if (sample.zones().isEmpty() && !sample.explicitZero() && reading.headerBottom() >= 0
                     && (reader.missingNodes || DeliveryProgressReader.reloadVisible(tree,viewport))) {
                 // This is still the verified delivery page in the same window, not a
@@ -591,7 +670,12 @@ final class DeliveryProgressController {
                 showWhileLoading(day,reading,viewport,now);
                 return;
             }
-            var result = watch.observe(day, sample, now, uptime);
+            if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+                String before = watch.precheck(day,sample);
+                if (!before.isEmpty()) completionDiagnostic("접근성 판독 · " + before);
+            }
+            var result = partialReload ? watch.observeRetainedCards(day,sample,now,uptime)
+                    : watch.observe(day, sample, now, uptime);
             if (comparePassive && passiveComparison != null) {
                 // This is the ordinary service read, before an older sweep result can mask
                 // what is displayed on the banner. Never feed it back into the closed sweep.
@@ -602,7 +686,9 @@ final class DeliveryProgressController {
             names.forEach((key,name) -> {
                 if (result.stable() || result.recordedKeys().contains(key)) verifiedNames.put(key,name);
             });
-            if (day.rememberNames(verifiedNames) | result.changed()) store.save(day);
+            boolean stored = day.rememberNames(verifiedNames) | result.changed();
+            if (result.stable()) stored |= day.rememberVisibleRemaining(result.sample());
+            if (stored) store.save(day);
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 if (result.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DISAPPEARED_UNVERIFIED)
                     completionDiagnostic("카드 사라짐 · 같은 구역 0건 또는 명시적 전체 완료 근거 미확인 · 해당 카드 완료 제외");

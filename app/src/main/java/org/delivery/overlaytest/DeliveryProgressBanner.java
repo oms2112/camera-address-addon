@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 
-/** Non-modal overlay restricted to the gap between the card strip and the footer. */
+/** A non-modal overlay anchored independently of its temporary expanded bounds. */
 final class DeliveryProgressBanner {
     private static final int INK = 0xFF1F2937, MUTED = 0xFF4B5563, RED = 0xFFC91D2E;
     private static final int OUTLINE = 0xFFE5E7EB, WAITING = 0xFF4B5563,
@@ -52,9 +52,11 @@ final class DeliveryProgressBanner {
     private GradientDrawable background;
     private ProgressBar zoneProgress;
     private WindowManager.LayoutParams params;
-    private DeliveryProgressReader.Box safe, position;
+    private DeliveryProgressReader.Box safe, initial, position;
     private DeliveryProgressText.Banner data;
     private Integer x, y;
+    private boolean outside;
+    private final android.content.SharedPreferences placementPrefs;
     private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
     private boolean installed;
     private boolean footerFallback, expandable;
@@ -74,6 +76,11 @@ final class DeliveryProgressBanner {
         this.manualAction = manualAction;
         this.confirmAction = confirmAction;
         manager = context.getSystemService(WindowManager.class);
+        placementPrefs = context.getSharedPreferences("delivery_banner_placement",Context.MODE_PRIVATE);
+        if (placementPrefs.contains("x") && placementPrefs.contains("y")) {
+            x = placementPrefs.getInt("x",0);
+            y = placementPrefs.getInt("y",0);
+        }
     }
 
     void setRefreshing(boolean refreshing) { this.refreshing = refreshing; }
@@ -86,16 +93,29 @@ final class DeliveryProgressBanner {
     void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop,
               DeliveryProgressText.Overview overview) {
         footerFallback = controlsTop < 0;
-        safe = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(6));
+        initial = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(6));
+        safe = DeliveryProgressPlacement.screenBounds(viewport,dp(6));
         if (safe == null || safe.height() < dp(48) || safe.width() < dp(130)) {
-            hide(headerBottom < 0 ? "상단 경계 미확인" : "안전한 표시 공간 부족 · " + boundsSource());
+            hide("안전한 표시 공간 부족");
             return;
         }
+        outside = false;
         this.data = data;
         this.overview = overview;
         if (confirming != null && (overview == null || !overview.date().equals(confirmationDate)
                 || overview.rows().stream().noneMatch(row -> row.key().equals(confirming.key()) && row.canConfirm())))
             clearConfirmation();
+        if (window == null) makeView();
+        apply();
+    }
+
+    void showOutside(Long remaining,DeliveryProgressReader.Box viewport) {
+        if (!outside) collapse();
+        outside = true;
+        safe = DeliveryProgressPlacement.screenBounds(viewport,dp(6));
+        if (safe == null || safe.height() < dp(48) || safe.width() < dp(130)) { hide(); return; }
+        data = DeliveryProgressText.outside(remaining);
+        overview = null;
         if (window == null) makeView();
         apply();
     }
@@ -122,8 +142,15 @@ final class DeliveryProgressBanner {
     }
 
     void leaveScreen() {
-        expansion.leaveScreen();
+        collapse();
         hide("배달완료 화면 이탈");
+    }
+
+    void collapse() {
+        if (expansion.shownExpanded()) {
+            expansion.leaveScreen();
+            clearConfirmation();
+        }
     }
 
     String placementDiagnostic() { return String.join("\n",placements); }
@@ -209,13 +236,30 @@ final class DeliveryProgressBanner {
                         return true;
                     case MotionEvent.ACTION_UP:
                         if (!dragging) view.performClick();
+                        else if (x != null && y != null && position != null) {
+                            // Keep a compact anchor. Layout may clamp the expanded rectangle without changing it.
+                            var anchor = DeliveryProgressPlacement.place(safe,Math.min(dp(146),safe.width()),
+                                    Math.min(dp(48),safe.height()),x,y);
+                            if (anchor != null) {
+                                x = anchor.left(); y = anchor.top();
+                                placementPrefs.edit().putInt("x",x).putInt("y",y).apply();
+                                apply();
+                            }
+                        }
                         return true;
                     case MotionEvent.ACTION_CANCEL: return true;
                     default: return false;
                 }
             }
         });
-        scroll = new ScrollView(context);
+        scroll = new ScrollView(context) {
+            @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+                return overview == null && super.onInterceptTouchEvent(event);
+            }
+            @Override public boolean onTouchEvent(MotionEvent event) {
+                return overview == null && super.onTouchEvent(event);
+            }
+        };
         scroll.setFillViewport(false);
         details = new LinearLayout(context);
         details.setOrientation(LinearLayout.VERTICAL);
@@ -235,7 +279,8 @@ final class DeliveryProgressBanner {
         eta.setPadding(0,dp(3),0,0);
         overviewBody.addView(eta,new LinearLayout.LayoutParams(-1,-2));
         rowScroll = new ScrollView(context);
-        rowScroll.setNestedScrollingEnabled(true);
+        rowScroll.setNestedScrollingEnabled(false);
+        rowScroll.setClipToPadding(true);
         rowScroll.setFillViewport(false);
         rows = new LinearLayout(context);
         rows.setOrientation(LinearLayout.VERTICAL);
@@ -390,7 +435,7 @@ final class DeliveryProgressBanner {
     private void apply() {
         if (window == null || safe == null || data == null) return;
         int headerHeight = Math.max(dp(48), (int) Math.ceil(compact.getPaint().getFontSpacing()) + dp(12));
-        expandable = DeliveryProgressPlacement.canExpand(safe,headerHeight,dp(30));
+        expandable = !outside && DeliveryProgressPlacement.canExpand(safe,headerHeight,dp(100));
         boolean showDetails = expandable && expansion.shownExpanded();
         int color = switch (data.state()) {
             case WAITING -> WAITING;
@@ -398,10 +443,10 @@ final class DeliveryProgressBanner {
             case COMPLETE -> COMPLETE;
             case ACTIVE -> INK;
         };
-        boolean showGauge = !showDetails && data.state() == DeliveryProgressText.State.ACTIVE;
+        boolean showGauge = !outside && !showDetails && data.state() == DeliveryProgressText.State.ACTIVE;
         String title = showDetails ? data.expandedTitle() : data.compact();
         String refreshLabel = manualBrowsing ? "끝내기" : "갱신";
-        int desiredRefreshWidth = Math.max(dp(52), (int)Math.ceil(refresh.getPaint().measureText(refreshLabel))+dp(12));
+        int desiredRefreshWidth = outside ? 0 : Math.max(dp(52), (int)Math.ceil(refresh.getPaint().measureText(refreshLabel))+dp(12));
         int needed = Math.max(dp(146), (int) Math.ceil(compact.getPaint().measureText(title))
                 + dp((showGauge ? 70 : 54) - (expandable ? 0 : 18)) + desiredRefreshWidth);
         int width = Math.min(safe.width(), showDetails ? dp(326) : needed);
@@ -416,6 +461,7 @@ final class DeliveryProgressBanner {
                 : expandable ? data.compact() + " · 배너 펼치기" : data.compact());
         header.setClickable(expandable);
         refresh.setEnabled(!refreshing);
+        refresh.setVisibility(outside ? View.GONE : View.VISIBLE);
         refresh.setText(refreshLabel);
         refresh.setContentDescription(manualBrowsing ? "수동 구역 훑기 끝내기" : "배송 현황 갱신");
         refresh.getLayoutParams().width = refreshWidth;
@@ -454,16 +500,23 @@ final class DeliveryProgressBanner {
             eta.setText(overview.eta());
             eta.setVisibility(overview.eta().isEmpty() ? View.GONE : View.VISIBLE);
             renderRows();
-            rowScroll.setVisibility(View.GONE);
+            rowScroll.getLayoutParams().height = 0;
+            rowScroll.forceLayout();
+            overviewBody.forceLayout();
+            details.forceLayout();
             details.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
             if (!overview.rows().isEmpty()) {
                 rows.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1,width-dp(28)),View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
-                int available = safe.height() - headerHeight - details.getMeasuredHeight() - dp(8);
-                rowScroll.getLayoutParams().height = Math.min(rows.getMeasuredHeight(),Math.max(dp(96),available));
+                int available = DeliveryProgressPlacement.listViewport(safe.height()-headerHeight,
+                        details.getMeasuredHeight(),0,rows.getMeasuredHeight());
+                rowScroll.getLayoutParams().height = available;
                 rowScroll.setVisibility(View.VISIBLE);
-            }
+                rowScroll.forceLayout();
+                overviewBody.forceLayout();
+                details.forceLayout();
+            } else rowScroll.setVisibility(View.GONE);
         }
         details.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
@@ -473,7 +526,7 @@ final class DeliveryProgressBanner {
             scroll.getLayoutParams().height = visible;
             height += visible;
         }
-        var target = DeliveryProgressPlacement.place(safe, width, height, x, y);
+        var target = DeliveryProgressPlacement.anchored(safe,initial,width,height,x,y);
         if (target == null) { hide("영역 안에 배치할 수 없음 · " + boundsSource()); return; }
         boolean clamped = x != null && x != target.left() || y != null && y != target.top();
         placement("표시 · " + boundsSource() + " · "

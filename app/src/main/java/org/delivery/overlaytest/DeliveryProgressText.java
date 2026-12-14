@@ -37,10 +37,11 @@ final class DeliveryProgressText {
                     !visible || !readable || observed.get(key).remaining() != zone.remaining(),
                     readable && !visible && day.canConfirmLast(key),day.driverConfirmed(key)));
         }
-        if (counted.isEmpty() && rows.isEmpty()) return null;
-        String amount = counted.isEmpty() ? "잔여 수량 갱신 대기" : "남은 "
+        Long last = counted.isEmpty() ? day.lastBannerRemaining() : null;
+        if (counted.isEmpty() && rows.isEmpty() && last == null) return null;
+        String amount = counted.isEmpty() ? (last == null ? "잔여 수량 갱신 대기" : "남은 " + orders(last)) : "남은 "
                 + orders(counted.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum());
-        String coverage = counted.isEmpty() ? "" : !current ? (entire ? "마지막 확인" : "마지막 확인 · 확인한 구역 기준")
+        String coverage = counted.isEmpty() ? (last == null ? "" : "마지막 확인") : !current ? (entire ? "마지막 확인" : "마지막 확인 · 확인한 구역 기준")
                 : entire ? "전체 구역" : "확인한 구역 기준";
         var metrics = day.metrics(now,true);
         String stats = day.paused() ? "일시정지" : "";
@@ -70,6 +71,11 @@ final class DeliveryProgressText {
 
     private static Banner waiting() {
         return new Banner(State.WAITING, WAITING, List.of(FIRST_DELIVERY_HINT), null, "", "", "", null);
+    }
+
+    static Banner outside(Long remaining) {
+        String compact = remaining == null ? "수량 확인 전" : "마지막 확인 " + orders(remaining);
+        return new Banner(State.WAITING,compact,List.of(),null,"","","",null);
     }
 
     static Banner unreadable(boolean paused) {

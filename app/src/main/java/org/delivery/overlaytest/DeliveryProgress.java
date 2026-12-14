@@ -60,6 +60,7 @@ final class DeliveryProgress {
     /** Stable readings record reductions only for individually continuous zone identities. */
     static final class Watch {
         private static final long LOADING_GRACE_MS = 2_000;
+        private static final long ROOT_GAP_MS = 6_000;
         private static final long LAST_CARD_GRACE_MS = 2_000;
         private Sample pending, accepted;
         private final Set<String> continuouslyVisible = new HashSet<>();
@@ -67,7 +68,7 @@ final class DeliveryProgress {
         private final Map<String,CardReading> cardReadings = new LinkedHashMap<>();
         private record LastZero(String key,Zone zero,Set<String> neighbors,long at) {}
         private LastZero lastZero;
-        private long pendingAt, loadingAt = -1, missingAt = -1;
+        private long pendingAt, loadingAt = -1, missingAt = -1, rootGapAt = -1;
         private boolean connected, navigationPending, needsScopeCommit;
 
         // Drop only volatile evidence. A Day owns all saved totals, timestamps and manual breaks.
@@ -79,11 +80,44 @@ final class DeliveryProgress {
             needsScopeCommit = false;
             loadingAt = -1;
             missingAt = -1;
+            rootGapAt = -1;
             lastZero = null;
             navigationPending = false;
         }
 
         boolean hasBaseline() { return accepted != null; }
+
+        // A null root is not a confirmed window switch. Hold only the same delivery window's
+        // ordinary positive-quantity baseline, never evidence for a disappearing/zero card.
+        void rootUnavailable(long uptime) {
+            if (accepted == null) return;
+            if (rootGapAt < 0) rootGapAt = uptime;
+            if (uptime-rootGapAt > ROOT_GAP_MS) { suspend(); return; }
+            pending = null;
+            lastZero = null;
+            missingAt = -1;
+            cardReadings.clear();
+        }
+
+        Observation observeRetainedCards(Day day,Sample sample,long now,long uptime) {
+            if (rootGapAt < 0) rootUnavailable(uptime);
+            else if (uptime-rootGapAt > ROOT_GAP_MS) suspend();
+            return confirmStableCards(day,day.applyDriverConfirmations(sample),now,uptime,LastCardEvidence.NONE);
+        }
+
+        String precheck(Day day,Sample sample) {
+            var lines = new ArrayList<String>();
+            for (var entry : sample.zones().entrySet()) {
+                var old = day.zone(entry.getKey());
+                if (old == null || old.remaining() <= entry.getValue().remaining()) continue;
+                var anchor = accepted == null ? null : accepted.zones().get(entry.getKey());
+                String state = navigationPending ? "화면 조작 후 기준 필요" : anchor == null
+                        || !continuouslyVisible.contains(entry.getKey()) ? "연속 판독 기준 없음"
+                        : anchor.remaining() != old.remaining() ? "판독·저장 기준 불일치" : "같은 구역 기준 사용";
+                lines.add(old.remaining() + "→" + entry.getValue().remaining() + "건 (" + state + ")");
+            }
+            return String.join(" · ",lines);
+        }
 
         boolean lostCards(Sample current) {
             return accepted != null && continuouslyVisible.stream().anyMatch(key -> !current.zones().containsKey(key));
@@ -111,6 +145,7 @@ final class DeliveryProgress {
 
         Observation observe(Day day, Sample raw, long now, long uptime) {
             raw = day.applyDriverConfirmations(raw);
+            if (rootGapAt >= 0 && uptime-rootGapAt > ROOT_GAP_MS) suspend();
             if (loadingAt >= 0 && uptime-loadingAt > LOADING_GRACE_MS) suspend();
             if (missingAt >= 0 && uptime-missingAt > LAST_CARD_GRACE_MS) suspend();
             if (lastZero != null && uptime-lastZero.at() > LAST_CARD_GRACE_MS) {
@@ -179,7 +214,9 @@ final class DeliveryProgress {
                     decreased += old.remaining() - entry.getValue().remaining();
                     oldCounts.put(key,old.remaining());
                     Zone seen = accepted == null ? null : accepted.zones().get(key);
-                    if (continuouslyVisible.contains(key) && seen != null && seen.remaining() == old.remaining())
+                    if (!navigationPending
+                            && (rootGapAt < 0 || entry.getValue().remaining() > 0)
+                            && continuouslyVisible.contains(key) && seen != null && seen.remaining() == old.remaining())
                         eligible.add(key);
                 }
                 int prior = day.changes.size();
@@ -194,6 +231,7 @@ final class DeliveryProgress {
             }
             loadingAt = -1;
             missingAt = -1;
+            rootGapAt = -1;
             lastZero = null;
             navigationPending = false;
             cardReadings.clear();
@@ -222,7 +260,7 @@ final class DeliveryProgress {
             for (var entry : sample.zones().entrySet()) {
                 String key = entry.getKey();
                 Zone old = accepted.zones().get(key), ledger = day.zone(key), next = entry.getValue();
-                if (!continuouslyVisible.contains(key) || old == null || ledger == null
+                if (rootGapAt >= 0 && next.remaining() == 0 || !continuouslyVisible.contains(key) || old == null || ledger == null
                         || ledger.remaining() != old.remaining() || next.remaining() >= old.remaining()
                         || ledger.initial() != null && next.initial() != null && !ledger.initial().equals(next.initial())) {
                     cardReadings.remove(key);
@@ -257,14 +295,14 @@ final class DeliveryProgress {
         }
 
         private boolean canConfirmDayZero() {
-            return !navigationPending && accepted != null && accepted.allZones() && connected
+            return rootGapAt < 0 && !navigationPending && accepted != null && accepted.allZones() && connected
                     && accepted.zones().values().stream().filter(z -> z.remaining() != 0).count() == 1;
         }
 
         private void rememberLastZero(Sample raw,long uptime) {
             var existing = lastZero;
             lastZero = null;
-            if (navigationPending || accepted == null || !raw.zones().keySet().equals(accepted.zones().keySet())) return;
+            if (rootGapAt >= 0 || navigationPending || accepted == null || !raw.zones().keySet().equals(accepted.zones().keySet())) return;
             for (var entry : raw.zones().entrySet()) {
                 String key = entry.getKey();
                 Zone old = accepted.zones().get(key), zero = entry.getValue();
@@ -288,6 +326,9 @@ final class DeliveryProgress {
         private final Set<String> driverClosed = new HashSet<>();
         private DeliveryZoneSweep.Result sweepSnapshot;
         private boolean manualSweepSnapshot;
+        private Long lastVisibleRemaining;
+        private Set<String> lastVisibleKeys = Set.of();
+        private boolean beganAfterDeletion;
         private long pausedAt;
         private boolean started, partial, finished;
         // An old transmission total is retained separately for compatibility, never used as load.
@@ -297,6 +338,23 @@ final class DeliveryProgress {
         private int measuredInterval;
 
         Day(LocalDate date) { this.date = date; }
+        static Day afterDeletion(LocalDate date) {
+            var empty = new Day(date);
+            empty.beganAfterDeletion = true;
+            empty.partial = true;
+            return empty;
+        }
+        Long lastBannerRemaining() {
+            return sweepSnapshot == null ? lastVisibleRemaining : Long.valueOf(sweepSnapshot.remaining());
+        }
+        boolean rememberVisibleRemaining(Sample sample) {
+            if (sample.zones().isEmpty()) return false;
+            long remaining = sample.zones().values().stream().mapToLong(Zone::remaining).sum();
+            if (Objects.equals(lastVisibleRemaining,remaining) && lastVisibleKeys.equals(sample.zones().keySet())) return false;
+            lastVisibleRemaining = remaining;
+            lastVisibleKeys = Set.copyOf(sample.zones().keySet());
+            return true;
+        }
         boolean paused() { return pausedAt != 0; }
         boolean partial() { return partial; }
         boolean finished() { return finished; }
@@ -343,7 +401,7 @@ final class DeliveryProgress {
         InitialOffer initialOffer() { return initialOffer; }
 
         boolean offerInitialSweep(DeliveryZoneSweep.Result sweep,long now) {
-            if (!sweep.entire() || sweep.zones().isEmpty() || sweep.remaining() <= 0 || sweep.remaining() > 999_999
+            if (beganAfterDeletion || !sweep.entire() || sweep.zones().isEmpty() || sweep.remaining() <= 0 || sweep.remaining() > 999_999
                     || initialDeparture != null || manualDeparted != null || initialOffer != null || initialOfferDeclined
                     || hasFirstDelivery() || !date(now).equals(date)) return false;
             // No local completion history is not proof that the driver has not started.
@@ -390,7 +448,7 @@ final class DeliveryProgress {
             })) measuredInterval++;
             boolean changed = !started;
             if (!started) {
-                partial = !sample.allZones() || sample.zones().values().stream()
+                partial = beganAfterDeletion || !sample.allZones() || sample.zones().values().stream()
                         .anyMatch(zone -> zone.initial() == null || zone.initial() != zone.remaining());
             }
             for (var entry : sample.zones().entrySet()) {
@@ -470,6 +528,8 @@ final class DeliveryProgress {
             var zero = new Zone(0,old.initial());
             zones.put(key,zero);
             driverClosed.add(key);
+            if (lastVisibleRemaining != null && lastVisibleRemaining > 0 && lastVisibleKeys.contains(key))
+                lastVisibleRemaining--;
             boolean counted = sweepSnapshot != null && sweepSnapshot.zones().containsKey(key);
             if (counted) sweepSnapshot = sweepSnapshot.visibleUpdate(Map.of(key,zero));
             boolean fullScope = counted && sweepSnapshot.entire() && sweepSnapshot.zones().keySet().containsAll(zones.keySet());
@@ -636,6 +696,8 @@ final class DeliveryProgress {
                         .put(e.getValue().initial() == null ? JSONObject.NULL : e.getValue().initial()));
             return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
                     .put("zoneNames",labels).put("sweep",snapshot)
+                    .put("lastVisibleRemaining",lastVisibleRemaining).put("lastVisibleKeys",new JSONArray(lastVisibleKeys))
+                    .put("beganAfterDeletion",beganAfterDeletion)
                     .put("sweepEntire",sweepSnapshot != null && sweepSnapshot.entire()).put("sweepManual",manualSweepSnapshot)
                     .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial)
                     .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture)
@@ -649,12 +711,24 @@ final class DeliveryProgress {
             if (value.getInt("v") != 1 || !date.toString().equals(value.getString("date")))
                 throw new IllegalArgumentException("Invalid delivery day");
             var day = new Day(date);
+            day.beganAfterDeletion = value.optBoolean("beganAfterDeletion",false);
+            long lastVisible = value.optLong("lastVisibleRemaining",-1);
+            if (lastVisible >= 0 && lastVisible <= 99_999_900) day.lastVisibleRemaining = lastVisible;
             var zones = value.getJSONObject("zones");
             for (var keys = zones.keys(); keys.hasNext();) {
                 String key = keys.next();
                 if (!key.matches(KEY)) throw new IllegalArgumentException("Invalid zone key");
                 var z = zones.getJSONObject(key);
                 day.zones.put(key, new Zone(z.getInt("left"), z.has("initial") ? z.getInt("initial") : null));
+            }
+            var lastKeys = value.optJSONArray("lastVisibleKeys");
+            if (lastKeys != null && lastKeys.length() <= 100) {
+                var known = new HashSet<String>();
+                for (int i=0;i<lastKeys.length();i++) {
+                    String key = lastKeys.optString(i,"");
+                    if (day.zones.containsKey(key)) known.add(key);
+                }
+                day.lastVisibleKeys = Set.copyOf(known);
             }
             var changes = value.getJSONArray("changes");
             long previous = 0;

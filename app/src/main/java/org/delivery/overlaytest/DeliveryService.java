@@ -401,7 +401,9 @@ public final class DeliveryService extends AccessibilityService {
         long now = SystemClock.elapsedRealtime();
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) {
-            leaveDeliveryProgress();
+            var progress = enabledDeliveryProgress();
+            if (progress != null) progress.rootUnavailable();
+            else if (deliveryProgress != null) deliveryProgress.disable();
             if (externalCamera) handleTemporaryWindow(now);
             else if (selectionWindowMissingTooLong(now)) {
                 resetSelection();
@@ -1268,7 +1270,20 @@ public final class DeliveryService extends AccessibilityService {
     }
 
     private void leaveDeliveryProgress() {
-        if (deliveryProgress != null) deliveryProgress.leave();
+        var progress = enabledDeliveryProgress();
+        if (progress != null) progress.leave();
+        else if (deliveryProgress != null) deliveryProgress.disable();
+    }
+
+    private DeliveryProgressController enabledDeliveryProgress() {
+        if (!enabled || settings == null || !DeliveryProgressStore.bannerEnabled(settings) || !screenUsable()) return null;
+        if (deliveryProgress == null) deliveryProgress = new DeliveryProgressController(this);
+        return deliveryProgress;
+    }
+
+    static void deliveryHistoryDeleted() {
+        var service = current;
+        if (service != null && service.deliveryProgress != null) service.deliveryProgress.historyDeleted();
     }
 
     private void checkDeliveryWindowCoverage() {

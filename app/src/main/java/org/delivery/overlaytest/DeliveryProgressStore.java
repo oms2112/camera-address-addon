@@ -62,13 +62,30 @@ final class DeliveryProgressStore {
         try {
             var candidate = DeliveryProgress.Day.read(date,day.json());
             if (!candidate.confirmLast(key,now)) return false;
-            save(candidate);
+            writeDay(candidate);
             if (!saveError) { current = candidate; return true; }
         } catch (Exception failed) { saveError = true; }
         return false;
     }
 
     void save(DeliveryProgress.Day day) {
+        // A queued observer must not overwrite a date that was replaced by deletion or confirmation.
+        if (current != null && current.date.equals(day.date) && current != day) return;
+        writeDay(day);
+    }
+
+    boolean deleteDay(LocalDate date,long now) {
+        LocalDate today = DeliveryProgress.date(now);
+        if (date.isAfter(today)) return false;
+        var empty = date.equals(today) ? DeliveryProgress.Day.afterDeletion(date) : new DeliveryProgress.Day(date);
+        // Atomically replace the old payload, so there is no old data to recover on restart.
+        writeDay(empty);
+        if (saveError) return false;
+        if (date.equals(today) || current != null && current.date.equals(date)) current = empty;
+        return true;
+    }
+
+    private void writeDay(DeliveryProgress.Day day) {
         try {
             makeDirectory();
             write(file(day.date), day.json().toString().getBytes(StandardCharsets.UTF_8));

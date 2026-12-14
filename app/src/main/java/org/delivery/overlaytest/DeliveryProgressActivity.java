@@ -111,7 +111,10 @@ public final class DeliveryProgressActivity extends Activity {
             calendar(page, today, now);
             var day = store.day(selected);
             detail = card(page);
-            if (DeliveryProgressDashboard.hasDisplayRecord(day)) summary(detail, day, now, selected.equals(today), true);
+            if (DeliveryProgressDashboard.hasDisplayRecord(day)) {
+                summary(detail, day, now, selected.equals(today), true);
+                fullAction(detail,"이날 기록 삭제",TONAL,WARNING,() -> confirmDelete(day.date));
+            }
             else text(detail, DeliveryProgressDashboard.NO_RECORD, 15, MUTED);
             weekdays(page, today, now);
         } else today(page, current, now);
@@ -120,6 +123,19 @@ public final class DeliveryProgressActivity extends Activity {
             View anchor = detail;
             scroll.post(() -> scroll.smoothScrollTo(0, anchor.getTop()));
         } else if (scrollY != 0) scroll.post(() -> scroll.scrollTo(0, scrollY));
+    }
+
+    private void confirmDelete(LocalDate date) {
+        boolean today = date.equals(DeliveryProgress.date(System.currentTimeMillis()));
+        new AlertDialog.Builder(this).setTitle(date + " 배송 기록을 삭제할까요?")
+                .setMessage("이날 롯데택배 플러스 기록만 지웁니다. 스마일마스터 내역과 다른 날짜는 그대로예요."
+                        + (today ? "\n\n오늘 진행 중인 측정도 초기화돼요. 다시 측정하면 그때부터 부분 기록으로 남습니다." : ""))
+                .setNegativeButton("취소",null).setPositiveButton("삭제",(dialog,which) -> {
+                    long now = System.currentTimeMillis();
+                    if (store.deleteDay(date,now) && date.equals(DeliveryProgress.date(now)))
+                        DeliveryService.deliveryHistoryDeleted();
+                    render(false,true);
+                }).show();
     }
 
     private void today(LinearLayout page, DeliveryProgress.Day day, long now) {

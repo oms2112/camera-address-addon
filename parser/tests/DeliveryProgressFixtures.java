@@ -35,6 +35,9 @@ public final class DeliveryProgressFixtures {
         initialLoadAndFirstCompletionAreIndependent();
         ongoingCardDecreasesSurviveChangingViewport();
         driverConfirmsDisappearingLastZoneOnce();
+        recordedThroughInterruptedProvider();
+        deletedDayStartsAsPartial();
+        freeBannerPlacement();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -809,6 +812,98 @@ public final class DeliveryProgressFixtures {
                 && noOverlap.metrics(START+3*M,true).completed() == 1
                 && noOverlap.metrics(START+3*M,true).workingCompleted() == 0,
                 "confirming a zone outside the counted scope cannot subtract from it, and paused confirmations remain outside speed");
+        var visibleOnly = day();
+        visibleOnly.refreshRemaining(scanned);
+        visibleOnly.rememberNames(names);
+        visibleOnly.rememberVisibleRemaining(sample(false,scanned));
+        var restored = DeliveryProgress.Day.read(visibleOnly.date,visibleOnly.json());
+        check(restored.confirmLast(A,START+M) && !restored.confirmLast(A,START+2*M)
+                && restored.lastBannerRemaining() == 27 && restored.metrics(START+2*M,false).completed() == 1,
+                "the last directly verified count also drops once when its member is confirmed after restart");
+    }
+
+    private static void recordedThroughInterruptedProvider() throws Exception {
+        var day = day();
+        day.setManualDeparture(40);
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,sample(false,Map.of(A,z(13,null),B,z(5,null),C,z(10,null))),0);
+        var baseline = sample(false,Map.of(A,z(11,null),B,z(5,null),C,z(10,null)));
+        stable(watch,day,baseline,1);
+        check(day.metrics(START+M,false).completed() == 2,"confirmed existing completions precede the interruption");
+        long now = START+2*M, up = 2*M;
+        watch.rootUnavailable(up);
+        var partial = sample(false,Map.of(A,z(9,null),B,z(5,null)));
+        check(watch.precheck(day,partial).contains("11→9건")
+                && watch.observeRetainedCards(day,partial,now+4_000,up+4_000).completed() == 0,
+                "a root gap and a single incomplete sample never record a delivery");
+        var verified = watch.observeRetainedCards(day,partial,now+4_500,up+4_500);
+        check(verified.completed() == 2 && verified.recordedKeys().equals(java.util.Set.of(A))
+                && day.metrics(now+4_500,false).last() == now+4_500,
+                "same verified window and independently stable zone record 11 to 9 despite missing neighbors");
+        var full = sample(false,Map.of(A,z(9,null),B,z(5,null),C,z(10,null)));
+        watch.observe(day,full,now+5_000,up+5_000);
+        watch.observe(day,full,now+5_450,up+5_450);
+        day.rememberVisibleRemaining(full);
+        var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        watch.suspend();
+        stableAt(watch,saved,full,now+8_000);
+        check(saved.metrics(now+8_000,false).completed() == 4 && saved.departure().count() == 40
+                && saved.lastBannerRemaining() == 24
+                && DeliveryProgressDashboard.summary(saved,now+8_000,true).values().get(0).equals("4건")
+                && DeliveryProgressDashboard.summary(saved,now+8_000,false).values().get(0).equals("4건"),
+                "persisted Today and history read four, not the departure minus partial remaining; no repeat");
+        for (boolean expired : new boolean[]{true,false}) {
+            var stopped = day();
+            var pausedWatch = new DeliveryProgress.Watch();
+            stable(pausedWatch,stopped,baseline,0);
+            pausedWatch.rootUnavailable(up);
+            if (!expired) pausedWatch.suspend();
+            long delay = expired ? 6_001 : 4_500;
+            pausedWatch.observe(stopped,full,now+delay,up+delay);
+            pausedWatch.observe(stopped,full,now+delay+500,up+delay+500);
+            check(stopped.metrics(now+delay+500,false).completed() == 0,
+                    "an expired root gap or an actual app/window exit cannot backfill unseen deliveries");
+        }
+    }
+
+    private static void deletedDayStartsAsPartial() throws Exception {
+        var erased = DeliveryProgress.Day.afterDeletion(DeliveryProgress.date(START));
+        var afterRestart = DeliveryProgress.Day.read(erased.date,new JSONObject(erased.json().toString()));
+        check(!afterRestart.detected() && !afterRestart.paused() && afterRestart.lastBannerRemaining() == null
+                && !DeliveryProgressDashboard.hasDisplayRecord(afterRestart)
+                && !DeliveryProgressDashboard.period(List.of(afterRestart),START).hasRecord(),
+                "the day's atomic replacement has no records, calendar marker, banner count or period sample after restart");
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,afterRestart,route(9,9),0);
+        check(afterRestart.partial() && !afterRestart.hasFirstDelivery()
+                && !afterRestart.offerInitialSweep(new DeliveryZoneSweep.Result(Map.of(A,z(9,9)),true),START),
+                "a restarted full-looking viewport is a new partial baseline, not a departure or previous completion");
+        stable(watch,afterRestart,route(8,9),1);
+        check(afterRestart.metrics(START+M,false).completed() == 1
+                && afterRestart.metrics(START+M,false).first() == START+M && afterRestart.partial(),
+                "only a new observable delivery after deletion enters the fresh partial record");
+    }
+
+    private static void freeBannerPlacement() {
+        var screen = DeliveryProgressPlacement.screenBounds(VIEW,6);
+        var initial = DeliveryProgressPlacement.bannerBounds(VIEW,196,729,6);
+        var upper = DeliveryProgressPlacement.anchored(screen,initial,150,48,1,30);
+        check(upper.left() == 6 && upper.top() == 30 && upper.top() < initial.top(),
+                "the saved anchor can reach the safe area above the delivery list");
+        var compact = DeliveryProgressPlacement.anchored(screen,initial,150,48,246,740);
+        var expanded = DeliveryProgressPlacement.anchored(screen,initial,326,360,246,740);
+        check(expanded.top() < compact.top() && expanded.right() <= screen.right()
+                && expanded.bottom() <= screen.bottom()
+                && DeliveryProgressPlacement.anchored(screen,initial,150,48,246,740).equals(compact),
+                "expansion clamps inward without moving the compact anchor");
+        check(DeliveryProgressPlacement.listViewport(440,165,8,720) == 267
+                && DeliveryProgressPlacement.listViewport(440,165,8,144) == 144
+                && DeliveryProgressText.outside(24L).compact().equals("마지막 확인 24건")
+                && DeliveryProgressText.outside(null).expandedDetails().isEmpty(),
+                "only the rows are capped and outside mode never invents a remaining count");
+        check(DeliveryProgressPlacement.isInsetDialog(VIEW,box(40,260,360,520))
+                && !DeliveryProgressPlacement.isInsetDialog(VIEW,VIEW),
+                "inset dialogs are distinguishable from a full-screen window replacement");
     }
 
     private static void safeSweepFallback() {

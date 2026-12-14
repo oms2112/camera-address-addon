@@ -83,6 +83,13 @@ final class DeliveryProgressPlacement {
         return (active || focused) && coversDelivery(delivery, other);
     }
 
+    static boolean isInsetDialog(DeliveryProgressReader.Box screen,DeliveryProgressReader.Box other) {
+        return other.width() > 0 && other.height() > 0
+                && other.left() >= screen.left() && other.top() >= screen.top()
+                && other.right() <= screen.right() && other.bottom() <= screen.bottom()
+                && (long)other.width()*other.height()*5 < (long)screen.width()*screen.height()*4;
+    }
+
     /** Keep the banner above the middle of the screen when footer labels are not exposed. */
     static int compactFallbackBottom(DeliveryProgressReader.Box screen, int headerBottom) {
         int mid = screen.top() + screen.height() / 2;
@@ -99,6 +106,21 @@ final class DeliveryProgressPlacement {
 
     static DeliveryProgressReader.Box bannerBounds(DeliveryProgressReader.Box screen,int headerBottom,int controlsTop,int gap) {
         return safe(screen,headerBottom,controlsTop >= 0 ? controlsTop : compactFallbackBottom(screen,headerBottom),gap);
+    }
+
+    static DeliveryProgressReader.Box screenBounds(DeliveryProgressReader.Box screen,int gap) {
+        return safe(screen,screen.top(),screen.bottom(),gap);
+    }
+
+    /** Use the delivery gap as the initial anchor, not as a limit on dragging or expansion. */
+    static DeliveryProgressReader.Box anchored(DeliveryProgressReader.Box screen,DeliveryProgressReader.Box initial,
+                                              int width,int height,Integer savedX,Integer savedY) {
+        Integer firstY = savedY != null ? savedY : initial == null ? null : initial.top();
+        return place(screen,width,height,savedX,firstY);
+    }
+
+    static int listViewport(int bodyHeight,int fixedHeight,int margin,int contentHeight) {
+        return Math.max(0,Math.min(contentHeight,bodyHeight-fixedHeight-margin));
     }
 
     static boolean canExpand(DeliveryProgressReader.Box safe,int headerHeight,int minDetailHeight) {
