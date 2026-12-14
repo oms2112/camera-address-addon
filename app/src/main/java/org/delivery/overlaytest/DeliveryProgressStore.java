@@ -61,12 +61,16 @@ final class DeliveryProgressStore {
     DeliveryZoneSweep.Result latestSweep(LocalDate date) { return day(date).sweepSnapshot(); }
 
     boolean confirmLastZone(LocalDate date,String key,long now) {
+        return resolveLastZone(date,key,true,now);
+    }
+
+    boolean resolveLastZone(LocalDate date,String key,boolean delivered,long now) {
         var day = today(now);
         if (!day.date.equals(date) || !day.canConfirmLast(key)) return false;
         // Publish to both screens only after the changed record is durably written.
         try {
             var candidate = DeliveryProgress.Day.read(date,day.json());
-            if (!candidate.confirmLast(key,now)) return false;
+            if (!(delivered ? candidate.confirmLast(key,now) : candidate.discardLast(key,now))) return false;
             writeDay(candidate);
             if (!saveError) { current = candidate; return true; }
         } catch (Exception failed) { saveError = true; }

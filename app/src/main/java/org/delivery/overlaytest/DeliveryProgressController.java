@@ -102,13 +102,16 @@ final class DeliveryProgressController {
 
     private void resolveAdditional(LocalDate offeredDate,String key,int count,boolean delivered) {
         long now = System.currentTimeMillis();
+        boolean missing = !lastVisibleZoneKeys.contains(key);
         if (!deliveryPage || !lastReviewAllowed || sweep != null || manualScan != null || requestedUntil != 0
-                || manualStartUntil != 0 || !DeliveryProgress.date(now).equals(offeredDate)) {
+                || manualStartUntil != 0 || count == 0 && !missing || !DeliveryProgress.date(now).equals(offeredDate)) {
             Toast.makeText(service,"구역 상태가 바뀌었어요. 목록을 다시 확인해 주세요.",Toast.LENGTH_SHORT).show();
             return;
         }
         var before = store.today(now).metrics(now,false);
-        if (!store.resolveAdditional(offeredDate,key,count,!lastVisibleZoneKeys.contains(key),delivered,now)) {
+        boolean stored = count == 0 ? store.resolveLastZone(offeredDate,key,delivered,now)
+                : store.resolveAdditional(offeredDate,key,count,missing,delivered,now);
+        if (!stored) {
             Toast.makeText(service,store.saveError() ? "저장하지 못했어요. 다시 시도해 주세요."
                     : "이미 처리했거나 수량이 바뀌었어요.",Toast.LENGTH_SHORT).show();
             return;
@@ -769,6 +772,7 @@ final class DeliveryProgressController {
                         canReviewLast,selections == 1 ? selectedKey : null,now);
                 return;
             }
+            lastRefresh = day.currentSweep(lastRefresh);
             if (lastRefresh != null) {
                 if (result.stable() || !result.recordedKeys().isEmpty()) {
                     var confirmed = result.sample().zones();
@@ -1035,6 +1039,7 @@ final class DeliveryProgressController {
     private void showWhileLoading(DeliveryProgress.Day day,DeliveryProgressReader.Reading reading,
                                   DeliveryProgressReader.Box viewport,Map<String,DeliveryProgress.Zone> observed,
                                   boolean reviewable,String selected,long now) {
+        lastRefresh = day.currentSweep(lastRefresh);
         if (lastRefresh != null && !lastRefresh.zones().isEmpty()) {
             showTracked(DeliveryProgressText.refreshed(lastRefresh,day,now,false),day,reading,viewport,
                     lastRefresh.zones(),lastRefresh.entire(),false,observed,reviewable,selected,now);

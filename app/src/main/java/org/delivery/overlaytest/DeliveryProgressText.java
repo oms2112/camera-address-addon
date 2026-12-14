@@ -64,6 +64,7 @@ final class DeliveryProgressText {
         order.addAll(day.zoneNames().keySet());
         var rows = new ArrayList<ZoneRow>();
         for (String key : order) {
+            if (day.discardedLast(key)) continue;
             var name = day.zoneNames().get(key);
             var zone = day.zone(key);
             if (name == null || zone == null) continue;
@@ -222,6 +223,7 @@ final class DeliveryProgressText {
     }
 
     static Banner manualFinished(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now, boolean current) {
+        result = day.currentSweep(result);
         var original = refreshed(result,day,now,current);
         if (result.zones().isEmpty()) return original;
         var details = new ArrayList<>(original.details());
@@ -251,6 +253,7 @@ final class DeliveryProgressText {
     }
 
     static Banner refreshed(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now, boolean current) {
+        result = day.currentSweep(result);
         if (result.zones().isEmpty()) {
             String title = "구역을 읽지 못했어요 · 다시 갱신";
             return new Banner(State.WAITING, title, List.of(title, "배달완료 화면 확인 · 읽은 구역 0개"),

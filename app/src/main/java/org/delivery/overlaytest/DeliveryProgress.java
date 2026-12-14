@@ -198,6 +198,7 @@ final class DeliveryProgress {
         private final List<Break> breaks = new ArrayList<>();
         private final Map<String,String> zoneNames = new LinkedHashMap<>();
         private final Set<String> driverClosed = new HashSet<>();
+        private final Set<String> discardedLast = new HashSet<>();
         private final Map<String,Additional> additional = new LinkedHashMap<>();
         private int additionalCompleted;
         private DeliveryZoneSweep.Result sweepSnapshot;
@@ -223,11 +224,13 @@ final class DeliveryProgress {
         Long lastBannerRemaining() {
             if (!additional.isEmpty()) return additionalRemaining();
             if (followupMode()) return 0L;
-            return sweepSnapshot == null ? lastVisibleRemaining : Long.valueOf(sweepSnapshot.remaining());
+            var liveSweep = currentSweep(sweepSnapshot);
+            return liveSweep == null ? lastVisibleRemaining : Long.valueOf(liveSweep.remaining());
         }
         Map<String,Zone> lastBannerZones() {
             if (followupMode()) return Map.of(); // Historical sweep is diagnostic only after completion.
-            if (sweepSnapshot != null) return sweepSnapshot.zones();
+            var liveSweep = currentSweep(sweepSnapshot);
+            if (liveSweep != null) return liveSweep.zones();
             var scoped = new LinkedHashMap<String,Zone>();
             zones.forEach((key,zone) -> { if (lastVisibleKeys.contains(key)) scoped.put(key,zone); });
             return Collections.unmodifiableMap(scoped);
@@ -336,8 +339,11 @@ final class DeliveryProgress {
             })) measuredInterval++;
             boolean changed = !started;
             if (compare) {
-                for (var entry : sample.zones().entrySet())
+                for (var entry : sample.zones().entrySet()) {
+                    // A stable, directly visible positive card can be new work. An old sweep cannot reopen it.
+                    if (entry.getValue().remaining() > 0) changed |= discardedLast.remove(entry.getKey());
                     changed |= rememberRouteStart(entry.getKey(),entry.getValue(),false);
+                }
                 if (sample.allZones() && sample.zones().values().stream().anyMatch(z -> z.remaining() > 0))
                     changed |= coverRoute(sample.zones().keySet());
             }
@@ -405,7 +411,7 @@ final class DeliveryProgress {
         RouteStart routeStart(String key) { return routeStarts.get(key); }
 
         private boolean rememberRouteStart(String key,Zone zone,boolean sweep) {
-            if (zone.remaining() <= 0 || !key.matches(KEY) || driverClosed.contains(key)) return false;
+            if (zone.remaining() <= 0 || !key.matches(KEY) || driverClosed.contains(key) || discardedLast.contains(key)) return false;
             RouteStart prior = routeStarts.get(key);
             if (prior != null && (prior.fromSweep()
                     || !sweep && zone.remaining() <= prior.count()
@@ -477,7 +483,8 @@ final class DeliveryProgress {
         private SavedCompletion originalCompletion() {
             if (changes.isEmpty()) return null;
             var route = routeProgress(Map.of());
-            if (route.complete()) return new SavedCompletion(route.total()+additionalCompleted,route.referenceOnly());
+            if (route.complete()) return new SavedCompletion(discardedLast.isEmpty() ? route.total()+additionalCompleted
+                    : changes.stream().mapToLong(Change::count).sum(),route.referenceOnly());
             if (hasOriginalRemaining()) return null;
             Integer initial = departure().count();
             boolean exactEligible = !partial && !beganAfterDeletion && initial != null && initial > 0;
@@ -549,7 +556,7 @@ final class DeliveryProgress {
             for (var entry : visible.entrySet()) {
                 String key = entry.getKey();
                 Zone zone = entry.getValue();
-                if (!zones.containsKey(key) || zone.remaining() == 0 || driverClosed.contains(key)
+                if (!zones.containsKey(key) || zone.remaining() == 0 || driverClosed.contains(key) || discardedLast.contains(key)
                         || comparedZones.size() >= 100) continue;
                 if (comparedZones.putIfAbsent(key,zone) == null) changed = true;
             }
@@ -575,7 +582,34 @@ final class DeliveryProgress {
 
         boolean canConfirmLast(String key) {
             Zone zone = zones.get(key);
-            return additional.isEmpty() && zoneNames.containsKey(key) && zone != null && zone.remaining() == 1 && !driverClosed.contains(key);
+            return additional.isEmpty() && zoneNames.containsKey(key) && zone != null && zone.remaining() == 1
+                    && !driverClosed.contains(key) && !discardedLast.contains(key);
+        }
+
+        boolean discardLast(String key,long now) {
+            if (!date(now).equals(date) || !canConfirmLast(key)) return false;
+            var old = zones.get(key);
+            var zero = new Zone(0,old.initial() == null ? null : old.initial()-1);
+            zones.put(key,zero);
+            comparedZones.put(key,zero);
+            discardedLast.add(key);
+            var start = routeStarts.get(key);
+            if (start != null) {
+                if (start.count() <= 1) routeStarts.remove(key);
+                else routeStarts.put(key,new RouteStart(start.count()-1,start.fromSweep(),start.referenceOnly(),start.capturedAfterFirst()));
+            }
+            if (lastVisibleRemaining != null && lastVisibleRemaining > 0 && lastVisibleKeys.contains(key)) lastVisibleRemaining--;
+            if (routeProgress(Map.of()).complete()) finished = true;
+            return true;
+        }
+
+        boolean discardedLast(String key) { return discardedLast.contains(key); }
+        DeliveryZoneSweep.Result currentSweep(DeliveryZoneSweep.Result historic) {
+            if (historic == null || discardedLast.isEmpty() || historic.zones().keySet().stream().noneMatch(discardedLast::contains))
+                return historic;
+            var remaining = new LinkedHashMap<>(historic.zones());
+            remaining.keySet().removeAll(discardedLast);
+            return new DeliveryZoneSweep.Result(remaining,historic.entire());
         }
 
         boolean confirmLast(String key,long now) {
@@ -638,7 +672,7 @@ final class DeliveryProgress {
         boolean refreshRemaining(Map<String, Zone> confirmed) {
             boolean changed = false;
             for (var entry : confirmed.entrySet()) {
-                if (!entry.getKey().matches(KEY)) continue;
+                if (!entry.getKey().matches(KEY) || discardedLast.contains(entry.getKey())) continue;
                 var next = applyDriverConfirmation(entry.getKey(),entry.getValue());
                 var old = zones.get(entry.getKey());
                 if (old != null && old.initial() != null && next.initial() == null && old.initial() >= next.remaining())
@@ -769,6 +803,7 @@ final class DeliveryProgress {
                     .put("lastVisibleRemaining",lastVisibleRemaining).put("lastVisibleKeys",new JSONArray(lastVisibleKeys))
                     .put("beganAfterDeletion",beganAfterDeletion)
                     .put("additional",extra).put("additionalCompleted",additionalCompleted)
+                    .put("discardedLast",new JSONArray(discardedLast))
                     .put("sweepEntire",sweepSnapshot != null && sweepSnapshot.entire()).put("sweepManual",manualSweepSnapshot)
                     .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial)
                     .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture)
@@ -902,6 +937,11 @@ final class DeliveryProgress {
             int extraDone = value.optInt("additionalCompleted",0);
             if (extraDone > 0 && extraDone <= day.changes.stream().mapToLong(Change::count).sum())
                 day.additionalCompleted = extraDone;
+            var discarded = value.optJSONArray("discardedLast");
+            if (discarded != null && discarded.length() <= 100) for (int i=0;i<discarded.length();i++) {
+                String key = discarded.optString(i,"");
+                if (day.zones.containsKey(key) && day.zones.get(key).remaining() == 0) day.discardedLast.add(key);
+            }
             var extra = value.optJSONObject("additional");
             if (extra != null && extra.length() <= 100 && day.originalCompletion() != null) {
                 for (var it = extra.keys(); it.hasNext();) {

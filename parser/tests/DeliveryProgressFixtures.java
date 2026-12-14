@@ -36,6 +36,7 @@ public final class DeliveryProgressFixtures {
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
         followupScanCancellationDoesNotInventDelivery();
+        oldPendingLastCardCanBeDiscardedWithoutACompletion();
         confirmedExtraDeliveryKeepsOriginalDeparture();
         outsideBannerShowsSavedProgressWithoutPolling();
         outsideBannerExpansionFollowsScreenChangesOnly();
@@ -842,6 +843,40 @@ public final class DeliveryProgressFixtures {
         check(after.resolveAdditional(B,1,true,false,START+9*M)
                 && after.metrics(START+9*M,false).equals(baseline) && after.savedCompletion(START+9*M).count() == 11,
                 "backing out and deleting a scan without a visible same-card zero can be explicitly cancelled too");
+    }
+
+    private static void oldPendingLastCardCanBeDiscardedWithoutACompletion() throws Exception {
+        var watch = new DeliveryProgress.Watch();
+        var day = day();
+        day.setManualDeparture(2);
+        stable(watch,day,route(2,2),0);
+        stable(watch,day,route(1,2),1);
+        var seeded = sample(true,Map.of(A,z(1,2),B,z(1,1)));
+        stable(watch,day,seeded,2);
+        var left = sample(true,Map.of(A,z(0,2),B,z(1,1)));
+        stable(watch,day,left,3);
+        day.rememberVisibleRemaining(left);
+        day.rememberNames(Map.of(A,"가상 기존",B,"가상 오스캔"));
+        var historic = new DeliveryZoneSweep.Result(left.zones(),true);
+        day.setSweepSnapshot(historic,true);
+        var empty = sample(false,Map.of(C,z(0,null)));
+        stable(watch,day,empty,4);
+        var before = day.metrics(START+4*M,false);
+        var banner = DeliveryProgressText.overview(day,historic.zones(),true,false,empty.zones(),true,null,START+4*M);
+        check(banner.panel().percent().equals("66%") && banner.panel().detail().equals("남은 1건")
+                && banner.rows().stream().anyMatch(row -> row.key().equals(B) && row.canConfirm())
+                && before.completed() == 2 && day.savedCompletion(START+4*M) == null,
+                "legacy saved row reproduces 2 of 3 despite the generic zero and is offered for manual review only");
+        check(day.discardLast(B,START+5*M) && !day.confirmLast(B,START+5*M) && !day.discardLast(B,START+5*M),
+                "explicit scan cancellation invalidates both repeated review and any later legacy completion attempt");
+        var restored = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        var after = DeliveryProgressText.lastConfirmedOverview(restored,START+5*M);
+        check(restored.metrics(START+5*M,false).equals(before) && restored.departure().count() == 2
+                && restored.lastBannerRemaining() == 0 && restored.sweepSnapshot().remaining() == 1
+                && restored.currentSweep(historic).remaining() == 0 && after.panel().complete()
+                && after.panel().headline().equals("배송 종료 · 2건") && after.rows().stream().noneMatch(row -> row.key().equals(B))
+                && DeliveryProgressText.hideCompletedBanner(true,restored,START+5*M),
+                "after restart the removed scan is not a live residual or completion, while old sweep and all timestamps remain intact");
     }
 
     private static void confirmedExtraDeliveryKeepsOriginalDeparture() throws Exception {
