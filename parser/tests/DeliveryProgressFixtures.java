@@ -26,6 +26,7 @@ public final class DeliveryProgressFixtures {
         swipeGeometryIndependentOfEvents();
         freshWindowStagesDistinguishFilterFromProvider();
         passiveAfterSweepComparison();
+        manualBrowseKeepsOnlyVerifiedZones();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -272,6 +273,68 @@ public final class DeliveryProgressFixtures {
                 && unstable.report(trace::aliasFor).contains("비교 미확정")
                 && !unstable.report(trace::aliasFor).contains("6구역·36건"),
                 "wrong-window, interrupted and unsettled reads are not compared as confirmed data");
+    }
+
+    private static void manualBrowseKeepsOnlyVerifiedZones() {
+        var a = new DeliveryZoneSweep.Entry(A,z(4,null),0);
+        var b = new DeliveryZoneSweep.Entry(B,z(5,null),1);
+        var c = new DeliveryZoneSweep.Entry(C,z(1,null),2);
+        var d = new DeliveryZoneSweep.Entry("d".repeat(64),z(11,null),3);
+        var e = new DeliveryZoneSweep.Entry("e".repeat(64),z(5,null),4);
+        var f = new DeliveryZoneSweep.Entry("f".repeat(64),z(10,null),5);
+        var g = new DeliveryZoneSweep.Entry("1".repeat(64),z(4,null),6);
+        var left = sweepFrame(false,false,-1,a,b,c,d);
+        var right = sweepFrame(false,false,-1,d,e,f,g);
+        var manual = new DeliveryManualZoneScan();
+        check(!manual.observe(left,100) && manual.result().zones().isEmpty(),
+                "starting manual browse does not commit a single transient frame");
+        check(manual.observe(left,500) && manual.result().zones().size() == 4 && manual.result().remaining() == 21,
+                "settled left viewport has four zones and 21 parcels");
+        check(!manual.observe(right,600) && manual.result().remaining() == 21
+                && !manual.observe(sweepFrame(false,false,-1),640) && manual.result().remaining() == 21,
+                "a moving or unreadable viewport leaves the confirmed count unchanged");
+        check(!manual.observe(right,750) && manual.observe(right,1_100)
+                && manual.result().zones().size() == 7 && manual.result().remaining() == 40 && !manual.result().entire(),
+                "21 plus 30 minus the overlapping 11 gives seven distinct zones and 40 parcels, not proven entire");
+        check(!manual.observe(left,1_200) && manual.observe(left,1_600) && manual.result().remaining() == 40,
+                "a manual return neither duplicates left cards nor discards the right cards");
+        var changed = sweepFrame(false,false,-1,new DeliveryZoneSweep.Entry(A,z(3,null),0),b,c,d);
+        check(!manual.observe(changed,1_700) && manual.observe(changed,2_100) && manual.result().remaining() == 39
+                && manual.result().zones().size() == 7, "a revisited identity replaces its quantity only");
+        var invalid = sweepFrame(false,false,-1,a,a);
+        check(!manual.observe(invalid,2_200) && !manual.observe(invalid,2_650) && manual.result().remaining() == 39,
+                "two visible cards with the same identity do not add counts");
+        var indexed = new DeliveryManualZoneScan();
+        var provedLeft = sweepFrame(true,false,7,a,b,c,d);
+        var provedRight = sweepFrame(false,true,7,d,e,f,g);
+        indexed.observe(provedRight,10); indexed.observe(provedRight,450);
+        check(!indexed.result().entire(), "one edge cannot stand for all zones");
+        indexed.observe(provedLeft,550); indexed.observe(provedLeft,900);
+        check(indexed.result().entire() && indexed.result().remaining() == 40,
+                "both independently found indexed edges and each slot prove the entire strip in either order");
+        var missing = new DeliveryManualZoneScan();
+        var gap = sweepFrame(true,false,7,a,b,d);
+        missing.observe(gap,10); missing.observe(gap,450);
+        missing.observe(provedRight,550); missing.observe(provedRight,900);
+        check(!missing.result().entire() && missing.result().zones().size() == 6,
+                "even two edges are only partial when an intervening card was never confirmed");
+        var result = DeliveryManualZoneScan.refreshKnown(indexed.result(),Map.of(A,z(2,null),"2".repeat(64),z(100,null)));
+        check(!result.entire() && result.remaining() == 38 && result.zones().size() == 7,
+                "a closed manual scan can update known quantities but never quietly add a new card");
+        check(DeliveryProgressText.manualFinished(manual.result(),day(),START).compact().contains("확인한 구역 기준")
+                && DeliveryProgressText.manualBrowsing(new DeliveryManualZoneScan().result()).compact().contains("읽기 대기")
+                && !DeliveryProgressText.manualBrowsing(new DeliveryManualZoneScan().result()).compact().contains("0건"),
+                "the banner distinguishes unverified coverage and unavailable counts");
+        var deliveryDay = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,deliveryDay,route(30,30),0);
+        stable(watch,deliveryDay,route(26,30),1);
+        deliveryDay.pause(START+2*M);
+        var metrics = deliveryDay.metrics(START+4*M,true);
+        watch.suspend();
+        deliveryDay.refreshRemaining(manual.result().zones());
+        check(deliveryDay.metrics(START+4*M,true).equals(metrics) && deliveryDay.paused(),
+                "manual totals update remaining only, without adding deliveries or resuming a pause");
     }
 
     private static void safeSweepFallback() {

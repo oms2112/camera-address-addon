@@ -27,11 +27,12 @@ final class DeliveryProgressBanner {
     private LinearLayout window, header, details;
     private ScrollView scroll;
     private TextView compact, detail, zoneTitle, schedule;
-    private TextView refresh;
+    private TextView refresh, manual;
     private final Runnable refreshAction;
     private final Runnable cancelAction;
     private final Runnable diagnosticAction;
     private final Runnable manualDiagnosticAction;
+    private final Runnable manualAction;
     private ImageView arrow;
     private Gauge gauge;
     private GradientDrawable background;
@@ -44,18 +45,21 @@ final class DeliveryProgressBanner {
     private boolean installed;
     private boolean compactOnly;
     private boolean refreshing;
+    private boolean manualBrowsing;
 
     DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction, Runnable diagnosticAction,
-                           Runnable manualDiagnosticAction) {
+                           Runnable manualDiagnosticAction,Runnable manualAction) {
         this.context = context;
         this.refreshAction = refreshAction;
         this.cancelAction = cancelAction;
         this.diagnosticAction = diagnosticAction;
         this.manualDiagnosticAction = manualDiagnosticAction;
+        this.manualAction = manualAction;
         manager = context.getSystemService(WindowManager.class);
     }
 
     void setRefreshing(boolean refreshing) { this.refreshing = refreshing; }
+    void setManualBrowsing(boolean manualBrowsing) { this.manualBrowsing = manualBrowsing; }
 
     void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop) {
         compactOnly = controlsTop < 0;
@@ -110,7 +114,7 @@ final class DeliveryProgressBanner {
         refresh.setGravity(Gravity.CENTER);
         refresh.setContentDescription("배송 현황 갱신");
         refresh.setTypeface(null, android.graphics.Typeface.BOLD);
-        refresh.setOnClickListener(view -> refreshAction.run());
+        refresh.setOnClickListener(view -> { if (manualBrowsing) manualAction.run(); else refreshAction.run(); });
         if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) refresh.setOnLongClickListener(view -> {
             diagnosticAction.run();
             return true;
@@ -180,6 +184,12 @@ final class DeliveryProgressBanner {
         detail.setPadding(0, dp(8), 0, 0);
         detail.setLineSpacing(dp(3), 1f);
         details.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+        manual = label(14, RED);
+        manual.setGravity(Gravity.CENTER_VERTICAL);
+        manual.setMinHeight(dp(48));
+        manual.setTypeface(null, android.graphics.Typeface.BOLD);
+        manual.setOnClickListener(view -> manualAction.run());
+        details.addView(manual,new LinearLayout.LayoutParams(-1,-2));
         if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
             var diagnostic = label(13, RED);
             diagnostic.setText("카드 진단 복사");
@@ -217,8 +227,10 @@ final class DeliveryProgressBanner {
         };
         boolean showGauge = !showDetails && data.state() == DeliveryProgressText.State.ACTIVE;
         String title = showDetails ? data.expandedTitle() : data.compact();
+        String refreshLabel = manualBrowsing ? "끝내기" : "갱신";
+        int refreshWidth = manualBrowsing ? Math.max(dp(52), (int)Math.ceil(refresh.getPaint().measureText(refreshLabel))+dp(12)) : dp(52);
         int needed = Math.max(dp(146), (int) Math.ceil(compact.getPaint().measureText(title))
-                + dp((showGauge ? 70 : 54) - (compactOnly ? 18 : 0) + 52));
+                + dp((showGauge ? 70 : 54) - (compactOnly ? 18 : 0)) + refreshWidth);
         int width = Math.min(safe.width(), showDetails ? dp(326) : needed);
         header.getLayoutParams().height = Math.min(headerHeight, safe.height());
         background.setColor(showDetails ? 0xFFFFFFFF : 0xF2FFFFFF);
@@ -229,6 +241,11 @@ final class DeliveryProgressBanner {
                 : compactOnly ? data.compact() : data.compact() + " · 배너 펼치기");
         header.setClickable(!compactOnly);
         refresh.setEnabled(!refreshing);
+        refresh.setText(refreshLabel);
+        refresh.setContentDescription(manualBrowsing ? "수동 구역 훑기 끝내기" : "배송 현황 갱신");
+        refresh.getLayoutParams().width = refreshWidth;
+        manual.setVisibility(refreshing ? View.GONE : View.VISIBLE);
+        manual.setText(manualBrowsing ? "수동 훑기 끝내기" : "수동으로 구역 훑기");
         arrow.setVisibility(compactOnly ? View.GONE : View.VISIBLE);
         arrow.setColorFilter(color);
         arrow.setRotation(showDetails ? 180 : 0);

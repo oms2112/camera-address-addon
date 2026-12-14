@@ -43,6 +43,24 @@ final class DeliveryProgressText {
                 null, "", "", "", null);
     }
 
+    static Banner manualBrowsing(DeliveryZoneSweep.Result result) {
+        String progress = result.zones().isEmpty() ? "구역 읽기 대기"
+                : "확인한 구역 기준 · " + result.zones().size() + "구역 · 남은 " + orders(result.remaining());
+        String compact = result.zones().isEmpty() ? "수동 훑기 · 읽기 대기" : "훑기 · " + orders(result.remaining());
+        return new Banner(State.WAITING,compact,List.of(progress,"위의 카드 줄을 손으로 밀고, 숫자가 바뀔 때까지 잠깐 멈춰 주세요."),
+                null,"","","",null);
+    }
+
+    static Banner manualFinished(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now) {
+        var original = refreshed(result,day,now);
+        if (result.zones().isEmpty()) return original;
+        var details = new ArrayList<>(original.details());
+        if (!result.entire()) details.set(0,(day.paused() ? "일시정지 · " : "")
+                + "확인한 구역 기준 · 남은 " + orders(result.remaining()));
+        details.set(1,"수동 훑기 · " + result.zones().size() + "개 구역 확인");
+        return new Banner(original.state(),details.get(0),List.copyOf(details),null,"","","",null);
+    }
+
     static Banner refreshed(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now) {
         if (result.zones().isEmpty()) {
             String title = "구역을 읽지 못했어요 · 다시 갱신";

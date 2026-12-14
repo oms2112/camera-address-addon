@@ -37,6 +37,12 @@ final class DeliveryProgressController {
     private DeliveryProgressReader.Reconciliation evidence;
     private DeliveryZoneSweep sweep;
     private DeliveryZoneSweep.Result lastRefresh;
+    private boolean lastRefreshManual;
+    private DeliveryManualZoneScan manualScan;
+    private LocalDate manualDay;
+    private long manualStartUntil;
+    private boolean manualEndRequested;
+    private final Runnable manualTimeout = this::finishManualScan;
     private DeliveryZoneSweep.Frame pendingFrame;
     private DeliverySwipeProbe.Snapshot pendingGeometry;
     private long pendingGeometrySince;
@@ -68,23 +74,61 @@ final class DeliveryProgressController {
     DeliveryProgressController(DeliveryService service) {
         this.service = service;
         banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted,
-                this::requestCardDiagnostic, this::prepareManualProbe);
+                this::requestCardDiagnostic, this::prepareManualProbe, this::manualAction);
         store = DeliveryProgressStore.get(service);
     }
 
     void requestRefresh() {
-        if (sweep != null) return;
+        if (sweep != null || manualScan != null || manualStartUntil != 0) return;
         requestedUntil = SystemClock.elapsedRealtime() + 5_000;
         service.requestDeliveryRead();
     }
 
-    void cancelRequestedRefresh() { requestedUntil = 0; }
+    void cancelRequestedRefresh() { requestedUntil = manualStartUntil = 0; }
+
+    private void manualAction() {
+        if (!deliveryPage || sweep != null) return;
+        if (manualScan != null) {
+            manualEndRequested = true;
+            service.cancelDeliveryTimeout(manualTimeout);
+            service.postDeliveryTimeout(manualTimeout,950);
+        } else {
+            requestedUntil = 0;
+            manualStartUntil = SystemClock.elapsedRealtime()+3_000;
+        }
+        service.requestDeliveryRead();
+    }
+
+    private void finishManualScan() {
+        if (manualScan == null) return;
+        var result = manualScan.result();
+        var sourceDay = manualDay;
+        manualScan = null;
+        manualDay = null;
+        manualEndRequested = false;
+        manualStartUntil = 0;
+        service.cancelDeliveryTimeout(manualTimeout);
+        banner.setManualBrowsing(false);
+        watch.suspend();
+        if (!result.zones().isEmpty() && sourceDay != null) {
+            var day = store.today(System.currentTimeMillis());
+            if (sourceDay.equals(day.date)) {
+                lastRefresh = result;
+                lastRefreshManual = true;
+                if (day.refreshRemaining(result.zones())) store.save(day);
+                store.setLatestSweep(day.date,result);
+            }
+        }
+        service.requestDeliveryRead();
+    }
 
     void userInteracted() {
         finishSweep(false,"사용자 터치로 중단");
     }
 
     void onDeliveryClick() {
+        manualStartUntil = 0;
+        finishManualScan();
         if (passiveComparison != null) passiveComparison.interrupt("기사앱 클릭 감지",SystemClock.elapsedRealtime());
         finishSweep(false,"기사앱 클릭 이벤트로 중단 · 입력 주체 미확인");
     }
@@ -97,7 +141,7 @@ final class DeliveryProgressController {
     }
 
     private void prepareManualProbe() {
-        if (!"parser-staging".equals(BuildConfig.PARSER_RULES_REF) || !deliveryPage || sweep != null) return;
+        if (!"parser-staging".equals(BuildConfig.PARSER_RULES_REF) || !deliveryPage || sweep != null || manualScan != null) return;
         manualPrepareUntil = SystemClock.elapsedRealtime()+2_500;
         manualCaptureUntil = 0;
         manualProbe = null;
@@ -153,6 +197,8 @@ final class DeliveryProgressController {
     }
 
     private void deliveryHidden() {
+        manualStartUntil = 0;
+        finishManualScan();
         if (passiveComparison != null) passiveComparison.interrupt("배달완료 화면 이탈",SystemClock.elapsedRealtime());
         manualPrepareUntil = manualCaptureUntil = 0;
         lastWindowRead = null;
@@ -226,7 +272,10 @@ final class DeliveryProgressController {
         if (root.getWindowId() != currentWindow || !today.equals(date)) {
             leave();
             currentWindow = root.getWindowId();
-            if (!today.equals(date)) lastRefresh = null;
+            if (!today.equals(date)) {
+                lastRefresh = null;
+                lastRefreshManual = false;
+            }
             date = today;
         }
         if (deliveryPage && definitelyNotDelivery && pendingMove == null) deliveryHidden();
@@ -280,12 +329,17 @@ final class DeliveryProgressController {
                     awaitMissingMoveFrame(uptime,"이동 후 배달완료 화면 노드 미확인");
                     return;
                 }
+                if (manualScan != null && !definitelyNotDelivery) {
+                    manualScan.observe(emptyManualFrame(),uptime);
+                    return;
+                }
                 deliveryHidden();
                 evidence = null;
                 return;
             }
             var day = store.today(now);
-            observeReconciliation(day, DeliveryProgressReader.reconciliation(tree), uptime);
+            if (manualScan == null && manualStartUntil == 0)
+                observeReconciliation(day, DeliveryProgressReader.reconciliation(tree), uptime);
             if (definitelyNotDelivery && pendingMove == null) {
                 deliveryHidden();
                 return;
@@ -307,6 +361,12 @@ final class DeliveryProgressController {
                         awaitMissingMoveFrame(uptime,key == null ? "이동 후 구역 키 확인 실패" : "이동 후 동일 구역 키 충돌");
                         return;
                     }
+                    if (manualScan != null) {
+                        manualScan.observe(emptyManualFrame(),uptime);
+                        banner.show(DeliveryProgressText.manualBrowsing(manualScan.result()),viewport,
+                                reading.headerBottom(),reading.controlsTop());
+                        return;
+                    }
                     deliveryHidden();
                     return;
                 }
@@ -315,7 +375,7 @@ final class DeliveryProgressController {
             var sample = new DeliveryProgress.Sample(keys, reading.allZones() && !reader.missingNodes, reading.explicitZero());
             boolean comparePassive = sweep == null && passiveComparison != null && passiveComparison.capturing(uptime);
             boolean needGeometry = sweep != null || requestedUntil != 0 || manualPrepareUntil != 0 || manualCaptureUntil != 0
-                    || comparePassive;
+                    || comparePassive || manualScan != null || manualStartUntil != 0;
             var band = needGeometry ? DeliveryProgressReader.diagnosticBand(tree,viewport) : null;
             var geometry = needGeometry ? geometry(band,reading.cards(),keys.keySet()) : null;
             if (auditWindow) {
@@ -341,6 +401,29 @@ final class DeliveryProgressController {
                 copyCardDiagnostic(reader,tree,viewport,trace,reading,keys.size(),sum,
                         keys.isEmpty() ? "묶인 카드 없음" : "현재 화면 집계 입력 통과");
             }
+            if (sweep == null && manualStartUntil != 0) {
+                if (uptime > manualStartUntil) manualStartUntil = 0;
+                else if (reading.headerBottom() >= 0) {
+                    manualStartUntil = 0;
+                    manualScan = new DeliveryManualZoneScan();
+                    manualDay = today;
+                    manualEndRequested = false;
+                    manualPrepareUntil = manualCaptureUntil = 0;
+                    watch.suspend();
+                    banner.setManualBrowsing(true);
+                    service.postDeliveryTimeout(manualTimeout,120_000);
+                }
+            }
+            if (manualScan != null) {
+                boolean settled = manualScan.observe(manualFrame(root,reading,viewport,sample,band),uptime);
+                var result = manualScan.result();
+                if (manualEndRequested && settled) {
+                    finishManualScan();
+                    banner.show(DeliveryProgressText.manualFinished(result,day,now),viewport,
+                            reading.headerBottom(),reading.controlsTop());
+                } else banner.show(DeliveryProgressText.manualBrowsing(result),viewport,reading.headerBottom(),reading.controlsTop());
+                return;
+            }
             if (sweep == null && requestedUntil != 0) {
                 boolean requested = uptime <= requestedUntil;
                 requestedUntil = 0;
@@ -348,6 +431,7 @@ final class DeliveryProgressController {
                     if (guardTouches(viewport)) {
                         sweep = new DeliveryZoneSweep();
                         lastRefresh = null;
+                        lastRefreshManual = false;
                         pendingFrame = null;
                         pendingGeometry = null;
                         geometryRetries.clear();
@@ -368,6 +452,7 @@ final class DeliveryProgressController {
                         service.postDeliveryTimeout(expireSweep, SWEEP_LIMIT_MS);
                     } else {
                         lastRefresh = new DeliveryZoneSweep.Result(keys,false);
+                        lastRefreshManual = false;
                         store.setLatestSweep(today,lastRefresh);
                     }
                 }
@@ -391,12 +476,15 @@ final class DeliveryProgressController {
             if (result.changed()) store.save(day);
             if (lastRefresh != null) {
                 if (result.stable()) {
-                    var updated = lastRefresh.visibleUpdate(result.sample().zones());
+                    var updated = lastRefreshManual
+                            ? DeliveryManualZoneScan.refreshKnown(lastRefresh,result.sample().zones())
+                            : lastRefresh.visibleUpdate(result.sample().zones());
                     if (updated != null && updated != lastRefresh) store.setLatestSweep(day.date,updated);
                     lastRefresh = updated;
                 }
                 if (lastRefresh != null && reading.headerBottom() >= 0) {
-                    banner.show(DeliveryProgressText.refreshed(lastRefresh,day,now), viewport,
+                    banner.show(lastRefreshManual ? DeliveryProgressText.manualFinished(lastRefresh,day,now)
+                                    : DeliveryProgressText.refreshed(lastRefresh,day,now), viewport,
                             reading.headerBottom(), reading.controlsTop());
                     return;
                 }
@@ -425,6 +513,28 @@ final class DeliveryProgressController {
         }
     }
 
+    private static DeliveryZoneSweep.Frame emptyManualFrame() {
+        return new DeliveryZoneSweep.Frame(List.of(),false,false,-1);
+    }
+
+    private static DeliveryZoneSweep.Frame manualFrame(AccessibilityNodeInfo root, DeliveryProgressReader.Reading reading,
+            DeliveryProgressReader.Box viewport,DeliveryProgress.Sample sample,DeliveryProgressReader.Box band) {
+        if (sample.zones().isEmpty() || reading.headerBottom() < 0) return emptyManualFrame();
+        var entries = new ArrayList<DeliveryZoneSweep.Entry>();
+        var keys = sample.zones().keySet().iterator();
+        for (var card : reading.cards()) if (keys.hasNext()) {
+            String key = keys.next();
+            entries.add(new DeliveryZoneSweep.Entry(key,sample.zones().get(key),card.column()));
+        }
+        if (sample.allZones()) return new DeliveryZoneSweep.Frame(entries,true,true,entries.size());
+        // Only metadata is read; a manual session never calls performAction or dispatchGesture.
+        var target = band == null ? null : findTarget(root,reading,viewport,band,0);
+        if (target == null) return new DeliveryZoneSweep.Frame(entries,false,false,-1);
+        try {
+            return new DeliveryZoneSweep.Frame(entries,target.leftEdge(reading.cards()),target.rightEdge(reading.cards()),target.columns());
+        } finally { target.node().recycle(); }
+    }
+
     private DeliverySwipeProbe.Snapshot auditGeometry(List<DeliveryProgressReader.Card> cards,
             DeliveryProgressReader.Box band,LocalDate today) {
         var spots = new ArrayList<DeliverySwipeProbe.Spot>();
@@ -448,6 +558,10 @@ final class DeliveryProgressController {
             String commit = BuildConfig.SOURCE_COMMIT;
             String build = BuildConfig.VERSION_NAME + " · " + commit.substring(0,Math.min(7,commit.length()));
             var report = audit.report(build,band != null,trace,reading,sum,accepted,state);
+            var manualResult = manualScan != null ? manualScan.result() : lastRefreshManual ? lastRefresh : null;
+            if (manualResult != null && !manualResult.zones().isEmpty())
+                report += "\n\n수동 구역 훑기 · " + (manualResult.entire() ? "전체 확인" : "확인한 구역 기준")
+                        + " · " + manualResult.zones().size() + "구역 · 남은 " + manualResult.remaining() + "건";
             if (motionTrace != null) report += "\n\n" + motionTrace.summary();
             if (passiveComparison != null && motionTrace != null)
                 report += "\n\n" + passiveComparison.report(motionTrace::aliasFor);
