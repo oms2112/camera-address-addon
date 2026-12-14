@@ -45,6 +45,8 @@ final class DeliveryZoneSweep {
             String request = "대기", decision = "대기";
             int afterCount = -1, afterTotal, added, cumulativeCount;
             long cumulativeTotal;
+            DeliverySwipeProbe.Trial probe;
+            int geometryTolerance;
 
             Step(int index, Move direction,String method,Frame frame) {
                 this.index = index;
@@ -79,7 +81,8 @@ final class DeliveryZoneSweep {
                         + " · 추가 " + added + "개 · 누적 " + cumulativeCount + "개·" + cumulativeTotal + "건"
                         + "\n구역 순서 " + beforeOrder + " → " + afterOrder + " · 새 구역 " + added + "개"
                         + swipePath
-                        + "\n새 조회 " + freshReads + "회 / 빈 응답 " + emptyReads + "회 / 같은 카드 " + repeatedReads + "회 · " + decision;
+                        + "\n새 조회 " + freshReads + "회 / 빈 응답 " + emptyReads + "회 / 같은 카드 " + repeatedReads + "회 · " + decision
+                        + (probe == null ? "" : probe.format(MotionTrace.this::aliasFor,geometryTolerance));
             }
         }
 
@@ -119,9 +122,10 @@ final class DeliveryZoneSweep {
         }
 
         private String aliasOrder(Frame frame) {
-            return String.join("·",frame.keys().stream()
-                    .map(key -> aliases.computeIfAbsent(key, ignored -> alias(aliases.size()))).toList());
+            return String.join("·",frame.keys().stream().map(this::aliasFor).toList());
         }
+
+        String aliasFor(String key) { return aliases.computeIfAbsent(key, ignored -> alias(aliases.size())); }
 
         private static String alias(int index) {
             StringBuilder result = new StringBuilder();

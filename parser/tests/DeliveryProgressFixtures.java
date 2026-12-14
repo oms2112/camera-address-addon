@@ -23,6 +23,7 @@ public final class DeliveryProgressFixtures {
         safeSweepFallback();
         delayedRereadAfterCardSwipe();
         sweepIdentityAndQuantitiesAreIndependent();
+        swipeGeometryIndependentOfEvents();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -132,6 +133,53 @@ public final class DeliveryProgressFixtures {
         var updated = stale.result().visibleUpdate(Map.of(A,z(1,null)));
         check(updated.zones().size() == 4 && !updated.entire() && updated.remaining() == 18,
                 "a known partial page updates by ID without inflating or claiming full coverage");
+    }
+
+    private static void swipeGeometryIndependentOfEvents() {
+        var band = box(0,70,410,155);
+        var source = box(0,72,410,152);
+        var parent = box(0,20,410,720);
+        check(DeliverySwipeProbe.source(band,null,false) == DeliverySwipeProbe.Source.MISSING
+                && DeliverySwipeProbe.source(band,source,true) == DeliverySwipeProbe.Source.STRIP
+                && DeliverySwipeProbe.source(band,parent,true) == DeliverySwipeProbe.Source.CONTAINER
+                && DeliverySwipeProbe.source(band,box(0,200,410,700),true) == DeliverySwipeProbe.Source.OTHER
+                && DeliverySwipeProbe.source(band,source,false) == DeliverySwipeProbe.Source.OTHER_OWNER,
+                "only a bounded strip source is trusted for a reported edge");
+        var absent = new DeliverySwipeProbe.Event(DeliverySwipeProbe.Source.MISSING,null,0,0,-1,null);
+        var zero = new DeliverySwipeProbe.Event(DeliverySwipeProbe.Source.STRIP,source,0,500,0,0);
+        var horizontal = new DeliverySwipeProbe.Event(DeliverySwipeProbe.Source.CONTAINER,parent,195,500,40,0);
+        check(absent.format().contains("x 미제공 / 최대 x 미제공 / Δx 미제공")
+                && zero.format().contains("x 0 / 최대 x 500 / Δx 0px")
+                && horizontal.format().contains("Δx 40px"),"unreported horizontal fields are not rendered as zero");
+        var before = new DeliverySwipeProbe.Snapshot(band,List.of(
+                new DeliverySwipeProbe.Spot(A,box(40,77,118,148)),
+                new DeliverySwipeProbe.Spot(B,box(137,77,215,148)),
+                new DeliverySwipeProbe.Spot(C,box(234,77,312,148))));
+        var moved = new DeliverySwipeProbe.Snapshot(band,List.of(
+                new DeliverySwipeProbe.Spot(A,box(12,77,90,148)),
+                new DeliverySwipeProbe.Spot(B,box(109,77,187,148)),
+                new DeliverySwipeProbe.Spot(C,box(206,77,284,148))));
+        var relayout = new DeliverySwipeProbe.Snapshot(band,List.of(
+                new DeliverySwipeProbe.Spot(A,box(12,83,90,154)),
+                new DeliverySwipeProbe.Spot(B,box(109,83,187,154)),
+                new DeliverySwipeProbe.Spot(C,box(206,83,284,154))));
+        check(before.keys().equals(moved.keys()) && DeliverySwipeProbe.shift(before,moved,4) == -28
+                && DeliverySwipeProbe.movedInDirection(before,moved,DeliveryZoneSweep.Move.RIGHT,4)
+                && !DeliverySwipeProbe.movedInDirection(before,moved,DeliveryZoneSweep.Move.LEFT,4),
+                "the same IDs can translate together in the intended direction without a strip event");
+        check(!DeliverySwipeProbe.movedInDirection(before,before,DeliveryZoneSweep.Move.RIGHT,4)
+                && DeliverySwipeProbe.shift(before,relayout,4) == null
+                && DeliverySwipeProbe.shift(before,new DeliverySwipeProbe.Snapshot(band,moved.spots().subList(0,1)),4) == null,
+                "stationary cards, layout changes and a single matching card cannot trigger a retry");
+        var trial = new DeliverySwipeProbe.Trial(before);
+        var trace = new DeliveryZoneSweep.MotionTrace();
+        trial.event(horizontal);
+        trial.event(absent);
+        trial.observe(moved);
+        String evidence = trial.format(trace::aliasFor,4);
+        check(evidence.contains("A[40,77–118,148]") && evidence.contains("A[12,77–90,148]")
+                && evidence.contains("가로 이동 -28px · 이벤트 2회") && evidence.contains("카드 줄을 포함한 큰 영역")
+                && !evidence.contains(A), "manual and automatic trial output uses only repeatable aliases, coordinates and event fields");
     }
 
     private static void safeSweepFallback() {

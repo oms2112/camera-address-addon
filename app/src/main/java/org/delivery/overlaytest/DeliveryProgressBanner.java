@@ -31,6 +31,7 @@ final class DeliveryProgressBanner {
     private final Runnable refreshAction;
     private final Runnable cancelAction;
     private final Runnable diagnosticAction;
+    private final Runnable manualDiagnosticAction;
     private ImageView arrow;
     private Gauge gauge;
     private GradientDrawable background;
@@ -44,11 +45,13 @@ final class DeliveryProgressBanner {
     private boolean compactOnly;
     private boolean refreshing;
 
-    DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction, Runnable diagnosticAction) {
+    DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction, Runnable diagnosticAction,
+                           Runnable manualDiagnosticAction) {
         this.context = context;
         this.refreshAction = refreshAction;
         this.cancelAction = cancelAction;
         this.diagnosticAction = diagnosticAction;
+        this.manualDiagnosticAction = manualDiagnosticAction;
         manager = context.getSystemService(WindowManager.class);
     }
 
@@ -184,6 +187,10 @@ final class DeliveryProgressBanner {
             diagnostic.setMinHeight(dp(48));
             diagnostic.setTypeface(null, android.graphics.Typeface.BOLD);
             diagnostic.setOnClickListener(view -> diagnosticAction.run());
+            diagnostic.setOnLongClickListener(view -> {
+                manualDiagnosticAction.run();
+                return true;
+            });
             details.addView(diagnostic,new LinearLayout.LayoutParams(-1,-2));
         }
         scroll.addView(details);

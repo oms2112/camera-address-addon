@@ -27,7 +27,7 @@ $source = Join-Path $repo 'app/src/main/java/org/delivery/overlaytest'
 $classes = @('PickupText','PickupRules','PickupRulePatterns','PickupRuleManifest','BatchPickupParser',
     'PickupBatchCommon','PickupRecipientList','PickupImportText','PickupBatch','PickupBatchItem',
     'PickupBatchResult','PickupAddress','PickupRegions','PickupFare','PickupBatchRunState','PickupRuleSignature','PickupCargoDraft','PickupPartyEdit',
-    'PickupDeliveryTable','PickupPhotoImport','DeliveryProgress','DeliveryProgressReader','DeliveryProgressText','DeliveryProgressPlacement','DeliveryProgressDashboard','DeliveryZoneSweep','DeliveryCardDiagnostic')
+    'PickupDeliveryTable','PickupPhotoImport','DeliveryProgress','DeliveryProgressReader','DeliveryProgressText','DeliveryProgressPlacement','DeliveryProgressDashboard','DeliveryZoneSweep','DeliveryCardDiagnostic','DeliverySwipeProbe')
 $production = $classes | ForEach-Object { Join-Path $source "$_.java" }
 $tests = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*Fixtures.java' -File | ForEach-Object FullName)
 $tests += Join-Path $PSScriptRoot 'PickupReviewReplay.java'

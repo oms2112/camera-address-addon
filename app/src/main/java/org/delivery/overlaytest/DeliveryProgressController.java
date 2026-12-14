@@ -38,6 +38,8 @@ final class DeliveryProgressController {
     private DeliveryZoneSweep sweep;
     private DeliveryZoneSweep.Result lastRefresh;
     private DeliveryZoneSweep.Frame pendingFrame;
+    private DeliverySwipeProbe.Snapshot pendingGeometry;
+    private long pendingGeometrySince;
     private long pendingSince, nextFrameAt, deadline, requestedUntil, lastStripMotionAt;
     private int diagnosticWindow = -1;
     private long diagnosticUntil;
@@ -47,6 +49,11 @@ final class DeliveryProgressController {
     private boolean gesturePending;
     private int scrollX = -1, maxScrollX = -1;
     private DeliveryProgressReader.Box scrollBand;
+    private final java.util.Set<GeometryAttempt> geometryRetries = new java.util.HashSet<>();
+    private record GeometryAttempt(DeliveryZoneSweep.Move direction, List<String> order) {}
+    private DeliverySwipeProbe.Trial manualProbe;
+    private long manualPrepareUntil, manualCaptureUntil, manualLastEvent, manualStableSince;
+    private DeliverySwipeProbe.Snapshot manualLastFrame;
     private record PendingMove(DeliveryZoneSweep.Move direction, List<String> before, boolean swipe, boolean requested,
                                DeliveryZoneSweep.MotionTrace.Step step) {}
     private static final long SWEEP_LIMIT_MS = 32_000, EMPTY_LIMIT_MS = 2_800;
@@ -54,7 +61,8 @@ final class DeliveryProgressController {
 
     DeliveryProgressController(DeliveryService service) {
         this.service = service;
-        banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted, this::requestCardDiagnostic);
+        banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted,
+                this::requestCardDiagnostic, this::prepareManualProbe);
         store = DeliveryProgressStore.get(service);
     }
 
@@ -81,6 +89,55 @@ final class DeliveryProgressController {
         service.requestDeliveryRead();
     }
 
+    private void prepareManualProbe() {
+        if (!"parser-staging".equals(BuildConfig.PARSER_RULES_REF) || !deliveryPage || sweep != null) return;
+        manualPrepareUntil = SystemClock.elapsedRealtime()+2_500;
+        manualCaptureUntil = 0;
+        manualProbe = null;
+        service.requestDeliveryRead();
+    }
+
+    private int geometryTolerance() {
+        return Math.max(4,Math.round(service.getResources().getDisplayMetrics().density*3));
+    }
+
+    private static DeliverySwipeProbe.Snapshot geometry(DeliveryProgressReader.Box band,
+            List<DeliveryProgressReader.Card> cards, java.util.Collection<String> keys) {
+        var spots = new ArrayList<DeliverySwipeProbe.Spot>();
+        var ids = keys.iterator();
+        for (var card : cards) if (ids.hasNext()) spots.add(new DeliverySwipeProbe.Spot(ids.next(),card.box()));
+        return new DeliverySwipeProbe.Snapshot(band,spots);
+    }
+
+    private void observeManualProbe(DeliverySwipeProbe.Snapshot frame,long uptime) {
+        if (manualCaptureUntil != 0 && uptime > manualCaptureUntil) manualCaptureUntil = 0;
+        if (manualPrepareUntil != 0 && uptime > manualPrepareUntil) {
+            manualPrepareUntil = 0;
+            Toast.makeText(service,"비교할 상단 카드 줄을 읽지 못했어요.",Toast.LENGTH_SHORT).show();
+        }
+        if (frame.band() == null || frame.spots().isEmpty()) return;
+        if (manualPrepareUntil != 0) {
+            manualPrepareUntil = 0;
+            manualProbe = new DeliverySwipeProbe.Trial(frame);
+            manualCaptureUntil = uptime+15_000;
+            manualLastEvent = uptime;
+            manualStableSince = uptime;
+            manualLastFrame = frame;
+            Toast.makeText(service,"상단 카드 줄을 손으로 한 번 밀어 주세요.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (manualProbe == null || manualCaptureUntil == 0) return;
+        if (!DeliverySwipeProbe.sameGeometry(manualLastFrame,frame,2)) {
+            manualStableSince = uptime;
+            manualLastFrame = frame;
+        }
+        manualProbe.observe(frame);
+        Integer dx = DeliverySwipeProbe.shift(manualProbe.before(),frame,geometryTolerance());
+        if ((!manualProbe.before().keys().equals(frame.keys()) || dx != null && Math.abs(dx) >= geometryTolerance()*2)
+                && uptime-Math.max(manualStableSince,manualLastEvent) >= DeliveryZoneSweep.QUIET_MS)
+            manualCaptureUntil = 0;
+    }
+
     void leave() {
         deliveryHidden();
         currentWindow = -1;
@@ -89,6 +146,7 @@ final class DeliveryProgressController {
     }
 
     private void deliveryHidden() {
+        manualPrepareUntil = manualCaptureUntil = 0;
         diagnosticWindow = -1;
         finishSweep(false,"배달완료 화면 이탈로 중단");
         watch.suspend();
@@ -198,7 +256,12 @@ final class DeliveryProgressController {
                 if (card.selected()) { selections++; selectedKey = key; selectedName = card.name(); schedule = card.schedule(); }
             }
             var sample = new DeliveryProgress.Sample(keys, reading.allZones() && !reader.missingNodes, reading.explicitZero());
+            boolean needGeometry = sweep != null || requestedUntil != 0 || manualPrepareUntil != 0 || manualCaptureUntil != 0;
+            var geometry = needGeometry
+                    ? geometry(DeliveryProgressReader.diagnosticBand(tree,viewport),reading.cards(),keys.keySet()) : null;
+            if (manualPrepareUntil != 0 || manualCaptureUntil != 0) observeManualProbe(geometry,uptime);
             if (diagnosing) {
+                manualCaptureUntil = 0;
                 long sum = keys.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum();
                 copyCardDiagnostic(reader,tree,viewport,trace,reading,keys.size(),sum,
                         keys.isEmpty() ? "묶인 카드 없음" : "현재 화면 집계 입력 통과");
@@ -211,6 +274,10 @@ final class DeliveryProgressController {
                         sweep = new DeliveryZoneSweep();
                         lastRefresh = null;
                         pendingFrame = null;
+                        pendingGeometry = null;
+                        geometryRetries.clear();
+                        manualPrepareUntil = manualCaptureUntil = 0;
+                        manualProbe = null;
                         motionTrace = new DeliveryZoneSweep.MotionTrace();
                         scrollX = maxScrollX = -1;
                         lastStripMotionAt = -1;
@@ -230,7 +297,7 @@ final class DeliveryProgressController {
             if (sweep != null) {
                 // Never send sweep observations into the completion watcher.
                 // A recycled card's selected flag is not evidence of a tap. Guard and click events cancel the sweep.
-                advanceSweep(root, reading, viewport, sample, DeliveryProgressReader.diagnosticBand(tree,viewport),uptime);
+                advanceSweep(root, reading, viewport, sample, geometry,uptime);
                 banner.show(sweep == null ? DeliveryProgressText.refreshed(lastRefresh,day,now)
                                 : DeliveryProgressText.refreshing(sweep.count()),
                         viewport, reading.headerBottom(), reading.controlsTop());
@@ -282,6 +349,10 @@ final class DeliveryProgressController {
             String build = BuildConfig.VERSION_NAME + " · " + commit.substring(0,Math.min(7,commit.length()));
             var report = audit.report(build,band != null,trace,reading,sum,accepted,state);
             if (motionTrace != null) report += "\n\n" + motionTrace.summary();
+            if (manualProbe != null) {
+                var aliases = motionTrace == null ? new DeliveryZoneSweep.MotionTrace() : motionTrace;
+                report += "\n\n수동 스와이프 비교" + manualProbe.format(aliases::aliasFor,geometryTolerance());
+            }
             var clip = ClipData.newPlainText("배송 카드 진단 요약",report);
             var metadata = new PersistableBundle();
             metadata.putBoolean("android.content.extra.IS_SENSITIVE",true);
@@ -359,6 +430,7 @@ final class DeliveryProgressController {
 
     private void awaitMissingMoveFrame(long uptime, String reason) {
         pendingFrame = null;
+        pendingGeometry = null;
         pendingMove.step().emptyReads++;
         if (uptime - nextFrameAt >= DeliveryZoneSweep.POST_MOVE_LIMIT_MS) {
             finishSweep(true,reason);
@@ -379,6 +451,7 @@ final class DeliveryProgressController {
         }
         sweep = null;
         pendingFrame = null;
+        pendingGeometry = null;
         pendingMove = null;
         gesturePending = false;
         scrollBand = null;
@@ -398,7 +471,8 @@ final class DeliveryProgressController {
 
     private void advanceSweep(AccessibilityNodeInfo root, DeliveryProgressReader.Reading reading,
                               DeliveryProgressReader.Box viewport, DeliveryProgress.Sample sample,
-                              DeliveryProgressReader.Box band, long uptime) {
+                              DeliverySwipeProbe.Snapshot geometry, long uptime) {
+        var band = geometry.band();
         if (uptime >= deadline) { finishSweep(true,"전체 갱신 제한 시간"); return; }
         if (gesturePending || uptime < nextFrameAt) return;
         if (sample.zones().isEmpty()) {
@@ -429,6 +503,10 @@ final class DeliveryProgressController {
             boolean atRight = rail != null && rail.right()-last.right() <= last.width()/2;
             var frame = new DeliveryZoneSweep.Frame(entries,left,right,columns,coveredRow,atLeft,atRight);
             if (!frame.samePlacement(pendingFrame)) pendingSince = uptime;
+            if (!DeliverySwipeProbe.sameGeometry(geometry,pendingGeometry,2)) {
+                pendingGeometrySince = uptime;
+                pendingGeometry = geometry;
+            }
             pendingFrame = frame;
             long stableFor = uptime - pendingSince;
             long quietFor = uptime - Math.max(nextFrameAt,lastStripMotionAt);
@@ -436,6 +514,7 @@ final class DeliveryProgressController {
             String endReason = "자동 순회 종료";
             if (pendingMove != null) {
                 var previous = pendingMove;
+                previous.step().probe.observe(geometry);
                 boolean sameCards = previous.before().equals(frame.keys());
                 if (sameCards) previous.step().repeatedReads++;
                 if (sameCards && stableFor >= DeliveryZoneSweep.SETTLE_MS && quietFor >= DeliveryZoneSweep.QUIET_MS)
@@ -463,7 +542,17 @@ final class DeliveryProgressController {
                 }
                 if (!changed && !edge && !previous.swipe()) {
                     previous.step().observed(frame,0,sweep.count(),sweep.remaining(),"같은 카드만 조회 · 가로 스와이프 재시도");
-                    beginSwipe(previous.direction(),frame,reading.cards(),viewport,band,uptime);
+                    beginSwipe(previous.direction(),frame,reading.cards(),viewport,geometry,uptime);
+                    return;
+                }
+                if (!changed && !edge && previous.requested() && previous.swipe()
+                        && uptime-pendingGeometrySince >= DeliveryZoneSweep.SETTLE_MS
+                        && DeliverySwipeProbe.movedInDirection(previous.step().probe.before(),geometry,previous.direction(),geometryTolerance())
+                        && geometryRetries.add(new GeometryAttempt(previous.direction(),frame.keys()))) {
+                    // The row actually traveled even though no new ID is visible yet. Retry once from
+                    // this position. Geometry never adds an ID or proves an endpoint.
+                    previous.step().observed(frame,0,sweep.count(),sweep.remaining(),"같은 구역의 가로 좌표 이동 확인 · 한 번 더 판독 시도");
+                    beginSwipe(previous.direction(),frame,reading.cards(),viewport,geometry,uptime);
                     return;
                 }
                 int added = changed ? sweep.newCards(frame) : 0;
@@ -498,16 +587,18 @@ final class DeliveryProgressController {
                 if (accepted) {
                     motionTrace.nodeAccepted++;
                     var step = motionTrace.start(move,"접근성",frame);
+                    initProbe(step,geometry);
                     step.request = "요청 수락";
                     pendingMove = new PendingMove(move,frame.keys(),false,true,step);
                     pendingFrame = null;
+                    pendingGeometry = null;
                     nextFrameAt = uptime + 500;
                 } else {
                     if (target != null) motionTrace.nodeRejected++;
                     var step = motionTrace.start(move,"접근성",frame);
                     step.request = target != null ? "요청 거부" : "가로 대상 없음";
                     step.observed(frame,0,sweep.count(),sweep.remaining(),"가로 스와이프 재시도");
-                    beginSwipe(move,frame,reading.cards(),viewport,band,uptime);
+                    beginSwipe(move,frame,reading.cards(),viewport,geometry,uptime);
                 }
             }
         } finally {
@@ -516,33 +607,58 @@ final class DeliveryProgressController {
     }
 
     void onStripScroll(AccessibilityEvent event) {
-        if (sweep == null || scrollBand == null || event.getWindowId() != currentWindow) return;
-        motionTrace.windowScrollEvents++;
+        long uptime = SystemClock.elapsedRealtime();
+        boolean automatic = sweep != null && scrollBand != null;
+        boolean manual = sweep == null && manualProbe != null && manualCaptureUntil > uptime;
+        if ((!automatic && !manual) || event.getWindowId() != currentWindow) return;
+        if (automatic) motionTrace.windowScrollEvents++;
+        var band = automatic ? scrollBand : manualProbe.before().band();
         var source = event.getSource();
-        if (source == null) return;
+        DeliveryProgressReader.Box bounds = null;
+        boolean sameOwner = false;
         try {
-            var rect = new Rect();
-            source.getBoundsInScreen(rect);
-            int y = rect.top + rect.height()/2;
-            if (source.getPackageName() != null && DeliveryService.MALPS.contentEquals(source.getPackageName())
-                    && rect.width()*2L >= scrollBand.width() && rect.height() <= scrollBand.height()*3L/2
-                    && y >= scrollBand.top() && y < scrollBand.bottom()) {
-                lastStripMotionAt = SystemClock.elapsedRealtime();
+            if (source != null) {
+                var rect = new Rect();
+                source.getBoundsInScreen(rect);
+                bounds = new DeliveryProgressReader.Box(rect.left,rect.top,rect.right,rect.bottom);
+                sameOwner = source.getWindowId() == currentWindow && source.getPackageName() != null
+                        && DeliveryService.MALPS.contentEquals(source.getPackageName());
+            }
+            var origin = DeliverySwipeProbe.source(band,bounds,sameOwner);
+            if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+                var evidence = new DeliverySwipeProbe.Event(origin,bounds,event.getScrollX(),event.getMaxScrollX(),
+                        Build.VERSION.SDK_INT >= 28 ? event.getScrollDeltaX() : null,
+                        Build.VERSION.SDK_INT >= 28 ? event.getScrollDeltaY() : null);
+                if (manual) {
+                    manualLastEvent = uptime;
+                    manualProbe.event(evidence);
+                } else if (pendingMove != null) pendingMove.step().probe.event(evidence);
+            }
+            if (automatic && origin == DeliverySwipeProbe.Source.STRIP) {
+                lastStripMotionAt = uptime;
                 motionTrace.scrollEvents++;
                 if (event.getMaxScrollX() > 0 && event.getScrollX() >= 0 && event.getScrollX() <= event.getMaxScrollX()) {
                     scrollX = event.getScrollX();
                     maxScrollX = event.getMaxScrollX();
                 } else scrollX = maxScrollX = -1;
             }
-        } finally { source.recycle(); }
+        } finally { if (source != null) source.recycle(); }
+    }
+
+    private void initProbe(DeliveryZoneSweep.MotionTrace.Step step, DeliverySwipeProbe.Snapshot geometry) {
+        step.geometryTolerance = geometryTolerance();
+        step.probe = new DeliverySwipeProbe.Trial(geometry);
     }
 
     private void beginSwipe(DeliveryZoneSweep.Move direction, DeliveryZoneSweep.Frame frame,
                             List<DeliveryProgressReader.Card> cards, DeliveryProgressReader.Box view,
-                            DeliveryProgressReader.Box band, long uptime) {
+                            DeliverySwipeProbe.Snapshot geometry, long uptime) {
+        var band = geometry.band();
         var step = motionTrace.start(direction,"가로 스와이프",frame);
+        initProbe(step,geometry);
         pendingMove = new PendingMove(direction,frame.keys(),true,false,step);
         pendingFrame = null;
+        pendingGeometry = null;
         nextFrameAt = uptime + 450;
         scrollBand = band;
         scrollX = maxScrollX = -1;
