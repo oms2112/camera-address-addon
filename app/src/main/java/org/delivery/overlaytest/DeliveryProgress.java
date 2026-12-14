@@ -34,7 +34,7 @@ final class DeliveryProgress {
             if (zones.size() > 100) throw new IllegalArgumentException("Too many delivery zones");
         }
     }
-    record Change(long at, String key, int count, boolean working, int measuredInterval) {}
+    record Change(long at, String key, int count, boolean working, int measuredInterval, boolean driverConfirmed) {}
     record Break(long from, long to) {}
     record Metrics(long first, long last, long completed, long workingCompleted, long workMs, long breakMs) {
         double rate() { return workMs == 0 ? 0 : workingCompleted * (double) HOUR / workMs; }
@@ -110,6 +110,7 @@ final class DeliveryProgress {
         }
 
         Observation observe(Day day, Sample raw, long now, long uptime) {
+            raw = day.applyDriverConfirmations(raw);
             if (loadingAt >= 0 && uptime-loadingAt > LOADING_GRACE_MS) suspend();
             if (missingAt >= 0 && uptime-missingAt > LAST_CARD_GRACE_MS) suspend();
             if (lastZero != null && uptime-lastZero.at() > LAST_CARD_GRACE_MS) {
@@ -283,6 +284,10 @@ final class DeliveryProgress {
         private final Map<String, Zone> zones = new LinkedHashMap<>();
         private final List<Change> changes = new ArrayList<>();
         private final List<Break> breaks = new ArrayList<>();
+        private final Map<String,String> zoneNames = new LinkedHashMap<>();
+        private final Set<String> driverClosed = new HashSet<>();
+        private DeliveryZoneSweep.Result sweepSnapshot;
+        private boolean manualSweepSnapshot;
         private long pausedAt;
         private boolean started, partial, finished;
         // An old transmission total is retained separately for compatibility, never used as load.
@@ -400,7 +405,7 @@ final class DeliveryProgress {
                     changed = true;
                     if (old != null && old.remaining() > current.remaining() && eligible.contains(key) && !changedInitial) {
                         if (changes.isEmpty() || now >= changes.get(changes.size() - 1).at()) {
-                            changes.add(new Change(now, key, old.remaining() - current.remaining(), !paused(), measuredInterval));
+                            changes.add(new Change(now, key, old.remaining() - current.remaining(), !paused(), measuredInterval,false));
                         } else partial = true;
                     } else if (old == null ? started : changedInitial || old.remaining() != current.remaining()) {
                         partial = true;
@@ -437,12 +442,84 @@ final class DeliveryProgress {
 
         Zone zone(String key) { return zones.get(key); }
 
+        Map<String,String> zoneNames() { return Collections.unmodifiableMap(zoneNames); }
+        boolean driverConfirmed(String key) { return driverClosed.contains(key); }
+        long driverConfirmedCount() { return driverClosed.size(); }
+        long lastDriverConfirmation() {
+            return changes.stream().filter(Change::driverConfirmed).mapToLong(Change::at).max().orElse(0);
+        }
+        boolean rememberNames(Map<String,String> observed) {
+            boolean changed = false;
+            for (var entry : observed.entrySet()) {
+                String name = entry.getValue();
+                if (!zones.containsKey(entry.getKey()) || name == null || name.isBlank() || name.length() > 52) continue;
+                changed |= !name.equals(zoneNames.put(entry.getKey(),name));
+            }
+            return changed;
+        }
+
+        boolean canConfirmLast(String key) {
+            Zone zone = zones.get(key);
+            return zoneNames.containsKey(key) && zone != null && zone.remaining() == 1 && !driverClosed.contains(key);
+        }
+
+        boolean confirmLast(String key,long now) {
+            if (!date(now).equals(date) || !canConfirmLast(key)
+                    || !changes.isEmpty() && now < changes.get(changes.size()-1).at()) return false;
+            var old = zones.get(key);
+            var zero = new Zone(0,old.initial());
+            zones.put(key,zero);
+            driverClosed.add(key);
+            boolean counted = sweepSnapshot != null && sweepSnapshot.zones().containsKey(key);
+            if (counted) sweepSnapshot = sweepSnapshot.visibleUpdate(Map.of(key,zero));
+            boolean fullScope = counted && sweepSnapshot.entire() && sweepSnapshot.zones().keySet().containsAll(zones.keySet());
+            if (!hasFirstDelivery() || !fullScope) partial = true;
+            started = true;
+            if (fullScope && zones.values().stream().allMatch(zone -> zone.remaining() == 0)) finished = true;
+            changes.add(new Change(now,key,1,!paused(),++measuredInterval,true));
+            return true;
+        }
+
+        Zone applyDriverConfirmation(String key,Zone incoming) {
+            return driverClosed.contains(key) ? zones.get(key) : incoming;
+        }
+
+        private Sample applyDriverConfirmations(Sample raw) {
+            if (driverClosed.isEmpty() || raw.zones().keySet().stream().noneMatch(driverClosed::contains)) return raw;
+            var adjusted = new LinkedHashMap<String,Zone>();
+            raw.zones().forEach((key,value) -> adjusted.put(key,applyDriverConfirmation(key,value)));
+            return new Sample(adjusted,raw.allZones(),raw.explicitZero());
+        }
+
+        DeliveryZoneSweep.Result sweepSnapshot() { return sweepSnapshot; }
+        boolean manualSweepSnapshot() { return manualSweepSnapshot; }
+        boolean acceptSweepSnapshot(DeliveryZoneSweep.Result result,boolean manual) {
+            // A shorter repeat scan can update its known rows, not drop the unseen rows.
+            if (sweepSnapshot != null && !result.entire()
+                    && sweepSnapshot.zones().size() > result.zones().size()
+                    && sweepSnapshot.zones().keySet().containsAll(result.zones().keySet()))
+                return setSweepSnapshot(sweepSnapshot.visibleUpdate(result.zones()),manualSweepSnapshot);
+            return setSweepSnapshot(result,manual);
+        }
+        boolean setSweepSnapshot(DeliveryZoneSweep.Result result,boolean manual) {
+            if (result == null || result.zones().isEmpty()) return false;
+            if (!driverClosed.isEmpty()) {
+                var normalized = new LinkedHashMap<String,Zone>();
+                result.zones().forEach((key,zone) -> normalized.put(key,applyDriverConfirmation(key,zone)));
+                result = new DeliveryZoneSweep.Result(normalized,result.entire());
+            }
+            if (result.equals(sweepSnapshot) && manual == manualSweepSnapshot) return false;
+            sweepSnapshot = result;
+            manualSweepSnapshot = manual;
+            return true;
+        }
+
         /** A manual sweep is a new count baseline, never a delivery-completion event. */
         boolean refreshRemaining(Map<String, Zone> confirmed) {
             boolean changed = false;
             for (var entry : confirmed.entrySet()) {
                 if (!entry.getKey().matches(KEY)) continue;
-                var next = entry.getValue();
+                var next = applyDriverConfirmation(entry.getKey(),entry.getValue());
                 var old = zones.get(entry.getKey());
                 if (old != null && old.initial() != null && next.initial() == null && old.initial() >= next.remaining())
                     next = new Zone(next.remaining(), old.initial());
@@ -545,12 +622,21 @@ final class DeliveryProgress {
             var done = new JSONArray();
             for (Change c : changes) {
                 var row = new JSONArray().put(c.at()).put(c.key()).put(c.count()).put(c.working());
-                if (c.measuredInterval() > 0) row.put(c.measuredInterval());
+                if (c.measuredInterval() > 0 || c.driverConfirmed()) row.put(c.measuredInterval());
+                if (c.driverConfirmed()) row.put(true);
                 done.put(row);
             }
             var rest = new JSONArray();
             for (Break b : breaks) rest.put(new JSONArray().put(b.from()).put(b.to()));
+            var labels = new JSONArray();
+            for (var e : zoneNames.entrySet()) labels.put(new JSONArray().put(e.getKey()).put(e.getValue()));
+            var snapshot = new JSONArray();
+            if (sweepSnapshot != null) for (var e : sweepSnapshot.zones().entrySet())
+                snapshot.put(new JSONArray().put(e.getKey()).put(e.getValue().remaining())
+                        .put(e.getValue().initial() == null ? JSONObject.NULL : e.getValue().initial()));
             return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
+                    .put("zoneNames",labels).put("sweep",snapshot)
+                    .put("sweepEntire",sweepSnapshot != null && sweepSnapshot.entire()).put("sweepManual",manualSweepSnapshot)
                     .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial)
                     .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture)
                     .put("manualDeparted",manualDeparted).put("initialDeparture",initialDeparture)
@@ -583,13 +669,36 @@ final class DeliveryProgress {
                 int interval = c.length() > 4 ? c.optInt(4, -1) : 0;
                 if (interval < 0 || interval > 1_000_000_000 || interval < day.measuredInterval) validIntervals = false;
                 day.measuredInterval = interval;
-                day.changes.add(new Change(at, key, n, c.getBoolean(3), interval));
+                boolean driver = n == 1 && c.optBoolean(5,false);
+                day.changes.add(new Change(at, key, n, c.getBoolean(3), interval,driver));
+                if (driver) day.driverClosed.add(key);
                 previous = at;
             }
             if (!validIntervals) {
                 // Missing or invalid optional provenance must never discard an existing delivery record.
                 day.measuredInterval = 0;
-                day.changes.replaceAll(c -> new Change(c.at(), c.key(), c.count(), c.working(), 0));
+                day.changes.replaceAll(c -> new Change(c.at(), c.key(), c.count(), c.working(), 0,c.driverConfirmed()));
+            }
+            var labels = value.optJSONArray("zoneNames");
+            if (labels != null) for (int i=0;i<labels.length() && i<100;i++) {
+                var row = labels.optJSONArray(i);
+                if (row != null) day.rememberNames(Map.of(row.optString(0,""),row.optString(1,"")));
+            }
+            var saved = value.optJSONArray("sweep");
+            if (saved != null && saved.length() <= 100) {
+                var snapshot = new LinkedHashMap<String,Zone>();
+                for (int i=0;i<saved.length();i++) {
+                    var row = saved.optJSONArray(i);
+                    if (row == null) continue;
+                    String key = row.optString(0,"");
+                    int left = row.optInt(1,-1), initialCount = row.optInt(2,-1);
+                    if (day.zones.containsKey(key) && left >= 0 && left <= 999_999
+                            && (initialCount == -1 || initialCount >= left && initialCount <= 999_999))
+                        snapshot.put(key,new Zone(left,initialCount < 0 ? null : initialCount));
+                }
+                if (!snapshot.isEmpty()) day.setSweepSnapshot(new DeliveryZoneSweep.Result(snapshot,
+                        snapshot.size() == saved.length() && value.optBoolean("sweepEntire",false)),
+                        value.optBoolean("sweepManual",false));
             }
             var rest = value.getJSONArray("breaks");
             long lastRest = 0;

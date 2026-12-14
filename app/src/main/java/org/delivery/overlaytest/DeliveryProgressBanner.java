@@ -16,6 +16,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.BiConsumer;
 
 /** Non-modal overlay restricted to the gap between the card strip and the footer. */
 final class DeliveryProgressBanner {
@@ -28,6 +32,15 @@ final class DeliveryProgressBanner {
     private ScrollView scroll;
     private TextView compact, detail, zoneTitle, schedule;
     private TextView refresh, manual;
+    private TextView amount, coverage, stats, eta;
+    private LinearLayout overviewBody, rows;
+    private ScrollView rowScroll;
+    private DeliveryProgressText.Overview overview;
+    private List<DeliveryProgressText.ZoneRow> renderedRows;
+    private DeliveryProgressText.ZoneRow confirming;
+    private DeliveryProgressText.ZoneRow renderedConfirmation;
+    private LocalDate confirmationDate;
+    private final BiConsumer<LocalDate,String> confirmAction;
     private final Runnable refreshAction;
     private final Runnable cancelAction;
     private final Runnable diagnosticAction;
@@ -50,7 +63,8 @@ final class DeliveryProgressBanner {
     private final java.util.ArrayDeque<String> placements = new java.util.ArrayDeque<>();
 
     DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction, Runnable diagnosticAction,
-                           Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Runnable manualAction) {
+                           Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Runnable manualAction,
+                           BiConsumer<LocalDate,String> confirmAction) {
         this.context = context;
         this.refreshAction = refreshAction;
         this.cancelAction = cancelAction;
@@ -58,6 +72,7 @@ final class DeliveryProgressBanner {
         this.detailedDiagnosticAction = detailedDiagnosticAction;
         this.manualDiagnosticAction = manualDiagnosticAction;
         this.manualAction = manualAction;
+        this.confirmAction = confirmAction;
         manager = context.getSystemService(WindowManager.class);
     }
 
@@ -65,6 +80,11 @@ final class DeliveryProgressBanner {
     void setManualBrowsing(boolean manualBrowsing) { this.manualBrowsing = manualBrowsing; }
 
     void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop) {
+        show(data,viewport,headerBottom,controlsTop,null);
+    }
+
+    void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop,
+              DeliveryProgressText.Overview overview) {
         footerFallback = controlsTop < 0;
         safe = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(6));
         if (safe == null || safe.height() < dp(48) || safe.width() < dp(130)) {
@@ -72,6 +92,10 @@ final class DeliveryProgressBanner {
             return;
         }
         this.data = data;
+        this.overview = overview;
+        if (confirming != null && (overview == null || !overview.date().equals(confirmationDate)
+                || overview.rows().stream().noneMatch(row -> row.key().equals(confirming.key()) && row.canConfirm())))
+            clearConfirmation();
         if (window == null) makeView();
         apply();
     }
@@ -86,6 +110,8 @@ final class DeliveryProgressBanner {
         expandable = false;
         position = null;
         data = null;
+        overview = null;
+        clearConfirmation();
         if (window != null) {
             window.setVisibility(View.GONE);
             try { if (installed) manager.removeViewImmediate(window); }
@@ -150,6 +176,7 @@ final class DeliveryProgressBanner {
         header.setOnClickListener(view -> {
             if (!expandable) return;
             expansion.toggle();
+            if (!expansion.shownExpanded()) clearConfirmation();
             apply();
         });
         header.setOnTouchListener(new View.OnTouchListener() {
@@ -193,6 +220,30 @@ final class DeliveryProgressBanner {
         details = new LinearLayout(context);
         details.setOrientation(LinearLayout.VERTICAL);
         details.setPadding(dp(14), 0, dp(14), dp(12));
+        overviewBody = new LinearLayout(context);
+        overviewBody.setOrientation(LinearLayout.VERTICAL);
+        details.addView(overviewBody,new LinearLayout.LayoutParams(-1,-2));
+        amount = label(23,INK);
+        amount.setTypeface(null,android.graphics.Typeface.BOLD);
+        overviewBody.addView(amount,new LinearLayout.LayoutParams(-1,-2));
+        coverage = label(12,MUTED);
+        coverage.setPadding(0,0,0,dp(3));
+        overviewBody.addView(coverage,new LinearLayout.LayoutParams(-1,-2));
+        stats = label(13,MUTED);
+        overviewBody.addView(stats,new LinearLayout.LayoutParams(-1,-2));
+        eta = label(13,MUTED);
+        eta.setPadding(0,dp(3),0,0);
+        overviewBody.addView(eta,new LinearLayout.LayoutParams(-1,-2));
+        rowScroll = new ScrollView(context);
+        rowScroll.setNestedScrollingEnabled(true);
+        rowScroll.setFillViewport(false);
+        rows = new LinearLayout(context);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rowScroll.addView(rows,new ScrollView.LayoutParams(-1,-2));
+        var rowParams = new LinearLayout.LayoutParams(-1,0);
+        rowParams.topMargin = dp(8);
+        overviewBody.addView(rowScroll,rowParams);
+        renderedRows = null;
         zoneTitle = label(15, INK);
         zoneTitle.setTypeface(null, android.graphics.Typeface.BOLD);
         details.addView(zoneTitle, new LinearLayout.LayoutParams(-1, -2));
@@ -207,12 +258,15 @@ final class DeliveryProgressBanner {
         detail.setPadding(0, dp(8), 0, 0);
         detail.setLineSpacing(dp(3), 1f);
         details.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+        var actions = new LinearLayout(context);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        details.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         manual = label(14, RED);
         manual.setGravity(Gravity.CENTER_VERTICAL);
         manual.setMinHeight(dp(48));
         manual.setTypeface(null, android.graphics.Typeface.BOLD);
         manual.setOnClickListener(view -> manualAction.run());
-        details.addView(manual,new LinearLayout.LayoutParams(-1,-2));
+        actions.addView(manual,new LinearLayout.LayoutParams(0,-2,1));
         if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
             var diagnostic = label(13, RED);
             diagnostic.setText("카드 진단 복사");
@@ -224,7 +278,9 @@ final class DeliveryProgressBanner {
                 manualDiagnosticAction.run();
                 return true;
             });
-            details.addView(diagnostic,new LinearLayout.LayoutParams(-1,-2));
+            diagnostic.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            diagnostic.setPadding(dp(4),0,0,0);
+            actions.addView(diagnostic,new LinearLayout.LayoutParams(0,-2,1));
         }
         scroll.addView(details);
         window.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
@@ -236,6 +292,99 @@ final class DeliveryProgressBanner {
             params.setFitInsetsTypes(0);
             params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         }
+    }
+
+    private void clearConfirmation() {
+        confirming = null;
+        confirmationDate = null;
+        renderedRows = null;
+        renderedConfirmation = null;
+    }
+
+    private GradientDrawable rowBackground(int color) {
+        var shape = new GradientDrawable();
+        shape.setCornerRadius(dp(8));
+        shape.setColor(color);
+        return shape;
+    }
+
+    private TextView rowAction(String copy,Runnable action) {
+        var view = label(13,RED);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(8),0,dp(8),0);
+        view.setMinHeight(dp(48));
+        view.setTypeface(null,android.graphics.Typeface.BOLD);
+        view.setOnClickListener(v -> action.run());
+        return view;
+    }
+
+    private void renderRows() {
+        if (confirming != null && confirming.equals(renderedConfirmation)) return;
+        if (confirming == null && Objects.equals(renderedRows,overview.rows())) return;
+        int previousScroll = rowScroll.getScrollY();
+        rows.removeAllViews();
+        if (confirming != null) {
+            renderedRows = null;
+            renderedConfirmation = confirming;
+            var prompt = label(14,INK);
+            prompt.setPadding(dp(8),dp(8),dp(8),0);
+            prompt.setText(confirming.name() + "의 마지막 1건을 실제로 배송했나요? 기사 확인 시각을 기록해요.");
+            rows.addView(prompt,new LinearLayout.LayoutParams(-1,-2));
+            var actions = new LinearLayout(context);
+            var cancel = rowAction("취소",() -> { clearConfirmation(); apply(); });
+            cancel.setTextColor(MUTED);
+            actions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));
+            actions.addView(rowAction("배송했어요",() -> {
+                if (confirming == null) return;
+                var key = confirming.key();
+                var date = confirmationDate;
+                clearConfirmation();
+                apply();
+                confirmAction.accept(date,key);
+            }),new LinearLayout.LayoutParams(0,-2,1));
+            rows.addView(actions,new LinearLayout.LayoutParams(-1,-2));
+            rowScroll.post(() -> rowScroll.scrollTo(0,0));
+            return;
+        }
+        renderedConfirmation = null;
+        renderedRows = overview.rows();
+        for (var item : renderedRows) {
+            var line = new LinearLayout(context);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setPadding(dp(8),0,dp(8),0);
+            line.setMinimumHeight(dp(item.canConfirm() ? 48 : 34));
+            boolean completed = item.driverConfirmed();
+            if (completed || item.selected()) line.setBackground(rowBackground(completed ? 0xFFF3F4F6 : 0xFFFFF1F2));
+            var name = label(14,completed ? MUTED : item.selected() ? RED : INK);
+            name.setText(item.name());
+            name.setTypeface(null,android.graphics.Typeface.BOLD);
+            if (completed) name.setPaintFlags(name.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+            line.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+            var quantity = label(13,completed || item.lastKnown() ? MUTED : INK);
+            quantity.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            quantity.setPadding(dp(8),0,0,0);
+            quantity.setText(completed ? "완료 · 기사 확인"
+                    : (item.lastKnown() ? "마지막 확인 " : "남은 ") + DeliveryProgressText.orders(item.remaining()));
+            if (!item.canConfirm()) {
+                quantity.setEnabled(!completed);
+                line.addView(quantity,new LinearLayout.LayoutParams(-2,-2));
+            } else {
+                var action = rowAction("완료 확인",() -> {
+                    confirming = item;
+                    confirmationDate = overview.date();
+                    apply();
+                });
+                action.setContentDescription(item.name() + " 마지막 1건 완료 확인");
+                var right = new LinearLayout(context);
+                right.setOrientation(LinearLayout.VERTICAL);
+                right.setGravity(Gravity.END);
+                right.addView(quantity,new LinearLayout.LayoutParams(-1,-2));
+                right.addView(action,new LinearLayout.LayoutParams(-2,-2));
+                line.addView(right,new LinearLayout.LayoutParams(-2,-2));
+            }
+            rows.addView(line,new LinearLayout.LayoutParams(-1,-2));
+        }
+        rowScroll.post(() -> rowScroll.scrollTo(0,previousScroll));
     }
 
     private void apply() {
@@ -279,11 +428,15 @@ final class DeliveryProgressBanner {
         gauge.invalidate();
         gauge.setVisibility(showGauge ? View.VISIBLE : View.GONE);
         scroll.setVisibility(showDetails ? View.VISIBLE : View.GONE);
+        boolean showOverview = showDetails && overview != null;
+        overviewBody.setVisibility(showOverview ? View.VISIBLE : View.GONE);
         zoneTitle.setText(data.zoneLine());
-        zoneTitle.setVisibility(data.zoneLine().isEmpty() ? View.GONE : View.VISIBLE);
+        zoneTitle.setVisibility(showOverview || data.zoneLine().isEmpty() ? View.GONE : View.VISIBLE);
         schedule.setText("배달예정 " + data.schedule());
-        schedule.setVisibility(data.schedule().isEmpty() ? View.GONE : View.VISIBLE);
+        schedule.setVisibility(showOverview || data.schedule().isEmpty() ? View.GONE : View.VISIBLE);
         zoneProgress.update(data.zoneProgress(), data.progressLabel());
+        if (showOverview) zoneProgress.setVisibility(View.GONE);
+        else zoneProgress.setVisibility(data.zoneProgress() == null ? View.GONE : View.VISIBLE);
         detail.setPadding(0, data.state() == DeliveryProgressText.State.WAITING ? 0 : dp(8), 0, 0);
         String description = String.join("\n", data.expandedDetails());
         if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)
@@ -292,6 +445,26 @@ final class DeliveryProgressBanner {
             description += "\n스테이징 " + BuildConfig.VERSION_NAME + " · " + commit.substring(0,Math.min(7,commit.length()));
         }
         detail.setText(description);
+        detail.setVisibility(showOverview ? View.GONE : View.VISIBLE);
+        if (showOverview) {
+            amount.setText(overview.amount());
+            coverage.setText(overview.coverage());
+            coverage.setVisibility(overview.coverage().isEmpty() ? View.GONE : View.VISIBLE);
+            stats.setText(overview.stats());
+            eta.setText(overview.eta());
+            eta.setVisibility(overview.eta().isEmpty() ? View.GONE : View.VISIBLE);
+            renderRows();
+            rowScroll.setVisibility(View.GONE);
+            details.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+            if (!overview.rows().isEmpty()) {
+                rows.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1,width-dp(28)),View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+                int available = safe.height() - headerHeight - details.getMeasuredHeight() - dp(8);
+                rowScroll.getLayoutParams().height = Math.min(rows.getMeasuredHeight(),Math.max(dp(96),available));
+                rowScroll.setVisibility(View.VISIBLE);
+            }
+        }
         details.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         int height = Math.min(headerHeight, safe.height());

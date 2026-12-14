@@ -14,7 +14,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.json.JSONObject;
 
-/** Private, no-backup daily records. The only per-zone identifier is a keyed digest. */
+/** Private, no-backup daily records. Only verified upper zone-card labels are stored with keyed digests. */
 final class DeliveryProgressStore {
     static final String ENABLED = "deliveryProgressEnabled";
     static boolean bannerEnabled(android.content.SharedPreferences settings) {
@@ -24,8 +24,6 @@ final class DeliveryProgressStore {
     private final File directory;
     private byte[] key;
     private DeliveryProgress.Day current;
-    private LocalDate sweepDate;
-    private DeliveryZoneSweep.Result latestSweep;
     private boolean saveError;
 
     static DeliveryProgressStore get(Context context) {
@@ -55,12 +53,20 @@ final class DeliveryProgressStore {
 
     boolean saveError() { return saveError; }
 
-    void setLatestSweep(LocalDate date, DeliveryZoneSweep.Result result) {
-        sweepDate = date;
-        latestSweep = result;
-    }
+    DeliveryZoneSweep.Result latestSweep(LocalDate date) { return day(date).sweepSnapshot(); }
 
-    DeliveryZoneSweep.Result latestSweep(LocalDate date) { return date.equals(sweepDate) ? latestSweep : null; }
+    boolean confirmLastZone(LocalDate date,String key,long now) {
+        var day = today(now);
+        if (!day.date.equals(date) || !day.canConfirmLast(key)) return false;
+        // Publish to both screens only after the changed record is durably written.
+        try {
+            var candidate = DeliveryProgress.Day.read(date,day.json());
+            if (!candidate.confirmLast(key,now)) return false;
+            save(candidate);
+            if (!saveError) { current = candidate; return true; }
+        } catch (Exception failed) { saveError = true; }
+        return false;
+    }
 
     void save(DeliveryProgress.Day day) {
         try {

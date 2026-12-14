@@ -34,6 +34,7 @@ public final class DeliveryProgressFixtures {
         departureReportAndDirectEntryStaySeparate();
         initialLoadAndFirstCompletionAreIndependent();
         ongoingCardDecreasesSurviveChangingViewport();
+        driverConfirmsDisappearingLastZoneOnce();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -751,6 +752,63 @@ public final class DeliveryProgressFixtures {
                 && rest.metrics(START+6*M,true).workMs() == 180_000
                 && DeliveryProgressText.speedBasis(rest,START+6*M).contains("휴식 제외 180.000초"),
                 "diagnostic denominator excludes actual saved rest");
+    }
+
+    private static void driverConfirmsDisappearingLastZoneOnce() throws Exception {
+        String d = "d".repeat(64), e = "e".repeat(64);
+        var day = day();
+        var scanned = Map.of(A,z(1,null),B,z(1,null),C,z(11,null),d,z(5,null),e,z(10,null));
+        var remaining = Map.of(C,z(11,null),d,z(5,null),e,z(10,null));
+        var names = Map.of(A,"가상 구역 A",B,"가상 구역 B",C,"가상 구역 C",d,"가상 구역 D",e,"가상 구역 E");
+        day.refreshRemaining(scanned);
+        day.rememberNames(names);
+        day.setSweepSnapshot(new DeliveryZoneSweep.Result(scanned,false),true);
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,sample(false,scanned),0);
+        stable(watch,day,sample(false,remaining),1);
+        check(!day.acceptSweepSnapshot(new DeliveryZoneSweep.Result(remaining,false),false)
+                && day.sweepSnapshot().remaining() == 28 && day.manualSweepSnapshot(),
+                "a subsequent incomplete scan does not replace the previous wider snapshot");
+        var before = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,false,remaining,true,C,START+M);
+        check(!day.hasFirstDelivery() && before.amount().equals("남은 28건")
+                && before.coverage().equals("마지막 확인 · 확인한 구역 기준")
+                && before.eta().isEmpty() && before.rows().stream().anyMatch(row -> row.key().equals(C) && row.selected())
+                && before.rows().stream().anyMatch(row -> row.key().equals(A) && row.canConfirm() && row.remaining() == 1),
+                "disappearance keeps the prior 28 and offers manual review without generating a completion");
+        var inaccessible = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,false,
+                remaining,false,C,START+M);
+        check(inaccessible.rows().stream().noneMatch(row -> row.canConfirm() || row.selected()),
+                "an unreadable or loading view does not offer review or selected highlighting");
+        var visible = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,true,scanned,true,null,START);
+        check(visible.rows().stream().noneMatch(row -> row.canConfirm() || row.selected()),
+                "visible parcels and unverified selection are not presented as disappeared");
+        check(!day.confirmLast(C,START+M) && !day.confirmLast(A,START+24*60*M)
+                && day.confirmLast(A,START+2*M), "only this day's named last parcel can be confirmed");
+        var after = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,false,remaining,true,null,START+2*M);
+        check(after.amount().equals("남은 27건") && after.coverage().contains("마지막 확인")
+                && after.rows().stream().anyMatch(row -> row.key().equals(A) && row.driverConfirmed()
+                        && !row.canConfirm() && row.remaining() == 0)
+                && day.lastDriverConfirmation() == START+2*M && day.metrics(START+2*M,false).completed() == 1,
+                "confirmation subtracts only its included parcel, saves the confirmation time and disables the row");
+        var reloaded = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        stable(watch = new DeliveryProgress.Watch(),reloaded,sample(false,scanned),4);
+        stable(watch,reloaded,sample(false,Map.of(A,z(0,null),C,z(11,null))),5);
+        reloaded.refreshRemaining(scanned);
+        reloaded.setSweepSnapshot(new DeliveryZoneSweep.Result(scanned,false),true);
+        check(!reloaded.confirmLast(A,START+6*M) && reloaded.zone(A).remaining() == 0
+                && reloaded.sweepSnapshot().remaining() == 27 && reloaded.manualSweepSnapshot()
+                && reloaded.driverConfirmedCount() == 1 && reloaded.metrics(START+6*M,false).completed() == 1
+                && reloaded.zoneNames().get(A).equals(names.get(A)),
+                "restart, duplicate tap, stale positive reading and a later auto zero cannot restore or count it twice");
+        var noOverlap = day();
+        noOverlap.refreshRemaining(scanned);
+        noOverlap.rememberNames(names);
+        noOverlap.setSweepSnapshot(new DeliveryZoneSweep.Result(remaining,false),false);
+        noOverlap.pause(START+M);
+        check(noOverlap.confirmLast(A,START+2*M) && noOverlap.sweepSnapshot().remaining() == 26
+                && noOverlap.metrics(START+3*M,true).completed() == 1
+                && noOverlap.metrics(START+3*M,true).workingCompleted() == 0,
+                "confirming a zone outside the counted scope cannot subtract from it, and paused confirmations remain outside speed");
     }
 
     private static void safeSweepFallback() {

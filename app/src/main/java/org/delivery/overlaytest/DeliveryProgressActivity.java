@@ -308,6 +308,9 @@ public final class DeliveryProgressActivity extends Activity {
         pair(box, DeliveryProgressText.firstDeliveryLabel(day), summary.times().get(0));
         pair(box, "마지막 배송 시각", summary.times().get(1));
         pair(box, "휴식 시간", summary.times().get(2));
+        if (day.driverConfirmedCount() > 0) pair(box,"기사 확인",
+                DeliveryProgressText.orders(day.driverConfirmedCount()) + " · 마지막 확인 "
+                        + DeliveryProgressText.time(day.lastDriverConfirmation()));
         if (!forHistory) return;
         var divider = new View(this);
         divider.setBackgroundColor(OUTLINE);

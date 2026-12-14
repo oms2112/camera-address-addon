@@ -43,6 +43,9 @@ final class DeliveryProgressController {
     private DeliveryZoneSweep.Result lastRefresh;
     private boolean lastRefreshManual;
     private final Map<String,DeliveryCardDiagnostic.ZoneLabel> manualLabels = new LinkedHashMap<>();
+    private final Map<String,String> sweepNames = new LinkedHashMap<>();
+    private java.util.Set<String> lastVisibleZoneKeys = java.util.Set.of();
+    private boolean lastReviewAllowed;
     private Map<String,DeliveryCardDiagnostic.ZoneLabel> finishedManualLabels = Map.of();
     private DeliveryZoneSweep.Result finishedManualDiagnostic;
     private DeliveryManualZoneScan manualScan;
@@ -83,8 +86,35 @@ final class DeliveryProgressController {
         this.service = service;
         banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted,
                 () -> requestCardDiagnostic(false), () -> requestCardDiagnostic(true),
-                this::prepareManualProbe, this::manualAction);
+                this::prepareManualProbe, this::manualAction, this::confirmLastZone);
         store = DeliveryProgressStore.get(service);
+    }
+
+    private void confirmLastZone(LocalDate offeredDate,String key) {
+        long now = System.currentTimeMillis();
+        if (!deliveryPage || !lastReviewAllowed || lastVisibleZoneKeys.contains(key)
+                || sweep != null || manualScan != null || requestedUntil != 0 || manualStartUntil != 0
+                || !DeliveryProgress.date(now).equals(offeredDate)) return;
+        if (!store.confirmLastZone(offeredDate,key,now)) {
+            if (store.saveError()) Toast.makeText(service,"기사 확인을 저장하지 못했어요. 다시 시도해 주세요.",Toast.LENGTH_SHORT).show();
+        } else {
+            var saved = store.today(now);
+            if (saved.sweepSnapshot() != null) lastRefresh = saved.sweepSnapshot();
+            if (lastRefreshManual) finishedManualDiagnostic = lastRefresh;
+            completionDiagnostic("기사 확인 · 마지막 1건 기록 저장");
+            Toast.makeText(service,"기사 확인으로 완료 1건을 기록했어요.",Toast.LENGTH_SHORT).show();
+        }
+        service.requestDeliveryRead();
+    }
+
+    private void showTracked(DeliveryProgressText.Banner text,DeliveryProgress.Day day,
+                             DeliveryProgressReader.Reading reading,DeliveryProgressReader.Box viewport,
+                             Map<String,DeliveryProgress.Zone> counted,boolean entire,boolean current,
+                             Map<String,DeliveryProgress.Zone> observed,boolean readable,String selected,long now) {
+        lastReviewAllowed = readable;
+        lastVisibleZoneKeys = java.util.Set.copyOf(observed.keySet());
+        banner.show(text,viewport,reading.headerBottom(),reading.controlsTop(),
+                DeliveryProgressText.overview(day,counted,entire,current,observed,readable,selected,now));
     }
 
     void requestRefresh() {
@@ -128,9 +158,9 @@ final class DeliveryProgressController {
                     finishedManualDiagnostic = result;
                     finishedManualLabels = Map.copyOf(manualLabels);
                 }
-                boolean newOffer = day.offerInitialSweep(result,System.currentTimeMillis());
-                if (day.refreshRemaining(result.zones()) || newOffer) store.save(day);
-                store.setLatestSweep(day.date,result);
+                var names = new LinkedHashMap<String,String>();
+                manualLabels.forEach((key,label) -> names.put(key,label.name()));
+                saveSweep(day,result,true,names,System.currentTimeMillis());
             }
         }
         manualLabels.clear();
@@ -242,6 +272,8 @@ final class DeliveryProgressController {
     }
 
     private void deliveryHidden() {
+        lastReviewAllowed = false;
+        lastVisibleZoneKeys = java.util.Set.of();
         if (watch.hasBaseline()) completionDiagnostic("배달완료 화면 이탈 · 연속 관찰 종료");
         ordinaryCardBand = null;
         ordinaryHeaderBottom = -1;
@@ -321,8 +353,9 @@ final class DeliveryProgressController {
             leave();
             currentWindow = root.getWindowId();
             if (!today.equals(date)) {
-                lastRefresh = null;
-                lastRefreshManual = false;
+                var saved = store.today(now);
+                lastRefresh = saved.sweepSnapshot();
+                lastRefreshManual = saved.manualSweepSnapshot();
                 finishedManualLabels = Map.of();
                 finishedManualDiagnostic = null;
                 completionDiagnostics.clear();
@@ -394,6 +427,7 @@ final class DeliveryProgressController {
                     // Only a temporary incomplete read of the same active app window. An
                     // actual window change still goes through leave() and clears continuity.
                     watch.loading(uptime);
+                    lastReviewAllowed = false;
                     completionDiagnostic("같은 창 노드 일부 미확인 · 재조회 대기 · 완료 추가 없음");
                     return;
                 }
@@ -414,7 +448,8 @@ final class DeliveryProgressController {
                 // This screen exposes no verified route ID. Do not substitute a recycled view
                 // ID, column or quantity for the stable name + schedule pair.
                 String key = store.token(today, card.name(), card.schedule());
-                if (key == null || keys.put(key, new DeliveryProgress.Zone(card.remaining(), card.initial())) != null) {
+                if (key == null || keys.put(key, day.applyDriverConfirmation(key,
+                        new DeliveryProgress.Zone(card.remaining(), card.initial()))) != null) {
                     if (diagnosing) copyCardDiagnostic(reader,tree,viewport,trace,reading,Map.of(),
                             key == null ? "구역 식별 키 사용 불가" : "동일 구역 키 충돌");
                     if (pendingMove != null) {
@@ -436,7 +471,10 @@ final class DeliveryProgressController {
             boolean comparePassive = sweep == null && passiveComparison != null && passiveComparison.capturing(uptime);
             boolean needGeometry = sweep != null || requestedUntil != 0 || manualPrepareUntil != 0 || manualCaptureUntil != 0
                     || comparePassive || manualScan != null || manualStartUntil != 0;
-            var band = needGeometry ? DeliveryProgressReader.diagnosticBand(tree,viewport) : null;
+            var band = DeliveryProgressReader.diagnosticBand(tree,viewport);
+            var labels = cardLabels(reading,keys,band);
+            var names = new LinkedHashMap<String,String>();
+            labels.forEach((key,label) -> names.put(key,label.name()));
             var geometry = needGeometry ? geometry(band,reading.cards(),keys.keySet()) : null;
             if (auditWindow) {
                 var checkBand = band == null ? scrollBand : band;
@@ -478,14 +516,15 @@ final class DeliveryProgressController {
             if (manualScan != null) {
                 boolean settled = manualScan.observe(manualFrame(root,reading,viewport,sample,band),uptime);
                 var result = manualScan.result();
-                if (settled && "parser-staging".equals(BuildConfig.PARSER_RULES_REF))
-                    cardLabels(reading,keys,band).forEach((key,label) -> {
+                if (settled)
+                    labels.forEach((key,label) -> {
                         if (result.zones().containsKey(key)) manualLabels.put(key,label);
                     });
                 if (manualEndRequested && settled) {
                     finishManualScan();
-                    boolean current = sample.zones().entrySet().containsAll(result.zones().entrySet());
-                    banner.show(DeliveryProgressText.manualFinished(result,day,now,current),viewport,
+                    var kept = lastRefresh == null ? result : lastRefresh;
+                    boolean current = sample.zones().entrySet().containsAll(kept.zones().entrySet());
+                    banner.show(DeliveryProgressText.manualFinished(kept,day,now,current),viewport,
                             reading.headerBottom(),reading.controlsTop());
                 } else banner.show(DeliveryProgressText.manualBrowsing(result),viewport,reading.headerBottom(),reading.controlsTop());
                 return;
@@ -496,6 +535,7 @@ final class DeliveryProgressController {
                 if (requested && reading.headerBottom() >= 0) {
                     if (guardTouches(viewport)) {
                         sweep = new DeliveryZoneSweep();
+                        sweepNames.clear();
                         lastRefresh = null;
                         lastRefreshManual = false;
                         pendingFrame = null;
@@ -518,27 +558,28 @@ final class DeliveryProgressController {
                         banner.setRefreshing(true);
                         service.postDeliveryTimeout(expireSweep, SWEEP_LIMIT_MS);
                     } else {
-                        lastRefresh = new DeliveryZoneSweep.Result(keys,false);
-                        lastRefreshManual = false;
-                        store.setLatestSweep(today,lastRefresh);
+                        lastRefresh = day.sweepSnapshot() != null ? day.sweepSnapshot() : new DeliveryZoneSweep.Result(keys,false);
+                        lastRefreshManual = day.manualSweepSnapshot();
                     }
                 }
             }
             if (sweep != null) {
                 // Never send sweep observations into the completion watcher.
                 // A recycled card's selected flag is not evidence of a tap. Guard and click events cancel the sweep.
+                if (sweepNames.size() < 200) sweepNames.putAll(names);
                 advanceSweep(root, reading, viewport, sample, geometry,uptime);
                 banner.show(sweep == null ? DeliveryProgressText.refreshed(lastRefresh,day,now,false)
                                 : DeliveryProgressText.refreshing(sweep.count()),
                         viewport, reading.headerBottom(), reading.controlsTop());
                 return;
             }
-            ordinaryCardBand = band == null ? DeliveryProgressReader.diagnosticBand(tree,viewport) : band;
+            ordinaryCardBand = band;
             ordinaryHeaderBottom = reading.headerBottom();
+            lastReviewAllowed = false;
             if (reader.missingNodes && !sample.explicitZero() && reading.headerBottom() >= 0 && watch.lostCards(sample)) {
                 watch.loading(uptime);
                 completionDiagnostic("같은 창 카드 노드 일부 미확인 · 재조회 대기 · 완료 추가 없음");
-                banner.show(DeliveryProgressText.unreadable(day.paused()),viewport,reading.headerBottom(),reading.controlsTop());
+                showWhileLoading(day,reading,viewport,now);
                 return;
             }
             if (sample.zones().isEmpty() && !sample.explicitZero() && reading.headerBottom() >= 0
@@ -547,8 +588,7 @@ final class DeliveryProgressController {
                 // manual/automatic sweep or a foreign screen. Only a new stable count can count.
                 watch.loading(uptime);
                 completionDiagnostic("배달완료 화면 일시 재조회 · 카드 없음 · 완료 추가 없음");
-                banner.show(DeliveryProgressText.unreadable(day.paused()),viewport,
-                        reading.headerBottom(),reading.controlsTop());
+                showWhileLoading(day,reading,viewport,now);
                 return;
             }
             var result = watch.observe(day, sample, now, uptime);
@@ -558,7 +598,11 @@ final class DeliveryProgressController {
                 passiveComparison.observe(new DeliveryWindowReadAudit.PassiveComparison.Read(
                         currentWindow,uptime,geometry,sample.zones()),result.stable());
             }
-            if (result.changed()) store.save(day);
+            var verifiedNames = new LinkedHashMap<String,String>();
+            names.forEach((key,name) -> {
+                if (result.stable() || result.recordedKeys().contains(key)) verifiedNames.put(key,name);
+            });
+            if (day.rememberNames(verifiedNames) | result.changed()) store.save(day);
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 if (result.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DISAPPEARED_UNVERIFIED)
                     completionDiagnostic("카드 사라짐 · 같은 구역 0건 또는 명시적 전체 완료 근거 미확인 · 해당 카드 완료 제외");
@@ -595,32 +639,40 @@ final class DeliveryProgressController {
                     var updated = lastRefreshManual
                             ? DeliveryManualZoneScan.refreshKnown(lastRefresh,confirmed)
                             : lastRefresh.visibleUpdate(confirmed);
-                    if (updated != null && updated != lastRefresh) store.setLatestSweep(day.date,updated);
-                    lastRefresh = updated;
+                    if (updated != null && updated != lastRefresh && day.setSweepSnapshot(updated,lastRefreshManual))
+                        store.save(day);
+                    // A different viewport may introduce unknown keys without invalidating a saved sweep.
+                    if (updated != null) lastRefresh = updated;
                     if (lastRefreshManual && "parser-staging".equals(BuildConfig.PARSER_RULES_REF))
                         finishedManualDiagnostic = updated;
                 }
-                if (lastRefresh != null && reading.headerBottom() >= 0) {
+                if (!lastRefresh.zones().isEmpty() && reading.headerBottom() >= 0) {
                     boolean current = DeliveryProgressText.sweepCountIsCurrent(lastRefresh,result);
-                    banner.show(lastRefreshManual ? DeliveryProgressText.manualFinished(lastRefresh,day,now,current)
-                                    : DeliveryProgressText.refreshed(lastRefresh,day,now,current), viewport,
-                            reading.headerBottom(), reading.controlsTop());
+                    showTracked(lastRefreshManual ? DeliveryProgressText.manualFinished(lastRefresh,day,now,current)
+                                    : DeliveryProgressText.refreshed(lastRefresh,day,now,current),day,reading,viewport,
+                            lastRefresh.zones(),lastRefresh.entire(),current,keys,!reader.missingNodes,
+                            selections == 1 ? selectedKey : null,now);
                     return;
                 }
             }
             if (!result.stable()) {
                 if (reading.cards().isEmpty()) {
                     if (reading.headerBottom() < 0) banner.hide();
-                    else banner.show(DeliveryProgressText.unreadable(day.paused()),
-                            viewport, reading.headerBottom(), reading.controlsTop());
+                    else showTracked(DeliveryProgressText.unreadable(day.paused()),day,reading,viewport,
+                            Map.of(),false,false,keys,!reader.missingNodes,null,now);
                 }
-                else banner.show(DeliveryProgressText.checking(day, sample, now),
-                        viewport, reading.headerBottom(), reading.controlsTop());
+                else {
+                    var previous = new LinkedHashMap<String,DeliveryProgress.Zone>();
+                    keys.keySet().forEach(key -> { if (day.zone(key) != null) previous.put(key,day.zone(key)); });
+                    showTracked(DeliveryProgressText.checking(day,sample,now),day,reading,viewport,previous,false,false,keys,
+                            !reader.missingNodes && reading.headerBottom() >= 0,selections == 1 ? selectedKey : null,now);
+                }
                 return;
             }
             var data = DeliveryProgressText.banner(day, result.sample(), selections == 1 ? day.zone(selectedKey) : null,
                     selectedName, schedule, now);
-            banner.show(data, viewport, reading.headerBottom(), reading.controlsTop());
+            showTracked(data,day,reading,viewport,result.sample().zones(),result.sample().allZones(),true,keys,
+                    !reader.missingNodes && reading.headerBottom() >= 0,selections == 1 ? selectedKey : null,now);
         } catch (RuntimeException unavailable) {
             // A display-only feature must not interrupt the existing delivery/scan flow.
             finishSweep(false,"접근성 조회 예외로 중단");
@@ -830,9 +882,31 @@ final class DeliveryProgressController {
             service.postDeliveryTimeout(endPassiveComparison,DeliveryWindowReadAudit.PassiveComparison.WINDOW_MS+100);
         }
         lastRefresh = result;
-        boolean newOffer = day.offerInitialSweep(result,now);
-        if (day.refreshRemaining(result.zones()) || newOffer) store.save(day);
-        store.setLatestSweep(day.date, result);
+        saveSweep(day,result,false,sweepNames,now);
+    }
+
+    private void showWhileLoading(DeliveryProgress.Day day,DeliveryProgressReader.Reading reading,
+                                  DeliveryProgressReader.Box viewport,long now) {
+        if (lastRefresh != null && !lastRefresh.zones().isEmpty()) {
+            showTracked(DeliveryProgressText.refreshed(lastRefresh,day,now,false),day,reading,viewport,
+                    lastRefresh.zones(),lastRefresh.entire(),false,Map.of(),false,null,now);
+        } else showTracked(DeliveryProgressText.unreadable(day.paused()),day,reading,viewport,
+                Map.of(),false,false,Map.of(),false,null,now);
+    }
+
+    private void saveSweep(DeliveryProgress.Day day,DeliveryZoneSweep.Result result,boolean manual,
+                           Map<String,String> names,long now) {
+        boolean changed = day.offerInitialSweep(result,now);
+        changed |= day.refreshRemaining(result.zones());
+        var collected = new LinkedHashMap<String,String>();
+        result.zones().keySet().forEach(key -> { if (names.containsKey(key)) collected.put(key,names.get(key)); });
+        changed |= day.rememberNames(collected);
+        changed |= day.acceptSweepSnapshot(result,manual);
+        if (day.sweepSnapshot() != null) {
+            lastRefresh = day.sweepSnapshot();
+            lastRefreshManual = day.manualSweepSnapshot();
+        }
+        if (changed) store.save(day);
     }
 
     private void advanceSweep(AccessibilityNodeInfo root, DeliveryProgressReader.Reading reading,

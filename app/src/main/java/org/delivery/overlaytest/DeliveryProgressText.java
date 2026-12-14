@@ -5,6 +5,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.time.LocalDate;
 
 /** Shared copy for the Android banner and the host-side preview. */
 final class DeliveryProgressText {
@@ -14,6 +17,44 @@ final class DeliveryProgressText {
     static final String WAITING = "배송 감지 대기";
     static final String FIRST_DELIVERY_HINT = "첫 배송이 확인되면 기록을 시작해요";
     enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
+
+    record ZoneRow(String key,String name,int remaining,boolean selected,boolean lastKnown,boolean canConfirm,boolean driverConfirmed) {}
+    record Overview(LocalDate date,String amount,String coverage,String stats,String eta,List<ZoneRow> rows) {}
+
+    static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
+                             boolean entire,boolean current,Map<String,DeliveryProgress.Zone> observed,
+                             boolean readable,String selected,long now) {
+        var order = new LinkedHashSet<>(observed.keySet());
+        order.addAll(counted.keySet());
+        order.addAll(day.zoneNames().keySet());
+        var rows = new ArrayList<ZoneRow>();
+        for (String key : order) {
+            var name = day.zoneNames().get(key);
+            var zone = day.zone(key);
+            if (name == null || zone == null) continue;
+            boolean visible = observed.containsKey(key);
+            rows.add(new ZoneRow(key,name,zone.remaining(),key.equals(selected) && readable && visible,
+                    !visible || !readable || observed.get(key).remaining() != zone.remaining(),
+                    readable && !visible && day.canConfirmLast(key),day.driverConfirmed(key)));
+        }
+        if (counted.isEmpty() && rows.isEmpty()) return null;
+        String amount = counted.isEmpty() ? "잔여 수량 갱신 대기" : "남은 "
+                + orders(counted.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum());
+        String coverage = counted.isEmpty() ? "" : !current ? (entire ? "마지막 확인" : "마지막 확인 · 확인한 구역 기준")
+                : entire ? "전체 구역" : "확인한 구역 기준";
+        var metrics = day.metrics(now,true);
+        String stats = day.paused() ? "일시정지" : "";
+        if (day.hasFirstDelivery()) {
+            String measured = (day.speedReady(now) ? "시간당 평균 " + rate(metrics.rate()) : "속도 측정 중")
+                    + " · 첫 확인 " + time(metrics.first());
+            stats = stats.isEmpty() ? measured : stats + " · " + measured;
+        } else if (stats.isEmpty()) stats = "첫 배송 대기 중 · 속도 측정 전";
+        Long eta = !current || counted.isEmpty() ? null
+                : day.eta(new DeliveryProgress.Sample(counted,entire,false),now);
+        String etaLine = eta == null ? "" : (entire ? "예상 마감 " : "확인 구역 예상 마감 ")
+                + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta)));
+        return new Overview(day.date,amount,coverage,stats,etaLine,List.copyOf(rows));
+    }
 
     record Banner(State state, String compact, List<String> details, Double gauge, String zoneLine, String schedule,
                   String progressLabel, Double zoneProgress) {
@@ -72,6 +113,8 @@ final class DeliveryProgressText {
 
     static boolean sweepCountIsCurrent(DeliveryZoneSweep.Result saved, DeliveryProgress.Observation live) {
         if (saved.zones().isEmpty() || !live.stable()) return false;
+        if (saved.entire() && live.sample().zones().entrySet().stream()
+                .anyMatch(entry -> entry.getValue().remaining() > 0 && !saved.zones().containsKey(entry.getKey()))) return false;
         for (var entry : saved.zones().entrySet()) {
             var visible = live.sample().zones().get(entry.getKey());
             // A previously verified zero does not inflate the saved aggregate if its card leaves.
