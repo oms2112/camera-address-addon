@@ -52,16 +52,36 @@ final class DeliveryProgressText {
     }
 
     static Banner manualFinished(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now) {
-        var original = refreshed(result,day,now);
+        return manualFinished(result,day,now,true);
+    }
+
+    static Banner manualFinished(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now, boolean current) {
+        var original = refreshed(result,day,now,current);
         if (result.zones().isEmpty()) return original;
         var details = new ArrayList<>(original.details());
-        if (!result.entire()) details.set(0,(day.paused() ? "일시정지 · " : "")
+        if (current && !result.entire()) details.set(0,(day.paused() ? "일시정지 · " : "")
                 + "확인한 구역 기준 · 남은 " + orders(result.remaining()));
-        details.set(1,"수동 훑기 · " + result.zones().size() + "개 구역 확인");
-        return new Banner(original.state(),details.get(0),List.copyOf(details),null,"","","",null);
+        details.set(1,"수동 훑기 · " + result.zones().size() + "개 구역 확인"
+                + (!current && !result.entire() ? " · 확인한 구역 기준" : ""));
+        return new Banner(original.state(),current ? details.get(0) : original.compact(),List.copyOf(details),null,"","","",null);
     }
 
     static Banner refreshed(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now) {
+        return refreshed(result,day,now,true);
+    }
+
+    static boolean sweepCountIsCurrent(DeliveryZoneSweep.Result saved, DeliveryProgress.Observation live) {
+        if (saved.zones().isEmpty() || !live.stable()) return false;
+        for (var entry : saved.zones().entrySet()) {
+            var visible = live.sample().zones().get(entry.getKey());
+            // A previously verified zero does not inflate the saved aggregate if its card leaves.
+            if (visible == null ? entry.getValue().remaining() != 0
+                    : visible.remaining() != entry.getValue().remaining()) return false;
+        }
+        return true;
+    }
+
+    static Banner refreshed(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now, boolean current) {
         if (result.zones().isEmpty()) {
             String title = "구역을 읽지 못했어요 · 다시 갱신";
             return new Banner(State.WAITING, title, List.of(title, "배달완료 화면 확인 · 읽은 구역 0개"),
@@ -72,15 +92,17 @@ final class DeliveryProgressText {
                 : !day.hasFirstDelivery() ? "첫 배송 대기 중 · 남은 " + orders : "남은 " + orders;
         if (day.paused()) title = "일시정지 · " + title;
         var details = new ArrayList<String>();
-        details.add(title);
+        if (!current) title = (day.paused() ? "일시정지 · " : "") + "마지막 확인 " + orders;
+        details.add(current ? title : (day.paused() ? "일시정지 · " : "") + "마지막 확인 수량 · 남은 " + orders);
         details.add("갱신 기준 · " + result.zones().size() + "개 구역 확인");
         if (!day.hasFirstDelivery()) {
             details.add("배송 속도 · 측정 전");
-            if (!day.paused()) details.add("예상 마감 · 측정 전");
+            if (!day.paused()) details.add(current ? "예상 마감 · 측정 전" : "예상 마감 · 갱신 대기");
         } else {
             details.add(day.speedReady(now) ? "시간당 평균 " + rate(day.metrics(now,true).rate()) : "배송 속도 · 측정 전");
             details.add("첫 배송 " + time(day.metrics(now,true).first()));
-            if (!day.paused()) {
+            if (!day.paused() && !current) details.add("예상 마감 · 갱신 대기");
+            else if (!day.paused()) {
                 Long eta = day.eta(new DeliveryProgress.Sample(result.zones(),result.entire(),false),now);
                 details.add(eta == null ? "예상 마감 · 측정 전" : (result.entire() ? "예상 마감 " : "확인 구역 예상 마감 ")
                         + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta))));

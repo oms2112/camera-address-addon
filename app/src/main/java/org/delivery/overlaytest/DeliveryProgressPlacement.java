@@ -83,7 +83,7 @@ final class DeliveryProgressPlacement {
         return (active || focused) && coversDelivery(delivery, other);
     }
 
-    /** A verified delivery header can support a compact banner even when no footer labels are exposed. */
+    /** Keep the banner above the middle of the screen when footer labels are not exposed. */
     static int compactFallbackBottom(DeliveryProgressReader.Box screen, int headerBottom) {
         int mid = screen.top() + screen.height() / 2;
         return headerBottom >= screen.top() && headerBottom < mid ? mid : -1;
@@ -95,6 +95,18 @@ final class DeliveryProgressPlacement {
         int bottom = Math.min(screen.bottom(), controlsTop) - gap;
         int left = screen.left() + gap, right = screen.right() - gap;
         return right > left && bottom > top ? new DeliveryProgressReader.Box(left, top, right, bottom) : null;
+    }
+
+    static DeliveryProgressReader.Box bannerBounds(DeliveryProgressReader.Box screen,int headerBottom,int controlsTop,int gap) {
+        return safe(screen,headerBottom,controlsTop >= 0 ? controlsTop : compactFallbackBottom(screen,headerBottom),gap);
+    }
+
+    static boolean canExpand(DeliveryProgressReader.Box safe,int headerHeight,int minDetailHeight) {
+        return safe != null && safe.height() >= headerHeight + minDetailHeight;
+    }
+
+    static int reserveRefreshWidth(int width,int wanted,int minTouch,int fixedHeaderWidth) {
+        return Math.min(Math.max(wanted,minTouch),Math.max(minTouch,width-fixedHeaderWidth));
     }
 
     static DeliveryProgressReader.Box place(DeliveryProgressReader.Box safe, int width, int height,

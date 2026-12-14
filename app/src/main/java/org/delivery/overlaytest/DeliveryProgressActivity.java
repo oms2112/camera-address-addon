@@ -125,7 +125,7 @@ public final class DeliveryProgressActivity extends Activity {
         var box = card(page);
         var refreshed = store.latestSweep(day.date);
         if (refreshed != null && status.waiting()) {
-            var result = DeliveryProgressText.refreshed(refreshed,day,now);
+            var result = DeliveryProgressText.refreshed(refreshed,day,now,false);
             bold(box, result.compact(), 16);
             for (int i=1;i<result.details().size();i++) text(box,result.details().get(i),13,MUTED);
         } else if (status.waiting()) {

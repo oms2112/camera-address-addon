@@ -473,7 +473,8 @@ final class DeliveryProgressController {
                     });
                 if (manualEndRequested && settled) {
                     finishManualScan();
-                    banner.show(DeliveryProgressText.manualFinished(result,day,now),viewport,
+                    boolean current = sample.zones().entrySet().containsAll(result.zones().entrySet());
+                    banner.show(DeliveryProgressText.manualFinished(result,day,now,current),viewport,
                             reading.headerBottom(),reading.controlsTop());
                 } else banner.show(DeliveryProgressText.manualBrowsing(result),viewport,reading.headerBottom(),reading.controlsTop());
                 return;
@@ -516,7 +517,7 @@ final class DeliveryProgressController {
                 // Never send sweep observations into the completion watcher.
                 // A recycled card's selected flag is not evidence of a tap. Guard and click events cancel the sweep.
                 advanceSweep(root, reading, viewport, sample, geometry,uptime);
-                banner.show(sweep == null ? DeliveryProgressText.refreshed(lastRefresh,day,now)
+                banner.show(sweep == null ? DeliveryProgressText.refreshed(lastRefresh,day,now,false)
                                 : DeliveryProgressText.refreshing(sweep.count()),
                         viewport, reading.headerBottom(), reading.controlsTop());
                 return;
@@ -574,8 +575,9 @@ final class DeliveryProgressController {
                         finishedManualDiagnostic = updated;
                 }
                 if (lastRefresh != null && reading.headerBottom() >= 0) {
-                    banner.show(lastRefreshManual ? DeliveryProgressText.manualFinished(lastRefresh,day,now)
-                                    : DeliveryProgressText.refreshed(lastRefresh,day,now), viewport,
+                    boolean current = DeliveryProgressText.sweepCountIsCurrent(lastRefresh,result);
+                    banner.show(lastRefreshManual ? DeliveryProgressText.manualFinished(lastRefresh,day,now,current)
+                                    : DeliveryProgressText.refreshed(lastRefresh,day,now,current), viewport,
                             reading.headerBottom(), reading.controlsTop());
                     return;
                 }
@@ -677,6 +679,8 @@ final class DeliveryProgressController {
             // The existing long press on Refresh is for technical traces. The named card copy
             // does not mix those aliases with the verified rows.
             if (detailedDiagnostic) {
+                String placement = banner.placementDiagnostic();
+                if (!placement.isEmpty()) report += "\n\n배너 배치 진단\n" + placement;
                 if (motionTrace != null) report += "\n\n" + motionTrace.summary();
                 if (passiveComparison != null && motionTrace != null)
                     report += "\n\n" + passiveComparison.report(motionTrace::aliasFor);

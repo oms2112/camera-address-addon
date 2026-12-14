@@ -30,6 +30,7 @@ public final class DeliveryProgressFixtures {
         namedCardDiagnosticUsesOnlyAcceptedUpperCards();
         firstCompletionReachesTodayAndCalendar();
         consecutiveDeliveriesAndVanishingLastCard();
+        footerFallbackAndLastConfirmedRemaining();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -552,6 +553,60 @@ public final class DeliveryProgressFixtures {
         stableAt(delayedWatch,delayed,official,finish+3_000);
         check(delayed.metrics(finish+3_000,false).completed() == 1,
                 "a later stale day-zero message is not backfilled across the disappearance gap");
+    }
+
+    private static void footerFallbackAndLastConfirmedRemaining() {
+        var screen = box(0,0,410,880);
+        var noFooter = DeliveryProgressPlacement.bannerBounds(screen,258,-1,6);
+        var footer = DeliveryProgressPlacement.bannerBounds(screen,258,800,6);
+        check(noFooter != null && noFooter.bottom() < screen.height()/2
+                && DeliveryProgressPlacement.canExpand(noFooter,48,30),
+                "an unreadable footer still permits expansion strictly above the screen midpoint when space is available");
+        check(footer != null && footer.bottom() < 800 && DeliveryProgressPlacement.canExpand(footer,48,30)
+                && DeliveryProgressPlacement.bannerBounds(screen,445,-1,6) == null,
+                "verified footer is protected and an unverified unsafe band does not get an overlay");
+        var narrow = box(0,260,130,321);
+        check(!DeliveryProgressPlacement.canExpand(narrow,48,30)
+                && DeliveryProgressPlacement.reserveRefreshWidth(130,105,48,76) == 54,
+                "compact-only follows actual space and the enlarged button still leaves room for the chevron");
+        var clamped = DeliveryProgressPlacement.place(noFooter,280,130,500,850);
+        check(clamped != null && clamped.right() == noFooter.right() && clamped.bottom() == noFooter.bottom(),
+                "an out-of-range saved overlay position is clamped instead of losing its right edge");
+
+        var previous = new DeliveryZoneSweep.Result(Map.of(A,z(1,null),B,z(7,null)),false);
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var baseline = sample(false,previous.zones());
+        watch.observe(day,baseline,START,START);
+        var current = watch.observe(day,baseline,START+400,START+400);
+        check(DeliveryProgressText.sweepCountIsCurrent(previous,current), "the stable viewport can validate the known aggregate");
+        var visibleOther = sample(false,Map.of(B,z(7,null)));
+        watch.observe(day,visibleOther,START+M,START+M);
+        var disappeared = watch.observe(day,visibleOther,START+M+400,START+M+400);
+        var kept = DeliveryManualZoneScan.refreshKnown(previous,disappeared.sample().zones());
+        var stale = DeliveryProgressText.manualFinished(kept,day,START+M,false);
+        check(!DeliveryProgressText.sweepCountIsCurrent(kept,disappeared) && kept.remaining() == 8
+                && !day.hasFirstDelivery() && stale.compact().equals("마지막 확인 8건")
+                && stale.details().get(0).contains("마지막 확인 수량")
+                && stale.details().get(1).contains("확인한 구역 기준")
+                && stale.details().contains("예상 마감 · 갱신 대기"),
+                "an unverified disappearance neither updates the total nor presents the manual snapshot as fresh");
+
+        var confirmedDay = day();
+        var confirmedWatch = new DeliveryProgress.Watch();
+        stable(confirmedWatch,confirmedDay,baseline,0);
+        confirmedWatch.observe(confirmedDay,sample(false,Map.of(A,z(0,null),B,z(7,null))),START+M,START+M);
+        confirmedWatch.observe(confirmedDay,visibleOther,START+M+200,START+M+200);
+        var verified = confirmedWatch.observe(confirmedDay,visibleOther,START+M+650,START+M+650);
+        var updated = DeliveryManualZoneScan.refreshKnown(previous,verified.sample().zones());
+        check(verified.completed() == 1 && confirmedDay.metrics(START+2*M,false).completed() == 1
+                && updated.remaining() == 7 && DeliveryProgressText.sweepCountIsCurrent(updated,verified),
+                "a confirmed 1 to 0 lowers the cached manual remaining amount and adds exactly one completion");
+        confirmedWatch.observe(confirmedDay,visibleOther,START+2*M,START+2*M);
+        var next = confirmedWatch.observe(confirmedDay,visibleOther,START+2*M+400,START+2*M+400);
+        check(DeliveryProgressText.sweepCountIsCurrent(updated,next)
+                && confirmedDay.metrics(START+2*M,false).completed() == 1,
+                "the already confirmed absent zero is not an unseen positive or a second completion");
     }
 
     private static void safeSweepFallback() {

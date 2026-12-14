@@ -44,9 +44,10 @@ final class DeliveryProgressBanner {
     private Integer x, y;
     private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
     private boolean installed;
-    private boolean compactOnly;
+    private boolean footerFallback, expandable;
     private boolean refreshing;
     private boolean manualBrowsing;
+    private final java.util.ArrayDeque<String> placements = new java.util.ArrayDeque<>();
 
     DeliveryProgressBanner(Context context, Runnable refreshAction, Runnable cancelAction, Runnable diagnosticAction,
                            Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Runnable manualAction) {
@@ -64,17 +65,25 @@ final class DeliveryProgressBanner {
     void setManualBrowsing(boolean manualBrowsing) { this.manualBrowsing = manualBrowsing; }
 
     void show(DeliveryProgressText.Banner data, DeliveryProgressReader.Box viewport, int headerBottom, int controlsTop) {
-        compactOnly = controlsTop < 0;
-        int bottom = compactOnly ? DeliveryProgressPlacement.compactFallbackBottom(viewport, headerBottom) : controlsTop;
-        safe = DeliveryProgressPlacement.safe(viewport, headerBottom, bottom, dp(6));
-        if (safe == null || safe.height() < dp(48) || safe.width() < dp(130)) { hide(); return; }
+        footerFallback = controlsTop < 0;
+        safe = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(6));
+        if (safe == null || safe.height() < dp(48) || safe.width() < dp(130)) {
+            hide(headerBottom < 0 ? "상단 경계 미확인" : "안전한 표시 공간 부족 · " + boundsSource());
+            return;
+        }
         this.data = data;
         if (window == null) makeView();
         apply();
     }
 
     void hide() {
+        hide("배달완료 화면 또는 카드 경계 미확인");
+    }
+
+    private void hide(String reason) {
+        placement("숨김 · " + reason);
         safe = null;
+        expandable = false;
         position = null;
         data = null;
         if (window != null) {
@@ -88,8 +97,18 @@ final class DeliveryProgressBanner {
 
     void leaveScreen() {
         expansion.leaveScreen();
-        hide();
+        hide("배달완료 화면 이탈");
     }
+
+    String placementDiagnostic() { return String.join("\n",placements); }
+
+    private void placement(String line) {
+        if (!"parser-staging".equals(BuildConfig.PARSER_RULES_REF) || line.equals(placements.peekLast())) return;
+        if (placements.size() == 8) placements.removeFirst();
+        placements.addLast(line);
+    }
+
+    private String boundsSource() { return footerFallback ? "하단 버튼 미판독 · 화면 중간까지만 사용" : "하단 버튼 경계 확인"; }
 
     private void makeView() {
         window = new LinearLayout(context);
@@ -113,6 +132,8 @@ final class DeliveryProgressBanner {
         header.addView(compact, new LinearLayout.LayoutParams(0, -2, 1));
         refresh = label(13, RED);
         refresh.setText("갱신");
+        refresh.setSingleLine(true);
+        refresh.setEllipsize(android.text.TextUtils.TruncateAt.END);
         refresh.setGravity(Gravity.CENTER);
         refresh.setContentDescription("배송 현황 갱신");
         refresh.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -127,7 +148,7 @@ final class DeliveryProgressBanner {
         arrow.setColorFilter(INK);
         header.addView(arrow, new LinearLayout.LayoutParams(dp(18), dp(18)));
         header.setOnClickListener(view -> {
-            if (compactOnly) return;
+            if (!expandable) return;
             expansion.toggle();
             apply();
         });
@@ -220,7 +241,8 @@ final class DeliveryProgressBanner {
     private void apply() {
         if (window == null || safe == null || data == null) return;
         int headerHeight = Math.max(dp(48), (int) Math.ceil(compact.getPaint().getFontSpacing()) + dp(12));
-        boolean showDetails = !compactOnly && expansion.shownExpanded() && safe.height() >= headerHeight + dp(30);
+        expandable = DeliveryProgressPlacement.canExpand(safe,headerHeight,dp(30));
+        boolean showDetails = expandable && expansion.shownExpanded();
         int color = switch (data.state()) {
             case WAITING -> WAITING;
             case PAUSED -> PAUSED;
@@ -230,25 +252,27 @@ final class DeliveryProgressBanner {
         boolean showGauge = !showDetails && data.state() == DeliveryProgressText.State.ACTIVE;
         String title = showDetails ? data.expandedTitle() : data.compact();
         String refreshLabel = manualBrowsing ? "끝내기" : "갱신";
-        int refreshWidth = manualBrowsing ? Math.max(dp(52), (int)Math.ceil(refresh.getPaint().measureText(refreshLabel))+dp(12)) : dp(52);
+        int desiredRefreshWidth = Math.max(dp(52), (int)Math.ceil(refresh.getPaint().measureText(refreshLabel))+dp(12));
         int needed = Math.max(dp(146), (int) Math.ceil(compact.getPaint().measureText(title))
-                + dp((showGauge ? 70 : 54) - (compactOnly ? 18 : 0)) + refreshWidth);
+                + dp((showGauge ? 70 : 54) - (expandable ? 0 : 18)) + desiredRefreshWidth);
         int width = Math.min(safe.width(), showDetails ? dp(326) : needed);
+        int refreshWidth = DeliveryProgressPlacement.reserveRefreshWidth(width,desiredRefreshWidth,dp(48),
+                dp(22 + (expandable ? 18 : 0) + (showGauge ? 16 : 0) + 20));
         header.getLayoutParams().height = Math.min(headerHeight, safe.height());
         background.setColor(showDetails ? 0xFFFFFFFF : 0xF2FFFFFF);
         compact.setText(title);
         compact.setTextColor(color);
         compact.setPadding(showGauge ? dp(8) : 0, 0, dp(6), 0);
         header.setContentDescription(showDetails ? title + " · " + data.compact() + " · 배너 접기"
-                : compactOnly ? data.compact() : data.compact() + " · 배너 펼치기");
-        header.setClickable(!compactOnly);
+                : expandable ? data.compact() + " · 배너 펼치기" : data.compact());
+        header.setClickable(expandable);
         refresh.setEnabled(!refreshing);
         refresh.setText(refreshLabel);
         refresh.setContentDescription(manualBrowsing ? "수동 구역 훑기 끝내기" : "배송 현황 갱신");
         refresh.getLayoutParams().width = refreshWidth;
         manual.setVisibility(refreshing ? View.GONE : View.VISIBLE);
         manual.setText(manualBrowsing ? "수동 훑기 끝내기" : "수동으로 구역 훑기");
-        arrow.setVisibility(compactOnly ? View.GONE : View.VISIBLE);
+        arrow.setVisibility(expandable ? View.VISIBLE : View.GONE);
         arrow.setColorFilter(color);
         arrow.setRotation(showDetails ? 180 : 0);
         gauge.value = data.gauge();
@@ -277,7 +301,12 @@ final class DeliveryProgressBanner {
             height += visible;
         }
         var target = DeliveryProgressPlacement.place(safe, width, height, x, y);
-        if (target == null) { hide(); return; }
+        if (target == null) { hide("영역 안에 배치할 수 없음 · " + boundsSource()); return; }
+        boolean clamped = x != null && x != target.left() || y != null && y != target.top();
+        placement("표시 · " + boundsSource() + " · "
+                + (showDetails ? "펼침" : expandable ? "접힘 · 펼침 가능" : "접힘 · 펼침 공간 부족")
+                + " · x " + target.left() + "–" + target.right() + " / y " + target.top() + "–" + target.bottom()
+                + (clamped ? " · 저장 위치 보정" : ""));
         if (target.equals(position) && installed) return;
         position = target;
         params.x = target.left();
@@ -287,7 +316,7 @@ final class DeliveryProgressBanner {
         try {
             if (installed) manager.updateViewLayout(window, params);
             else { manager.addView(window, params); installed = true; }
-        } catch (RuntimeException failed) { hide(); }
+        } catch (RuntimeException failed) { hide("안드로이드 오버레이 배치 실패"); }
     }
 
     private TextView label(int size, int color) {
