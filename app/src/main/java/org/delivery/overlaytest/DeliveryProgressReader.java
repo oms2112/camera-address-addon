@@ -91,7 +91,8 @@ final class DeliveryProgressReader {
         var filters = new HashSet<String>();
         int header = Math.max(bottom,headerBottom(root,bottom,viewport,filters));
         if (!structuralHeader(filters)) header = Math.max(header,verifiedHeaderBottom(root,viewport,cards));
-        return new Reading(cards, strip.entire(), explicitZero, header, controlKinds.size() == 3 ? top : -1);
+        return new Reading(cards.stream().sorted(Comparator.comparingInt(card -> card.box().left())).toList(),
+                strip.entire(), explicitZero, header, controlKinds.size() == 3 ? top : -1);
     }
 
     private static Reading unreadable(Node root, Box viewport, boolean explicitZero) {

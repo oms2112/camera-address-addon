@@ -22,6 +22,7 @@ public final class DeliveryProgressFixtures {
         oneTapSweep();
         safeSweepFallback();
         delayedRereadAfterCardSwipe();
+        sweepIdentityAndQuantitiesAreIndependent();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -88,6 +89,51 @@ public final class DeliveryProgressFixtures {
                 && !diagnostic.contains(A), "step-by-step diagnostics have counts but no card identities");
     }
 
+    private static void sweepIdentityAndQuantitiesAreIndependent() {
+        var a = new DeliveryZoneSweep.Entry(A,z(4,null),0);
+        var b = new DeliveryZoneSweep.Entry(B,z(5,null),1);
+        var c = new DeliveryZoneSweep.Entry(C,z(1,null),2);
+        var d = new DeliveryZoneSweep.Entry("private-test-zone-d",z(11,null),3);
+        var e = new DeliveryZoneSweep.Entry("private-test-zone-e",z(3,null),4);
+        var f = new DeliveryZoneSweep.Entry("private-test-zone-f",z(6,null),5);
+        var left = sweepFrame(true,false,6,a,b,c,d);
+        var right = sweepFrame(false,true,6,c,d,e,f);
+        var trace = new DeliveryZoneSweep.MotionTrace();
+        var sweep = new DeliveryZoneSweep();
+        trace.initial(left);
+        check(sweep.accept(left) == DeliveryZoneSweep.Move.RIGHT && sweep.remaining() == 21,
+                "first viewport is four zones totaling 21");
+        var step = trace.start(DeliveryZoneSweep.Move.RIGHT,"가로 스와이프",left);
+        check(DeliveryZoneSweep.afterMove(true,800,500,500,left.keys(),right) == DeliveryZoneSweep.ReadDecision.CHANGED,
+                "four zones totaling 21 can still be a new page with two different identities");
+        var reordered = sweepFrame(true,false,6,a,c,b,d);
+        check(DeliveryZoneSweep.actuallyMoved(left.keys(),reordered) && sweep.newCards(reordered) == 0,
+                "a changed left-to-right order is distinguishable from addition");
+        int added = sweep.newCards(right);
+        check(sweep.accept(right) == DeliveryZoneSweep.Move.LEFT && added == 2 && sweep.count() == 6
+                && sweep.remaining() == 30 && sweep.result().entire(),"overlapping identities count once, even with equal page totals");
+        step.observed(right,added,sweep.count(),sweep.remaining(),"구역 순서 변경");
+        step.path(box(0,80,410,157),320,100,115,true);
+        var corrected = sweepFrame(true,false,6,new DeliveryZoneSweep.Entry(A,z(2,null),0),b,c,d);
+        check(corrected.samePlacement(left) && !DeliveryZoneSweep.actuallyMoved(left.keys(),corrected),
+                "quantity-only changes do not reset stability or signal movement");
+        check(sweep.accept(corrected) == DeliveryZoneSweep.Move.NONE && sweep.restored() && sweep.count() == 6
+                && sweep.result().entire() && sweep.result().remaining() == 28,
+                "revisited identities update quantities without duplicating rows or invalidating coverage");
+        check(trace.summary().contains("A·B·C·D → C·D·E·F · 새 구역 2개")
+                && trace.summary().contains("스와이프 px (320,115) → (100,115)")
+                && !trace.summary().contains("private-test-zone"),"trace uses session-local aliases and numeric coordinates");
+
+        var stale = new DeliveryZoneSweep();
+        stale.accept(left);
+        check(stale.blocked(corrected) == DeliveryZoneSweep.Move.NONE && !stale.restored()
+                && !stale.result().entire() && stale.result().remaining() == 19,
+                "same IDs give updated quantities, but delivery alone is neither edge nor restore evidence");
+        var updated = stale.result().visibleUpdate(Map.of(A,z(1,null)));
+        check(updated.zones().size() == 4 && !updated.entire() && updated.remaining() == 18,
+                "a known partial page updates by ID without inflating or claiming full coverage");
+    }
+
     private static void safeSweepFallback() {
         String d="d".repeat(64), e="e".repeat(64), f="f".repeat(64), g="1".repeat(64);
         var a = new DeliveryZoneSweep.Entry(A,z(4,null),-1);
@@ -142,6 +188,10 @@ public final class DeliveryProgressFixtures {
                 new DeliveryProgressReader.Card("가상 B","",5,null,false,box(106,76,196,150),-1),
                 new DeliveryProgressReader.Card("가상 C","",1,null,false,box(204,76,294,150),-1));
         var gesture = DeliveryProgressPlacement.cardSwipe(band,cards,9,44);
+        check(gesture != null && DeliveryProgressPlacement.swipeInsideRow(gesture,band,gesture.passage())
+                && !DeliveryProgressPlacement.swipeInsideRow(gesture,box(0,155,410,225),gesture.passage())
+                && !DeliveryProgressPlacement.swipeInsideRow(gesture,band,box(gesture.leftX()+1,75,410,153)),
+                "recheck both endpoints inside the live header band and abort when a coordinate falls outside");
         check(gesture != null && gesture.y() > band.top() && gesture.y() < band.bottom()
                 && gesture.rightX()-gesture.leftX() >= 44 && gesture.leftX() > gesture.passage().left()
                 && gesture.rightX() < gesture.passage().right(), "only a horizontal card-row-length stroke may be dispatched");
@@ -239,8 +289,8 @@ public final class DeliveryProgressFixtures {
         var sweep = new DeliveryZoneSweep();
         check(sweep.accept(middle) == DeliveryZoneSweep.Move.LEFT && sweep.count() == 4,
                 "one requested scan seeks the left edge first");
-        check(sweep.accept(left) == DeliveryZoneSweep.Move.RIGHT && sweep.count() == 4,
-                "actual first-page data is collected at the left edge");
+        check(sweep.accept(left) == DeliveryZoneSweep.Move.RIGHT && sweep.count() == 6,
+                "the left-edge read keeps already observed zones while full coverage is independently verified");
         check(sweep.accept(middle) == DeliveryZoneSweep.Move.RIGHT && sweep.count() == 6,
                 "overlapping cards are counted once");
         check(sweep.accept(right) == DeliveryZoneSweep.Move.LEFT && sweep.result().entire()

@@ -182,6 +182,8 @@ final class DeliveryProgressController {
             String selectedKey = null, selectedName = "", schedule = "";
             int selections = 0;
             for (var card : reading.cards()) {
+                // This screen exposes no verified route ID. Do not substitute a recycled view
+                // ID, column or quantity for the stable name + schedule pair.
                 String key = store.token(today, card.name(), card.schedule());
                 if (key == null || keys.put(key, new DeliveryProgress.Zone(card.remaining(), card.initial())) != null) {
                     if (diagnosing) copyCardDiagnostic(reader,tree,viewport,trace,reading,0,0,
@@ -426,7 +428,8 @@ final class DeliveryProgressController {
             boolean atLeft = rail != null && first.left()-rail.left() <= first.width()/2;
             boolean atRight = rail != null && rail.right()-last.right() <= last.width()/2;
             var frame = new DeliveryZoneSweep.Frame(entries,left,right,columns,coveredRow,atLeft,atRight);
-            if (!frame.equals(pendingFrame)) { pendingFrame = frame; pendingSince = uptime; }
+            if (!frame.samePlacement(pendingFrame)) pendingSince = uptime;
+            pendingFrame = frame;
             long stableFor = uptime - pendingSince;
             long quietFor = uptime - Math.max(nextFrameAt,lastStripMotionAt);
             DeliveryZoneSweep.Move move;
@@ -435,6 +438,8 @@ final class DeliveryProgressController {
                 var previous = pendingMove;
                 boolean sameCards = previous.before().equals(frame.keys());
                 if (sameCards) previous.step().repeatedReads++;
+                if (sameCards && stableFor >= DeliveryZoneSweep.SETTLE_MS && quietFor >= DeliveryZoneSweep.QUIET_MS)
+                    sweep.updateKnown(frame);
                 boolean edge = previous.direction() == DeliveryZoneSweep.Move.LEFT ? left : right;
                 var decision = DeliveryZoneSweep.afterMove(previous.requested(), uptime - nextFrameAt,
                         stableFor,quietFor,previous.before(),frame);
@@ -466,7 +471,8 @@ final class DeliveryProgressController {
                 endReason = changed ? "새 카드 판독 후 순회 종료" : edge ? "별도 근거로 끝 확인"
                         : previous.requested() ? "이동 요청 후 같은 카드만 확인" : "이동 수단 없음";
                 previous.step().observed(frame,added,sweep.count(),sweep.remaining(),
-                        changed ? "새 카드 판독" : edge ? "카드 미변경 · 별도 끝 근거 확인" : "카드 미변경 · 끝으로 처리하지 않음");
+                        changed ? "구역 순서 변경" : edge ? "같은 구역 순서 · 별도 끝 근거 확인"
+                                : "같은 구역 순서 · 끝으로 처리하지 않음");
             } else {
                 if (stableFor < DeliveryZoneSweep.SETTLE_MS) return;
                 motionTrace.initial(frame);
@@ -511,6 +517,7 @@ final class DeliveryProgressController {
 
     void onStripScroll(AccessibilityEvent event) {
         if (sweep == null || scrollBand == null || event.getWindowId() != currentWindow) return;
+        motionTrace.windowScrollEvents++;
         var source = event.getSource();
         if (source == null) return;
         try {
@@ -556,6 +563,8 @@ final class DeliveryProgressController {
     private void dispatchCardSwipe(DeliveryProgressPlacement.Swipe swipe, DeliveryZoneSweep.Move direction,
                                    DeliveryProgressReader.Box view, DeliveryZoneSweep current, int window) {
         if (sweep != current || !gesturePending) return;
+        int start = direction == DeliveryZoneSweep.Move.RIGHT ? swipe.rightX() : swipe.leftX();
+        int end = direction == DeliveryZoneSweep.Move.RIGHT ? swipe.leftX() : swipe.rightX();
         try {
             if (!deliveryPage || currentWindow != window || !view.equals(viewport()) || coveredByActiveWindow()) {
                 finishSweep(false,"스와이프 전 화면 또는 창이 바뀜");
@@ -572,9 +581,19 @@ final class DeliveryProgressController {
                 if (tree == null || !hasDeliveryHeading(tree,view)) {
                     finishSweep(true,"스와이프 전 배달완료 화면 재확인 실패"); return;
                 }
+                var row = DeliveryProgressReader.diagnosticBand(tree,view);
+                var cards = DeliveryProgressReader.read(tree,view).cards();
+                float density = service.getResources().getDisplayMetrics().density;
+                var live = DeliveryProgressPlacement.cardSwipe(row,cards,Math.max(5,Math.round(9*density)),Math.round(44*density));
+                boolean safe = DeliveryProgressPlacement.swipeInsideRow(swipe,row,live == null ? null : live.passage());
+                pendingMove.step().path(row,start,end,swipe.y(),safe);
+                if (!safe) {
+                    motionTrace.swipeRejected++;
+                    pendingMove.step().request = "카드 줄 좌표 재검증 실패";
+                    finishSweep(true,"카드 줄을 벗어나거나 위치 불명확 · 스와이프 미실행");
+                    return;
+                }
             } finally { root.recycle(); }
-            int start = direction == DeliveryZoneSweep.Move.RIGHT ? swipe.rightX() : swipe.leftX();
-            int end = direction == DeliveryZoneSweep.Move.RIGHT ? swipe.leftX() : swipe.rightX();
             var path = new Path();
             path.moveTo(start,swipe.y());
             path.lineTo(end,swipe.y());

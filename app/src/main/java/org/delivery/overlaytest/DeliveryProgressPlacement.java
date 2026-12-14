@@ -5,6 +5,19 @@ import java.util.List;
 final class DeliveryProgressPlacement {
     record Swipe(DeliveryProgressReader.Box passage,int leftX,int rightX,int y) {}
 
+    /** Both endpoints and the straight line connecting them must stay inside the live card row. */
+    static boolean swipeInsideRow(Swipe gesture, DeliveryProgressReader.Box liveRow,
+                                  DeliveryProgressReader.Box livePassage) {
+        return gesture != null && gesture.leftX() < gesture.rightX()
+                && containsStroke(gesture.passage(),gesture) && containsStroke(liveRow,gesture)
+                && containsStroke(livePassage,gesture);
+    }
+
+    private static boolean containsStroke(DeliveryProgressReader.Box box, Swipe gesture) {
+        return box != null && gesture.leftX() > box.left() && gesture.rightX() < box.right()
+                && gesture.y() > box.top() && gesture.y() < box.bottom();
+    }
+
     static Swipe cardSwipe(DeliveryProgressReader.Box band, List<DeliveryProgressReader.Card> cards,
                           int inset, int minimumTravel) {
         if (band == null || cards.size() < 2) return null;
