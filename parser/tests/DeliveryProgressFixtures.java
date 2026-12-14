@@ -28,6 +28,7 @@ public final class DeliveryProgressFixtures {
         passiveAfterSweepComparison();
         manualBrowseKeepsOnlyVerifiedZones();
         namedCardDiagnosticUsesOnlyAcceptedUpperCards();
+        firstCompletionReachesTodayAndCalendar();
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
@@ -383,6 +384,74 @@ public final class DeliveryProgressFixtures {
         var minutes = new DeliveryProgressReader.Card("가상 구역","9:30~11:15",4,null,false,upper,-1);
         check(DeliveryCardDiagnostic.ZoneLabel.fromCard(minutes,row).schedule().equals("09:30~11:15"),
                 "explicit minutes are kept in the output");
+    }
+
+    private static void firstCompletionReachesTodayAndCalendar() throws Exception {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var before = sample(false,Map.of(A,z(2,null),B,z(1,null)));
+        var after = sample(false,Map.of(A,z(1,null)));
+        stableAt(watch,day,before,START);
+        long change = START+M;
+        var firstParsed = watch.observe(day,after,change,change);
+        check(firstParsed.sample().zones().get(A).remaining() == 1 && !firstParsed.stable()
+                && firstParsed.completed() == 0 && !day.hasFirstDelivery(), "the first lower reading is not a completion");
+        long confirmedAt = change+400;
+        var confirmed = watch.observe(day,after,confirmedAt,confirmedAt);
+        check(confirmed.stable() && confirmed.changed() && confirmed.decreased() == 1 && confirmed.completed() == 1
+                && confirmed.reductions().equals(List.of(new DeliveryProgress.Reduction(2,1,true))),
+                "a continuously observed zone still records its 2 to 1 decrease when another card disappears");
+        var restored = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        var metrics = restored.metrics(confirmedAt+10_000,false);
+        check(metrics.completed() == 1 && metrics.first() == confirmedAt && metrics.last() == confirmedAt,
+                "the save payload round-trips the first completion count and confirmation time");
+        var today = DeliveryProgressDashboard.today(true,restored);
+        var detail = DeliveryProgressDashboard.summary(restored,confirmedAt+10_000,false);
+        check(!today.waiting() && DeliveryProgressDashboard.hasDisplayRecord(restored) && restored.partial()
+                && detail.values().get(0).equals("1건")
+                && detail.times().get(0).equals(DeliveryProgressText.time(confirmedAt))
+                && detail.times().get(1).equals(DeliveryProgressText.time(confirmedAt)),
+                "Today and the selected calendar day both show 1 and matching first/last even with partial coverage");
+        check(detail.values().get(2).equals(DeliveryProgressDashboard.INSUFFICIENT)
+                && DeliveryProgressDashboard.period(List.of(restored),confirmedAt+2*M).rate().isEmpty()
+                && restored.eta(after,confirmedAt+2*M) == null,
+                "the first completion is visible before enough observations exist to show speed or ETA");
+        check(watch.observe(day,after,confirmedAt+500,confirmedAt+500).completed() == 0
+                && day.metrics(confirmedAt+500,true).completed() == 1, "a repeated frame does not record twice");
+
+        var loading = day();
+        var loadingWatch = new DeliveryProgress.Watch();
+        stableAt(loadingWatch,loading,before,START);
+        var headerDuringReload = root(text("배달완료",105,24,280,62),text("불러오는 중입니다.",110,250,290,285));
+        check(DeliveryProgressReader.reloadVisible(headerDuringReload,VIEW)
+                && !DeliveryProgressReader.reloadVisible(root(text("전송",5,300,150,350)),VIEW),
+                "reload evidence is separate from a generic transmission label");
+        loadingWatch.loading(change);
+        check(!loading.hasFirstDelivery(),"a brief verified reload is not a completion on its own");
+        stableAt(loadingWatch,loading,after,change+660);
+        check(loading.metrics(change+1100,true).completed() == 1,
+                "a brief verified reload on the same screen keeps the comparable baseline until the next stable reading");
+        var prolonged = day();
+        var prolongedWatch = new DeliveryProgress.Watch();
+        stableAt(prolongedWatch,prolonged,before,START);
+        prolongedWatch.loading(change);
+        stableAt(prolongedWatch,prolonged,after,change+3000);
+        check(!prolonged.hasFirstDelivery(), "a long unreadable window is a new baseline, not a completion");
+
+        var hidden = day();
+        var hiddenWatch = new DeliveryProgress.Watch();
+        stableAt(hiddenWatch,hidden,before,START);
+        stableAt(hiddenWatch,hidden,sample(false,Map.of(B,z(1,null))),change);
+        stableAt(hiddenWatch,hidden,after,change+1000);
+        check(!hidden.hasFirstDelivery(), "a card that disappeared and later returned smaller is not backfilled");
+        var manual = day();
+        var manualWatch = new DeliveryProgress.Watch();
+        stableAt(manualWatch,manual,before,START);
+        manualWatch.suspend();
+        manual.refreshRemaining(after.zones());
+        stableAt(manualWatch,manual,after,change+1000);
+        check(!manual.hasFirstDelivery() && manual.zone(A).remaining() == 1,
+                "a reduction first observed by manual browse is only a remaining-count update");
     }
 
     private static void safeSweepFallback() {

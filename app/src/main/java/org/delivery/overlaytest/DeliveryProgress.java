@@ -6,10 +6,12 @@ import java.time.ZoneId;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -43,21 +45,39 @@ final class DeliveryProgress {
     record SpeedSample(long completed, long workMs) {}
     record Scope(int areaCount, long remaining, Long initial, boolean entire) {}
     record Comparison(Integer departed, long completed, Long difference, Integer withoutDeparture, boolean partial) {}
-    record Observation(boolean stable, boolean changed, Sample sample) {}
+    record Reduction(int before,int after,boolean recorded) {}
+    record Observation(boolean stable, boolean changed, Sample sample, long decreased, long completed,
+                       List<Reduction> reductions) {}
 
     static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
     static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
 
-    /** Two equal observations are required. Loss of scope/window breaks delta continuity. */
+    /** Stable readings record reductions only for individually continuous zone identities. */
     static final class Watch {
+        private static final long LOADING_GRACE_MS = 2_000;
         private Sample pending, accepted;
-        private long pendingAt;
+        private final Set<String> continuouslyVisible = new HashSet<>();
+        private long pendingAt, loadingAt = -1;
         private boolean connected;
 
         // Drop only volatile evidence. A Day owns all saved totals, timestamps and manual breaks.
-        void suspend() { pending = accepted = null; connected = false; }
+        void suspend() {
+            pending = accepted = null;
+            connected = false;
+            continuouslyVisible.clear();
+            loadingAt = -1;
+        }
+
+        /** The caller must still see the same verified delivery header and evidence of a reload. */
+        void loading(long uptime) {
+            if (accepted == null) return;
+            if (loadingAt < 0) loadingAt = uptime;
+            if (uptime-loadingAt > LOADING_GRACE_MS) suspend();
+            else pending = null;
+        }
 
         Observation observe(Day day, Sample raw, long now, long uptime) {
+            if (loadingAt >= 0 && uptime-loadingAt > LOADING_GRACE_MS) suspend();
             Sample sample = raw;
             // A vanished card is not zero. A separately confirmed whole-day zero can
             // close just the last outstanding zone of an uninterrupted, fully visible scope.
@@ -69,21 +89,54 @@ final class DeliveryProgress {
             }
             if (sample.zones().isEmpty()) {
                 suspend();
-                return new Observation(false, false, sample);
+                return new Observation(false,false,sample,0,0,List.of());
             }
+            // A neighboring card can vanish when its list row is refreshed. Only the
+            // card that vanished loses eligibility, not a different card still on screen.
+            continuouslyVisible.retainAll(sample.zones().keySet());
             if (pending != null && (!pending.zones().keySet().equals(sample.zones().keySet())
                     || pending.allZones() != sample.allZones())) connected = false;
+            if (accepted != null && (!accepted.zones().keySet().equals(sample.zones().keySet())
+                    || accepted.allZones() != sample.allZones())) connected = false;
             if (!sample.equals(pending)) {
                 pending = sample;
                 pendingAt = uptime;
-                return new Observation(false, false, sample);
+                return new Observation(false,false,sample,0,0,List.of());
             }
-            if (uptime - pendingAt < STABILITY_MS) return new Observation(false, false, sample);
+            if (uptime - pendingAt < STABILITY_MS) return new Observation(false,false,sample,0,0,List.of());
             boolean changed = false;
-            if (!sample.equals(accepted) || !connected) changed = day.accept(sample, connected, now);
+            long decreased = 0, completed = 0;
+            var reductions = new ArrayList<Reduction>();
+            if (!sample.equals(accepted) || !connected) {
+                var eligible = new HashSet<String>();
+                var oldCounts = new LinkedHashMap<String,Integer>();
+                for (var entry : sample.zones().entrySet()) {
+                    String key = entry.getKey();
+                    Zone old = day.zone(key);
+                    if (old == null || old.remaining() <= entry.getValue().remaining()) continue;
+                    decreased += old.remaining() - entry.getValue().remaining();
+                    oldCounts.put(key,old.remaining());
+                    Zone seen = accepted == null ? null : accepted.zones().get(key);
+                    if (continuouslyVisible.contains(key) && seen != null && seen.remaining() == old.remaining())
+                        eligible.add(key);
+                }
+                int prior = day.changes.size();
+                changed = day.accept(sample, connected, eligible, now);
+                var recorded = new HashSet<String>();
+                for (int i=prior;i<day.changes.size();i++) {
+                    completed += day.changes.get(i).count();
+                    recorded.add(day.changes.get(i).key());
+                }
+                for (var entry : oldCounts.entrySet())
+                    reductions.add(new Reduction(entry.getValue(),sample.zones().get(entry.getKey()).remaining(),
+                            recorded.contains(entry.getKey())));
+            }
+            loadingAt = -1;
             accepted = sample;
             connected = true;
-            return new Observation(true, changed, sample);
+            continuouslyVisible.clear();
+            continuouslyVisible.addAll(sample.zones().keySet());
+            return new Observation(true,changed,sample,decreased,completed,List.copyOf(reductions));
         }
     }
 
@@ -134,7 +187,7 @@ final class DeliveryProgress {
             return changed;
         }
 
-        private boolean accept(Sample sample, boolean continuous, long now) {
+        private boolean accept(Sample sample, boolean continuous, Set<String> eligible, long now) {
             if (!date(now).equals(date)) return false;
             for (String key : sample.zones().keySet()) if (!key.matches(KEY)) return false;
             // An additional statistics-only boundary. Existing completion and pause calculations are unchanged.
@@ -158,7 +211,7 @@ final class DeliveryProgress {
                 Zone current = new Zone(incoming.remaining(), initial);
                 if (!current.equals(old)) {
                     changed = true;
-                    if (old != null && old.remaining() > current.remaining() && continuous && !changedInitial) {
+                    if (old != null && old.remaining() > current.remaining() && eligible.contains(key) && !changedInitial) {
                         if (changes.isEmpty() || now >= changes.get(changes.size() - 1).at()) {
                             changes.add(new Change(now, key, old.remaining() - current.remaining(), !paused(), measuredInterval));
                         } else partial = true;

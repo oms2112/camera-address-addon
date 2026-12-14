@@ -56,8 +56,17 @@ final class DeliveryProgressDashboard {
         if (!hasRecord) return new PeriodSummary(false, "기록 없음", "");
         var data = DeliveryProgress.aggregate(days, now);
         String completed = data.completed() > 0 ? DeliveryProgressText.orders(data.completed()) : "완료 확인 전";
-        return new PeriodSummary(true, completed, data.workMs() > 0 && data.workingCompleted() > 0
-                ? "평균 " + DeliveryProgressText.rate(data.rate()) : "");
+        long measured = 0, duration = 0;
+        LocalDate today = DeliveryProgress.date(now);
+        for (var day : days) {
+            boolean live = today.equals(day.date);
+            var value = day.metrics(now,live);
+            if (!day.speedReady(live ? now : value.last())) continue;
+            measured += value.workingCompleted();
+            duration += value.workMs();
+        }
+        return new PeriodSummary(true, completed, duration > 0 && measured > 0
+                ? "평균 " + DeliveryProgressText.rate(measured * 3_600_000.0 / duration) : "");
     }
 
     static Summary summary(DeliveryProgress.Day day, long now, boolean live) {
