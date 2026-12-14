@@ -18,8 +18,12 @@ import org.json.JSONObject;
 final class DeliveryProgressStore {
     static final String ENABLED = "deliveryProgressEnabled";
     static final String BACKGROUND_TRANSPARENCY = "deliveryBannerBackgroundTransparency";
+    static final String HIDE_COMPLETED_BANNER = "deliveryHideCompletedBanner";
     static boolean bannerEnabled(android.content.SharedPreferences settings) {
         return settings.getBoolean(ENABLED, false);
+    }
+    static boolean hideCompletedBanner(android.content.SharedPreferences settings) {
+        return settings.getBoolean(HIDE_COMPLETED_BANNER, false);
     }
     private static DeliveryProgressStore instance;
     private final File directory;

@@ -34,6 +34,7 @@ public final class DeliveryProgressFixtures {
         refreshButtonOnlyWhenRemainingNeedsConfirmation();
         stagedProgressDesignUsesActualZoneStarts();
         savedTodayCompletionRestoresWithoutAnotherRead();
+        completionBannerPreferenceDoesNotChangeTheJournal();
         outsideBannerShowsSavedProgressWithoutPolling();
         outsideBannerExpansionFollowsScreenChangesOnly();
         bannerSettingsKeepBackgroundAndAnchorsSeparate();
@@ -763,6 +764,30 @@ public final class DeliveryProgressFixtures {
         stable(watch,generic,new DeliveryProgress.Sample(Map.of(),false,true),1);
         check(DeliveryProgressText.savedCompletionPanel(generic,START+2*M) == null && !generic.hasFirstDelivery(),
                 "a generic zero card or empty list never manufactures finished state");
+    }
+
+    private static void completionBannerPreferenceDoesNotChangeTheJournal() throws Exception {
+        var watch = new DeliveryProgress.Watch();
+        var day = day();
+        stable(watch,day,route(10,10),0);
+        stable(watch,day,route(2,10),1);
+        check(!DeliveryProgressText.hideCompletedBanner(true,day,START+2*M),
+                "the completion preference does not hide an active delivery banner");
+        stable(watch,day,route(0,10),3);
+        var reopened = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        String journal = reopened.json().toString();
+        check(DeliveryProgressText.hideCompletedBanner(true,day,START+4*M)
+                && DeliveryProgressText.hideCompletedBanner(true,reopened,START+5*M),
+                "confirmed completion suppresses the banner both live and after restart");
+        check(!DeliveryProgressText.hideCompletedBanner(false,reopened,START+5*M)
+                && DeliveryProgressText.lastConfirmedOverview(reopened,START+5*M).panel().percent().equals("100%")
+                && journal.equals(reopened.json().toString()) && reopened.metrics(START+5*M,false).completed() == 10,
+                "turning off suppression restores the summary without changing the journal or statistics");
+        var placeholder = day();
+        stable(new DeliveryProgress.Watch(),placeholder,route(0,0),0);
+        check(!DeliveryProgressText.hideCompletedBanner(true,placeholder,START+5*M)
+                && !DeliveryProgressText.hideCompletedBanner(true,reopened,START+24*60*M),
+                "a standalone zero or completion from a previous date cannot trigger suppression");
     }
 
     private static void outsideBannerShowsSavedProgressWithoutPolling() throws Exception {

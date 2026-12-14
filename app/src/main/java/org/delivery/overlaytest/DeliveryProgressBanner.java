@@ -21,6 +21,7 @@ import android.widget.TextView;
 import java.time.LocalDate;
 import java.util.Objects;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 
 /** Non-modal companion overlay. The initial anchor protects the source controls; saved anchors use the screen. */
 final class DeliveryProgressBanner {
@@ -33,6 +34,7 @@ final class DeliveryProgressBanner {
     private final android.content.SharedPreferences settings;
     private final Runnable refreshAction, cancelAction, diagnosticAction, detailedDiagnosticAction, manualDiagnosticAction, manualAction;
     private final BiConsumer<LocalDate,String> confirmAction;
+    private final BooleanSupplier hideCompleted;
     private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
     private final java.util.ArrayDeque<String> placements = new java.util.ArrayDeque<>();
     private LinearLayout window, header, fixedBody, rows;
@@ -58,7 +60,7 @@ final class DeliveryProgressBanner {
 
     DeliveryProgressBanner(Context context,Runnable refreshAction,Runnable cancelAction,Runnable diagnosticAction,
                            Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Runnable manualAction,
-                           BiConsumer<LocalDate,String> confirmAction) {
+                           BiConsumer<LocalDate,String> confirmAction,BooleanSupplier hideCompleted) {
         this.context = context;
         this.refreshAction = refreshAction;
         this.cancelAction = cancelAction;
@@ -67,6 +69,7 @@ final class DeliveryProgressBanner {
         this.manualDiagnosticAction = manualDiagnosticAction;
         this.manualAction = manualAction;
         this.confirmAction = confirmAction;
+        this.hideCompleted = hideCompleted;
         manager = context.getSystemService(WindowManager.class);
         settings = AddonState.preferences(context);
         placementPrefs = context.getSharedPreferences("delivery_banner_placement",Context.MODE_PRIVATE);
@@ -104,7 +107,6 @@ final class DeliveryProgressBanner {
         if (confirming != null && (overview == null || !overview.date().equals(confirmationDate)
                 || overview.rows().stream().noneMatch(row -> row.key().equals(confirming.key()) && row.canConfirm())))
             clearConfirmation();
-        if (window == null) makeView();
         apply();
     }
 
@@ -118,7 +120,6 @@ final class DeliveryProgressBanner {
         if (safe == null || safe.height() < dp(48) || safe.width() < dp(48)) { hide(); return; }
         data = DeliveryProgressText.outside(remaining);
         overview = snapshot;
-        if (window == null) makeView();
         apply();
     }
 
@@ -136,6 +137,10 @@ final class DeliveryProgressBanner {
         data = null;
         overview = null;
         clearConfirmation();
+        removeWindow();
+    }
+
+    private void removeWindow() {
         if (window != null) {
             window.setVisibility(View.GONE);
             try { if (installed) manager.removeViewImmediate(window); }
@@ -143,6 +148,7 @@ final class DeliveryProgressBanner {
         }
         window = null;
         installed = false;
+        position = null;
     }
 
     String placementDiagnostic() { return String.join("\n",placements); }
@@ -401,9 +407,17 @@ final class DeliveryProgressBanner {
     }
 
     private void apply() {
-        if (window == null || data == null) return;
+        if (data == null) return;
         safe = permittedBounds();
         if (safe == null) return;
+        if (hideCompleted.getAsBoolean()) {
+            placement("숨김 · 배송 완료 설정");
+            collapse();
+            expansion.present(false);
+            removeWindow();
+            return;
+        }
+        if (window == null) makeView();
         var panel = overview == null ? null : overview.panel();
         boolean done = panel != null && panel.complete();
         expansion.present(done);

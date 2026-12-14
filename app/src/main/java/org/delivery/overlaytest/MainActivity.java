@@ -175,17 +175,24 @@ public final class MainActivity extends Activity {
 
         LinearLayout features = section(body, "기능 설정");
         LinearLayout progressOptions = collapsibleSection(features, "배송 현황 표시",
-                "스마일마스터 배달완료 화면에서 남은 건수와 예상 마감을 보여줘요.",
+                "배송 진행률과 남은 물량을 기록하고 배너로 표시합니다. 끄면 배송 현황 추적과 배너 표시를 중지합니다.",
                 R.drawable.ui_progress_gauge, ui.info, 1, () -> enabledCount(DeliveryProgressStore.bannerEnabled(settings)));
         android.widget.CheckBox showProgress = new android.widget.CheckBox(this);
-        showProgress.setText("배달완료 화면에 표시");
+        showProgress.setText("배송 현황 사용");
         showProgress.setTextColor(ui.ink);
         showProgress.setMinHeight(dp(48));
         showProgress.setChecked(DeliveryProgressStore.bannerEnabled(settings));
         showProgress.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(DeliveryProgressStore.ENABLED, checked).apply());
         place(progressOptions, showProgress, 2);
-        place(progressOptions, label("배달완료 화면의 구역 카드만 읽습니다. 배달완료나 전송 버튼은 누르지 않습니다.", 13, ui.muted, false), 2);
+        Switch hideCompleted = new Switch(this);
+        hideCompleted.setText("배송 완료 시 배너 숨기기");
+        hideCompleted.setTextColor(ui.ink);
+        hideCompleted.setMinHeight(dp(48));
+        hideCompleted.setChecked(DeliveryProgressStore.hideCompletedBanner(settings));
+        hideCompleted.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(DeliveryProgressStore.HIDE_COMPLETED_BANNER, checked).apply());
+        place(progressOptions, hideCompleted, 2);
         addDeliveryTransparency(progressOptions);
         divider(features);
         LinearLayout cameraOptions = collapsibleSection(features, "카메라와 주소 안내", "카메라 열기 · 동 확인 · 주소 음성",

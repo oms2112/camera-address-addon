@@ -87,10 +87,17 @@ final class DeliveryProgressController {
 
     DeliveryProgressController(DeliveryService service) {
         this.service = service;
+        store = DeliveryProgressStore.get(service);
         banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted,
                 () -> requestCardDiagnostic(false), () -> requestCardDiagnostic(true),
-                this::prepareManualProbe, this::manualAction, this::confirmLastZone);
-        store = DeliveryProgressStore.get(service);
+                this::prepareManualProbe, this::manualAction, this::confirmLastZone, this::hideCompletedBanner);
+    }
+
+    private boolean hideCompletedBanner() {
+        boolean requested = DeliveryProgressStore.hideCompletedBanner(AddonState.preferences(service));
+        if (!requested) return false;
+        long now = System.currentTimeMillis();
+        return DeliveryProgressText.hideCompletedBanner(requested,store.today(now),now);
     }
 
     private void confirmLastZone(LocalDate offeredDate,String key) {

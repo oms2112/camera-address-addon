@@ -89,7 +89,8 @@ public final class DeliveryService extends AccessibilityService {
                     if (!preferences.getBoolean(key, false)) leaveDeliveryProgress();
                     else if (this.enabled) handler.post(refresh);
                 }
-                if (DeliveryProgressStore.BACKGROUND_TRANSPARENCY.equals(key) && this.deliveryProgress != null)
+                if ((DeliveryProgressStore.BACKGROUND_TRANSPARENCY.equals(key)
+                        || DeliveryProgressStore.HIDE_COMPLETED_BANNER.equals(key)) && this.deliveryProgress != null)
                     handler.post(() -> {
                         if (this.deliveryProgress != null) this.deliveryProgress.updateBannerAppearance();
                     });

@@ -138,6 +138,10 @@ final class DeliveryProgressText {
                 time(metrics.first()) + " ~ " + time(metrics.last()),"",true);
     }
 
+    static boolean hideCompletedBanner(boolean requested,DeliveryProgress.Day day,long now) {
+        return requested && day.savedCompletion(now) != null;
+    }
+
     private static String measuredSpeed(DeliveryProgress.Day day,DeliveryProgress.Metrics metrics,long asOf) {
         return day.speedReady(asOf) ? "시간당 평균 " + String.format(Locale.KOREA,"%,.1f건",metrics.rate())
                 : "시간당 평균 측정 전";
