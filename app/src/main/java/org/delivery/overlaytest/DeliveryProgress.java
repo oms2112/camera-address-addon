@@ -132,6 +132,93 @@ final class DeliveryProgress {
         }
     }
 
+    /** Holds a verified delivery viewport across only the driver's photo/signature workflow.
+     * The camera itself supplies no delivery data; only the settled return frame can count. */
+    static final class PhotoReturn {
+        enum State { NONE, WAITING, VERIFIED, REJECTED }
+        record Result(State state,Sample before,String reason) {}
+        private static final long ENTRY_MS = 10_000, PHOTO_LIMIT_MS = 5 * 60_000, RETURN_SETTLE_LIMIT_MS = 6_000;
+        private LocalDate date;
+        private Sample before, candidate;
+        private String selected;
+        private long seenAt,cameraExpectedAt = -1,photoAt = -1,firstReturnAt = -1,candidateAt;
+
+        void remember(Day day,Sample frame,String selected,long uptime) {
+            if (photoAt >= 0 || frame.zones().isEmpty() || frame.explicitZero()) return;
+            for (var entry : frame.zones().entrySet()) {
+                Zone saved = day.zone(entry.getKey());
+                if (saved == null || saved.remaining() != entry.getValue().remaining()) return;
+            }
+            this.before = frame;
+            this.date = day.date;
+            this.selected = selected;
+            seenAt = uptime;
+        }
+
+        void photoTapped(long uptime) { if (before != null && uptime-seenAt <= ENTRY_MS) cameraExpectedAt = uptime; }
+        boolean active() { return photoAt >= 0; }
+
+        boolean openPhoto(LocalDate today,long uptime) {
+            if (active() || before == null || !today.equals(date) || uptime-seenAt > ENTRY_MS) return false;
+            photoAt = uptime;
+            return true;
+        }
+
+        boolean openCamera(LocalDate today,long uptime) {
+            return cameraExpectedAt >= 0 && uptime-cameraExpectedAt <= ENTRY_MS && openPhoto(today,uptime);
+        }
+
+        void clear() {
+            before = candidate = null;
+            cameraExpectedAt = photoAt = firstReturnAt = -1;
+        }
+
+        Result observe(Day day,Sample after,boolean stableRead,Integer queued,long uptime) {
+            if (!active()) return new Result(State.NONE,null,"");
+            if (!day.date.equals(date) || uptime-photoAt > PHOTO_LIMIT_MS)
+                return end(State.REJECTED,null,"사진 복귀 기준 만료");
+            if (firstReturnAt < 0) firstReturnAt = uptime;
+            if (uptime-firstReturnAt > RETURN_SETTLE_LIMIT_MS)
+                return end(State.REJECTED,null,"복귀한 구역 수량이 안정되지 않음");
+            if (!stableRead || after.zones().isEmpty() || after.explicitZero()) {
+                candidate = null;
+                return new Result(State.WAITING,null,"사진 복귀 · 구역 판독 대기");
+            }
+            if (!after.equals(candidate)) {
+                candidate = after;
+                candidateAt = uptime;
+                return new Result(State.WAITING,null,"사진 복귀 · 구역 수량 안정화 대기");
+            }
+            if (uptime-candidateAt < STABILITY_MS) return new Result(State.WAITING,null,"사진 복귀 · 구역 수량 안정화 대기");
+            if (!new ArrayList<>(before.zones().keySet()).equals(new ArrayList<>(after.zones().keySet())))
+                return end(State.REJECTED,null,"촬영 전후 구역이 다름 · 사라진 구역 또는 화면 밖 구역 제외");
+            String matched = null;
+            for (var entry : before.zones().entrySet()) {
+                String key = entry.getKey();
+                Zone prior = entry.getValue(), current = after.zones().get(key), saved = day.zone(key);
+                if (saved == null || saved.remaining() != prior.remaining()
+                        || prior.initial() != null && current.initial() != null && !prior.initial().equals(current.initial()))
+                    return end(State.REJECTED,null,"촬영 전 구역과 저장 기준이 다름");
+                if (prior.remaining() == current.remaining()) continue;
+                if (matched != null || current.remaining() == 0 || current.remaining() > prior.remaining()
+                        || day.driverConfirmed(key) || selected != null && !selected.equals(key))
+                    return end(State.REJECTED,null,"촬영 전후 감소가 같은 구역의 완료로 확인되지 않음");
+                matched = key;
+            }
+            if (matched != null && queued != null && queued > 0) {
+                candidate = null;
+                return new Result(State.WAITING,null,"사진 복귀 · 전송 대기 표시 유지");
+            }
+            return end(State.VERIFIED,before,matched == null ? "같은 구역·수량으로 복귀 · 완료 추가 없음"
+                    : "같은 구역 수량 감소 확인");
+        }
+
+        private Result end(State state,Sample anchor,String reason) {
+            clear();
+            return new Result(state,anchor,reason);
+        }
+    }
+
     /** Stable readings record reductions only for individually continuous zone identities. */
     static final class Watch {
         private static final long LOADING_GRACE_MS = 2_000;
@@ -164,7 +251,7 @@ final class DeliveryProgress {
 
         boolean hasBaseline() { return accepted != null; }
 
-        Observation recordVerifiedSend(Day day,Sample before,Sample after,long now,long uptime) {
+        Observation recordVerifiedReturn(Day day,Sample before,Sample after,long now,long uptime) {
             suspend();
             accepted = before;
             continuouslyVisible.addAll(before.zones().keySet());

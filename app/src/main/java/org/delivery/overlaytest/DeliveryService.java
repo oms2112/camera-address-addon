@@ -325,7 +325,11 @@ public final class DeliveryService extends AccessibilityService {
             return;
         }
         PickupSingleReceipt.onEvent(event);
-        if (cameraEvent && enabled) leaveDeliveryProgress();
+        if (cameraEvent && enabled) {
+            var progress = enabledDeliveryProgress();
+            if (progress != null) progress.cameraShown();
+            else leaveDeliveryProgress();
+        }
         if (cameraEvent && enabled && showPreparedCameraBanner(event)) return;
         handleAccessibilityEvent(event);
     }
@@ -414,7 +418,11 @@ public final class DeliveryService extends AccessibilityService {
         }
         try {
             CharSequence owner = root.getPackageName();
-            if (owner == null || !MALPS.contentEquals(owner)) {
+            if (owner != null && SAMSUNG_CAMERA.contentEquals(owner)) {
+                var progress = enabledDeliveryProgress();
+                if (progress != null) progress.cameraShown();
+                else leaveDeliveryProgress();
+            } else if (owner == null || !MALPS.contentEquals(owner)) {
                 if (owner != null && !isTemporarySystemWindow(owner) && deliveryProgress != null)
                     deliveryProgress.externalAppShown();
                 leaveDeliveryProgress();
@@ -521,7 +529,9 @@ public final class DeliveryService extends AccessibilityService {
                     CharSequence owner = root.getPackageName();
                     if (owner != null && MALPS.contentEquals(owner)) {
                         Screen screen = new Screen(root, MALPS, savedPhotoSignKey, aliases);
-                        if (!screen.incomplete && screen.photoSignTitle) {
+                        if (!screen.incomplete && screen.photoSignTitle && !screen.deliveryListTitle) {
+                            var progress = enabledDeliveryProgress();
+                            if (progress != null) progress.photoSignShown();
                             readPhotoScreen(screen, root.getWindowId(), now);
                             return;
                         }
@@ -541,7 +551,12 @@ public final class DeliveryService extends AccessibilityService {
         if (settings.getBoolean(DeliveryProgressStore.ENABLED, false) && !PickupBatchFlow.active() && !PickupFlow.active()) {
             try {
                 if (deliveryProgress == null) deliveryProgress = new DeliveryProgressController(this);
-                deliveryProgress.observe(root, !screen.deliveryListTitle && !screen.incomplete);
+                if (screen.photoSignTitle && !screen.deliveryListTitle && !screen.incomplete) {
+                    deliveryProgress.photoSignShown();
+                } else {
+                    if (screen.scanListTitle && !screen.incomplete) deliveryProgress.externalAppShown();
+                    deliveryProgress.observe(root, !screen.deliveryListTitle && !screen.incomplete);
+                }
             } catch (RuntimeException unavailable) { leaveDeliveryProgress(); }
         } else leaveDeliveryProgress();
         if (screen.scanListTitle && !screen.photoSignTitle && !screen.incomplete) {

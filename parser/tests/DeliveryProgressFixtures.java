@@ -41,6 +41,7 @@ public final class DeliveryProgressFixtures {
         firstDeliveryImmediatelyAfterSweep();
         firstDeliveryWithUnsettledNeighbors();
         sentBadgeConnectsTheSameZoneAcrossAVisit();
+        photoVisitKeepsTheSameZoneBaseline();
         sendFooterEvidence();
         freeBannerPlacement();
         tracking();
@@ -1006,7 +1007,7 @@ public final class DeliveryProgressFixtures {
             var verified = receipt.observe(day,after,0,1000*n+650);
             long now = START+(4-n)*M;
             check(verified.state() == DeliveryProgress.SendReceipt.State.VERIFIED
-                    && watch.recordVerifiedSend(day,verified.before(),after,now,1000*n+650).completed() == 1,
+                    && watch.recordVerifiedReturn(day,verified.before(),after,now,1000*n+650).completed() == 1,
                     "badge clearance and the same zone's exact reduction survive loss of the live watch");
             check(receipt.observe(day,after,0,1000*n+1000).state() == DeliveryProgress.SendReceipt.State.NONE,
                     "the same receipt cannot apply twice");
@@ -1036,6 +1037,68 @@ public final class DeliveryProgressFixtures {
             var rejected = receipt.observe(d,newer,0,2500);
             check(rejected.state() != DeliveryProgress.SendReceipt.State.VERIFIED
                     && !d.hasFirstDelivery(), "no click, disappearance, scope changes, external app, mismatch or prior result cannot count");
+        }
+    }
+
+    private static void photoVisitKeepsTheSameZoneBaseline() throws Exception {
+        var day = DeliveryProgress.Day.afterDeletion(DeliveryProgress.date(START));
+        var watch = new DeliveryProgress.Watch();
+        var photos = new DeliveryProgress.PhotoReturn();
+        var initial = new java.util.LinkedHashMap<String,DeliveryProgress.Zone>();
+        initial.put(A,z(5,null)); initial.put(B,z(10,null));
+        var before = sample(false,initial);
+        stable(watch,day,before,0);
+        for (int count=10;count>=9;count--) {
+            long now = START+(11-count)*M, up = (11-count)*60_000;
+            photos.remember(day,before,B,up);
+            check(photos.openPhoto(day.date,up+400) && photos.active()
+                    && !photos.openCamera(day.date,up+450),"photo screen starts the hold once even if a camera follows");
+            watch.suspend(); // The delivery pane no longer owns the active Android window.
+            var newer = new java.util.LinkedHashMap<>(before.zones());
+            newer.put(B,z(count-1,null));
+            var after = sample(false,newer);
+            var first = photos.observe(day,after,true,null,up+30_000);
+            check(first.state() == DeliveryProgress.PhotoReturn.State.WAITING,
+                    "one read after taking a photo never counts a delivery");
+            var proof = photos.observe(day,after,true,null,up+30_450);
+            check(proof.state() == DeliveryProgress.PhotoReturn.State.VERIFIED
+                    && watch.recordVerifiedReturn(day,proof.before(),after,now,up+30_450).completed() == 1,
+                    "return to the same named zone records its actual decrease without requiring a send badge");
+            check(photos.observe(day,after,true,null,up+31_000).state() == DeliveryProgress.PhotoReturn.State.NONE,
+                    "used photo evidence cannot be replayed");
+            before = after;
+        }
+        var saved = DeliveryProgress.Day.read(day.date,day.json());
+        check(saved.zone(B).remaining() == 8 && saved.metrics(START+3*M,false).completed() == 2
+                && saved.metrics(START+3*M,false).last() == START+2*M,
+                "10 to 9 to 8 after two photo visits persists two completions");
+
+        for (int kind=0;kind<7;kind++) {
+            var untouched = day();
+            watch = new DeliveryProgress.Watch();
+            var base = sample(false,initial);
+            stable(watch,untouched,base,0);
+            photos.remember(untouched,base,B,100);
+            check(!photos.openCamera(untouched.date,200),"unrelated camera without a verified photo entry cannot use the baseline");
+            if (kind != 0) {
+                photos.photoTapped(220);
+                photos.openCamera(untouched.date,260);
+                watch.suspend();
+            }
+            var candidate = new java.util.LinkedHashMap<>(initial);
+            if (kind != 1) candidate.put(B,z(9,null));
+            if (kind == 2) candidate.remove(B); // card disappearing
+            if (kind == 3) photos.clear(); // home, another app, filter or explicit refresh
+            if (kind == 4) candidate.put(A,z(4,null)); // scope no longer identifies one delivery
+            if (kind == 5) candidate.put(B,z(0,null)); // last-card or day-zero is a separate path
+            long tick = kind == 6 ? 360_000 : 3_000;
+            var next = sample(false,candidate);
+            photos.observe(untouched,next,true,null,tick);
+            var proof = photos.observe(untouched,next,true,null,tick+500);
+            if (proof.state() == DeliveryProgress.PhotoReturn.State.VERIFIED)
+                check(watch.recordVerifiedReturn(untouched,proof.before(),next,START+M,tick+500).completed() == 0,
+                        "returning unchanged re-establishes regular monitoring but does not count");
+            check(!untouched.hasFirstDelivery(),"missing photo proof, unchanged counts, navigating, disappearance or a late return never invents delivery");
         }
     }
 
