@@ -31,12 +31,9 @@ final class DeliveryProgressController {
     private final DeliveryProgressBanner banner;
     private final DeliveryProgressStore store;
     private final DeliveryProgress.Watch watch = new DeliveryProgress.Watch();
-    private final DeliveryProgress.SendReceipt sendReceipt = new DeliveryProgress.SendReceipt();
-    private final DeliveryProgress.PhotoReturn photoReturn = new DeliveryProgress.PhotoReturn();
-    private DeliveryProgressReader.SendFooter lastSendFooter;
-    private DeliveryProgress.Sample lastSendFrame;
-    private String lastSendSelected;
-    private long lastSendReadAt = -1;
+    private boolean awaitingDefaultFilter;
+    private long filterChangedAt = -1;
+    private boolean pendingLedgerSave;
     private final java.util.ArrayDeque<String> completionDiagnostics = new java.util.ArrayDeque<>();
     private DeliveryProgressReader.Box ordinaryCardBand;
     private int ordinaryHeaderBottom = -1;
@@ -109,8 +106,8 @@ final class DeliveryProgressController {
             Toast.makeText(service,store.saveError() ? "기사 확인을 저장하지 못했어요. 다시 시도해 주세요."
                     : "이미 기록됐거나 마지막 1건이 아니에요.",Toast.LENGTH_SHORT).show();
         } else {
-            sendReceipt.clear();
-            photoReturn.clear();
+
+
             var saved = store.today(now);
             if (saved.sweepSnapshot() != null) lastRefresh = saved.sweepSnapshot();
             if (lastRefreshManual) finishedManualDiagnostic = lastRefresh;
@@ -133,8 +130,8 @@ final class DeliveryProgressController {
 
     void requestRefresh() {
         if (sweep != null || manualScan != null || manualStartUntil != 0) return;
-        sendReceipt.clear();
-        photoReturn.clear();
+
+
         requestedUntil = SystemClock.elapsedRealtime() + 5_000;
         service.requestDeliveryRead();
     }
@@ -143,8 +140,8 @@ final class DeliveryProgressController {
 
     private void manualAction() {
         if (!deliveryPage || sweep != null) return;
-        sendReceipt.clear();
-        photoReturn.clear();
+
+
         if (manualScan != null) {
             manualEndRequested = true;
             service.cancelDeliveryTimeout(manualTimeout);
@@ -190,18 +187,10 @@ final class DeliveryProgressController {
     }
 
     void onDeliveryClick(AccessibilityEvent event) {
-        if (event.getWindowId() == currentWindow) {
-            boolean filter = isDeliveryFilterEvent(event);
-            if (filter) {
-                sendReceipt.clear();
-                photoReturn.clear();
-            } else {
-                if (event.getText().stream().anyMatch(DeliveryProgressController::isPhotoLabel)
-                        || isPhotoLabel(event.getContentDescription()))
-                    photoReturn.photoTapped(SystemClock.elapsedRealtime());
-                observeSendClick(event);
-            }
-            watch.interruptLastCard(filter);
+        if (event.getWindowId() == currentWindow && isDeliveryFilterEvent(event)) {
+            awaitingDefaultFilter = true;
+            filterChangedAt = SystemClock.elapsedRealtime();
+            watch.interruptLastCard(true);
         }
         manualStartUntil = 0;
         finishManualScan();
@@ -211,51 +200,10 @@ final class DeliveryProgressController {
 
     void onDeliverySelection(AccessibilityEvent event) {
         if (event.getWindowId() == currentWindow && isDeliveryFilterEvent(event)) {
-            sendReceipt.clear();
-            photoReturn.clear();
+            awaitingDefaultFilter = true;
+            filterChangedAt = SystemClock.elapsedRealtime();
             watch.interruptLastCard(true);
         }
-    }
-
-    private static boolean isPhotoLabel(CharSequence value) {
-        return value != null && value.length() <= 30
-                && value.toString().replaceAll("\\s+","").matches("사진(?:촬영)?[/·]?서명|사진촬영");
-    }
-
-    private void observeSendClick(AccessibilityEvent event) {
-        long uptime = SystemClock.elapsedRealtime();
-        if (!deliveryPage || sweep != null || manualScan != null || requestedUntil != 0 || manualStartUntil != 0
-                || lastSendFooter == null || lastSendFrame == null || uptime-lastSendReadAt > 3_000) return;
-        var source = eventSourceBounds(event);
-        var labels = event.getText();
-        boolean labelIsSend = labels.stream().anyMatch(DeliveryProgressReader::isSendLabel)
-                || DeliveryProgressReader.isSendLabel(event.getContentDescription());
-        if (!lastSendFooter.matchesClick(source) && (source != null || !labelIsSend)) return;
-        Integer queue = lastSendFooter.queued();
-        var stated = DeliveryProgressReader.explicitSendCount(event.getContentDescription());
-        for (var label : labels) {
-            var amount = DeliveryProgressReader.explicitSendCount(label);
-            if (amount != null && stated != null && !amount.equals(stated)) {
-                sendReceipt.clear();
-                completionDiagnostic("전송 클릭 확인 · 클릭에 표시된 건수 불일치");
-                return;
-            }
-            if (amount != null) stated = amount;
-        }
-        if (stated != null) {
-            if (queue != null && queue > 0 && !queue.equals(stated)) {
-                sendReceipt.clear();
-                completionDiagnostic("전송 클릭 확인 · 클릭·기존 배지의 건수 불일치");
-                return;
-            }
-            queue = stated;
-        }
-        if (queue == null || queue == 0) {
-            completionDiagnostic("전송 클릭 확인 · 전송 대기 건수 미판독");
-            return;
-        }
-        boolean armed = sendReceipt.arm(store.today(System.currentTimeMillis()),lastSendFrame,lastSendSelected,queue,uptime);
-        completionDiagnostic("전송 클릭 확인 · " + queue + "건 · " + (armed ? "복귀 후 비교 준비" : "직전 구역·저장 기준 불일치"));
     }
 
     private boolean isDeliveryFilterEvent(AccessibilityEvent event) {
@@ -263,6 +211,7 @@ final class DeliveryProgressController {
         var bounds = eventSourceBounds(event);
         return bounds != null && bounds.height() > 0
                 && bounds.top() >= ordinaryCardBand.bottom() && bounds.top() < ordinaryHeaderBottom
+                && bounds.left()+bounds.width()/2 < ordinaryCardBand.left()+ordinaryCardBand.width()/2
                 && bounds.bottom() <= ordinaryHeaderBottom + Math.max(8,bounds.height()/3);
     }
 
@@ -346,30 +295,13 @@ final class DeliveryProgressController {
     }
 
     void disable() {
-        sendReceipt.clear();
-        photoReturn.clear();
+
+
         clearVisit();
         currentWindow = -1;
         sampledAt = -1;
         reportWatch.reset();
         banner.leaveScreen();
-    }
-
-    void externalAppShown() {
-        sendReceipt.clear();
-        photoReturn.clear();
-    }
-
-    void photoSignShown() {
-        if (photoReturn.openPhoto(DeliveryProgress.date(System.currentTimeMillis()),SystemClock.elapsedRealtime()))
-            completionDiagnostic("사진·서명 화면 확인 · 배달완료 비교 기준 보관");
-        leave();
-    }
-
-    void cameraShown() {
-        if (photoReturn.openCamera(DeliveryProgress.date(System.currentTimeMillis()),SystemClock.elapsedRealtime()))
-            completionDiagnostic("사진 버튼으로 연 카메라 확인 · 배달완료 비교 기준 보관");
-        leave();
     }
 
     void historyDeleted() {
@@ -392,12 +324,11 @@ final class DeliveryProgressController {
 
     void rootUnavailable() {
         if (deliveryPage) {
-            sendReceipt.leftScreen();
             if (sweep != null) finishSweep(false,"배달완료 창 임시 미확인");
             if (manualScan != null) finishManualScan();
             lastReviewAllowed = false;
             watch.rootUnavailable(SystemClock.elapsedRealtime());
-            completionDiagnostic("배달완료 창 일시 미확인 · 같은 창·같은 구역 재확인 대기");
+            completionDiagnostic("배달완료 창 일시 미확인 · 저장된 같은 구역 기준 유지");
         }
         showOutside();
     }
@@ -413,14 +344,9 @@ final class DeliveryProgressController {
     }
 
     private void clearVisit() {
-        sendReceipt.leftScreen();
-        lastSendFooter = null;
-        lastSendFrame = null;
-        lastSendReadAt = -1;
         lastReviewAllowed = false;
         lastVisibleZoneKeys = java.util.Set.of();
-        if (watch.hasBaseline()) completionDiagnostic(photoReturn.active()
-                ? "촬영 중 · 배달완료 판독 일시 중지" : "배달완료 화면 이탈 · 연속 관찰 종료");
+        if (watch.hasBaseline()) completionDiagnostic("배달완료 화면 밖 · 수량 판독만 중지 · 저장된 구역 기준 유지");
         ordinaryCardBand = null;
         ordinaryHeaderBottom = -1;
         manualStartUntil = 0;
@@ -436,33 +362,7 @@ final class DeliveryProgressController {
     }
 
     void checkWindowCoverage() {
-        if (!deliveryPage) return;
-        if (sameAppDialog(-1)) rootUnavailable();
-        else if (coveredByActiveWindow()) leave();
-    }
-
-    /** Inspect only ownership and bounds of an inset covering window, never dialog text. */
-    private boolean sameAppDialog(int expectedWindow) {
-        var windows = service.getWindows();
-        try {
-            AccessibilityWindowInfo route = null;
-            for (var window : windows) if (window.getId() == currentWindow) { route = window; break; }
-            if (route == null) return false;
-            var bounds = windowBounds(route);
-            for (var window : windows) {
-                if (window.getLayer() <= route.getLayer() || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
-                        || !window.isActive() && !window.isFocused()
-                        || expectedWindow >= 0 && expectedWindow != window.getId()
-                        || !DeliveryProgressPlacement.isInsetDialog(bounds,windowBounds(window))) continue;
-                var root = Build.VERSION.SDK_INT >= 33 ? window.getRoot(0) : window.getRoot();
-                if (root == null) continue;
-                try { if (DeliveryService.MALPS.contentEquals(root.getPackageName() == null ? "" : root.getPackageName())) return true; }
-                finally { root.recycle(); }
-            }
-            return false;
-        } finally {
-            for (var window : windows) window.recycle();
-        }
+        if (deliveryPage && coveredByActiveWindow()) leave();
     }
 
     /** A system shade can take focus before Android switches the reported active root.
@@ -521,18 +421,16 @@ final class DeliveryProgressController {
     void observe(AccessibilityNodeInfo root, boolean definitelyNotDelivery) {
         long uptime = SystemClock.elapsedRealtime(), now = System.currentTimeMillis();
         LocalDate today = DeliveryProgress.date(now);
-        if (deliveryPage && today.equals(date) && root.getWindowId() != currentWindow && sameAppDialog(root.getWindowId())) {
-            rootUnavailable();
-            return;
-        }
         if (root.getWindowId() != currentWindow || !today.equals(date)) {
             clearVisit();
             sampledAt = -1;
             reportWatch.reset();
             currentWindow = root.getWindowId();
             if (!today.equals(date)) {
-                sendReceipt.clear();
-                photoReturn.clear();
+                awaitingDefaultFilter = false;
+                pendingLedgerSave = false;
+
+
                 var saved = store.today(now);
                 lastRefresh = saved.sweepSnapshot();
                 lastRefreshManual = saved.manualSweepSnapshot();
@@ -548,11 +446,7 @@ final class DeliveryProgressController {
         AccessibilityNodeInfo acquiredRoot = null;
         boolean cacheDisabled = false;
         try {
-            if (coveredByActiveWindow()) {
-                if (deliveryPage && sameAppDialog(-1)) rootUnavailable();
-                else leave();
-                return;
-            }
+            if (coveredByActiveWindow()) { leave(); return; }
             var viewport = viewport();
             boolean diagnosing = diagnosticWindow == currentWindow && uptime <= diagnosticUntil;
             boolean auditWindow = "parser-staging".equals(BuildConfig.PARSER_RULES_REF)
@@ -652,13 +546,6 @@ final class DeliveryProgressController {
                 if (card.selected()) { selections++; selectedKey = key; selectedName = card.name(); schedule = card.schedule(); }
             }
             var sample = new DeliveryProgress.Sample(keys, reading.allZones() && !reader.missingNodes, reading.explicitZero());
-            var footer = reader.missingNodes ? null : DeliveryProgressReader.sendFooter(tree,viewport,reading);
-            if (sweep == null && manualScan == null && requestedUntil == 0 && manualStartUntil == 0) {
-                lastSendFooter = footer;
-                lastSendFrame = sample;
-                lastSendSelected = selections == 1 ? selectedKey : null;
-                lastSendReadAt = uptime;
-            }
             boolean comparePassive = sweep == null && passiveComparison != null && passiveComparison.capturing(uptime);
             boolean needGeometry = sweep != null || requestedUntil != 0 || manualPrepareUntil != 0 || manualCaptureUntil != 0
                     || comparePassive || manualScan != null || manualStartUntil != 0;
@@ -770,8 +657,11 @@ final class DeliveryProgressController {
             lastReviewAllowed = false;
             boolean isLoading = DeliveryProgressReader.reloadVisible(tree,viewport);
             boolean canReviewLast = DeliveryProgressReader.allowsLastReview(reading,reader.missingNodes,isLoading);
-            boolean partialReload = reader.missingNodes && !sample.explicitZero()
-                    && reading.headerBottom() >= 0 && watch.lostCards(sample);
+            if (awaitingDefaultFilter && uptime-filterChangedAt >= 400
+                    && DeliveryProgressReader.defaultFilterVisible(tree,viewport,reading,band))
+                awaitingDefaultFilter = false;
+            boolean compareSameZone = !awaitingDefaultFilter && !isLoading && reading.headerBottom() >= 0;
+            canReviewLast &= !awaitingDefaultFilter;
             if (sample.zones().isEmpty() && !sample.explicitZero() && reading.headerBottom() >= 0
                     && (reader.missingNodes || isLoading)) {
                 // This is still the verified delivery page in the same window, not a
@@ -781,38 +671,16 @@ final class DeliveryProgressController {
                 showWhileLoading(day,reading,viewport,now);
                 return;
             }
-            if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+            if (isLoading) {
+                watch.loading(uptime);
+                showWhileLoading(day,reading,viewport,now);
+                return;
+            }
+            if (compareSameZone && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 String before = watch.precheck(day,sample);
                 if (!before.isEmpty()) completionDiagnostic("접근성 판독 · " + before);
             }
-            Integer queued = footer == null ? null : footer.queued();
-            var receipt = sendReceipt.observe(day,sample,queued,uptime);
-            var photo = photoReturn.observe(day,sample,reading.headerBottom() >= 0 && !isLoading,queued,uptime);
-            boolean sent = receipt.state() == DeliveryProgress.SendReceipt.State.VERIFIED;
-            boolean returned = photo.state() == DeliveryProgress.PhotoReturn.State.VERIFIED;
-            if (!sent && !returned && (receipt.state() == DeliveryProgress.SendReceipt.State.WAITING
-                    || photo.state() == DeliveryProgress.PhotoReturn.State.WAITING)) {
-                completionDiagnostic(photo.state() == DeliveryProgress.PhotoReturn.State.WAITING ? photo.reason() : receipt.reason());
-                showWhileLoading(day,reading,viewport,keys,canReviewLast,selections == 1 ? selectedKey : null,now);
-                return;
-            }
-            if (receipt.state() == DeliveryProgress.SendReceipt.State.REJECTED)
-                completionDiagnostic("전송 복귀 미확정 · " + receipt.reason());
-            if (sent) {
-                photoReturn.clear();
-                completionDiagnostic("전송 복귀 확인 · " + receipt.reason());
-            } else if (returned) {
-                sendReceipt.clear();
-                completionDiagnostic("사진 복귀 확인 · " + photo.reason());
-            } else if (photo.state() == DeliveryProgress.PhotoReturn.State.REJECTED) {
-                completionDiagnostic("사진 복귀 미확정 · " + photo.reason());
-            }
-            var result = sent || returned
-                    ? watch.recordVerifiedReturn(day,sent ? receipt.before() : photo.before(),sample,now,uptime)
-                    : partialReload ? watch.observeRetainedCards(day,sample,now,uptime)
-                            : watch.observe(day, sample, now, uptime);
-            if (result.stable() && reading.headerBottom() >= 0 && !isLoading)
-                photoReturn.remember(day,result.sample(),selections == 1 ? selectedKey : null,uptime);
+            var result = watch.observe(day,sample,now,uptime,compareSameZone);
             if (comparePassive && passiveComparison != null) {
                 // This is the ordinary service read, before an older sweep result can mask
                 // what is displayed on the banner. Never feed it back into the closed sweep.
@@ -825,10 +693,13 @@ final class DeliveryProgressController {
             });
             boolean stored = day.rememberNames(verifiedNames) | result.changed();
             if (result.stable()) stored |= day.rememberVisibleRemaining(result.sample());
-            if (stored) store.save(day);
+            if (stored || pendingLedgerSave) {
+                store.save(day);
+                pendingLedgerSave = store.saveError();
+            }
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 if (result.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DISAPPEARED_UNVERIFIED)
-                    completionDiagnostic("카드 사라짐 · 같은 구역 0건 또는 명시적 전체 완료 근거 미확인 · 해당 카드 완료 제외");
+                    completionDiagnostic("카드 사라짐 · 해당 구역 직접 판독 없음 · 완료 제외");
                 if (result.decreased() > 0) {
                     var reductions = result.reductions().stream().map(change -> change.before() + "→" + change.after()
                             + "건" + (change.recorded() ? "(완료)" : "(완료 아님)")).toList();
@@ -837,12 +708,7 @@ final class DeliveryProgressController {
                             + "건 · " + (!result.changed() ? "저장 대상 없음" : store.saveError() ? "기기 저장 실패" : "기기 저장 확인")
                             + " · 기록 누계 " + metric.completed() + "건 · 첫 " + DeliveryProgressText.time(metric.first())
                             + " / 마지막 " + DeliveryProgressText.time(metric.last())
-                            + (!result.stable() && result.completed() > 0 ? " · 구역별 안정값" : "")
-                            + switch (result.lastCardEvidence()) {
-                                case CARD_ZERO -> " · 같은 카드 0건 판독 뒤 카드 사라짐";
-                                case DAY_ZERO -> " · 명시적 전체 완료·0건";
-                                default -> "";
-                            });
+                            + (!result.stable() && result.completed() > 0 ? " · 구역별 안정값" : ""));
                 } else if (result.stable() && result.changed()) {
                     completionDiagnostic("판독 기준 확인 · " + result.sample().zones().size() + "개 구역 · 완료 추가 없음");
                 } else if (sample.zones().isEmpty()) {
@@ -978,8 +844,6 @@ final class DeliveryProgressController {
                 report += "\n\n배송완료 기록 진단\n" + String.join("\n",completionDiagnostics)
                         + "\n" + DeliveryProgressText.speedBasis(store.today(now),now);
             }
-            report += "\n\n하단 전송 배지 · " + (lastSendFooter == null || lastSendFooter.queued() == null
-                    ? "미판독" : lastSendFooter.queued() == 0 ? "없음" : lastSendFooter.queued() + "건");
             // The existing long press on Refresh is for technical traces. The named card copy
             // does not mix those aliases with the verified rows.
             if (detailedDiagnostic) {
@@ -1140,8 +1004,9 @@ final class DeliveryProgressController {
 
     private void seedFinishedViewport(DeliveryProgress.Day day,DeliveryProgress.Sample sample) {
         if (sample.zones().isEmpty() || sample.explicitZero()) return;
+        if (awaitingDefaultFilter) return;
         boolean changed = watch.seedVerifiedViewport(day,sample);
-        photoReturn.remember(day,sample,null,SystemClock.elapsedRealtime());
+
         // Do not use earlier or off-screen sweep rows to establish continuity here.
         changed |= day.rememberVisibleRemaining(sample);
         if (changed) store.save(day);
@@ -1295,10 +1160,6 @@ final class DeliveryProgressController {
             var bounds = eventSourceBounds(event);
             if ((delta != -1 && delta != 0)
                     || DeliverySwipeProbe.source(ordinaryCardBand,bounds,bounds != null) == DeliverySwipeProbe.Source.STRIP) {
-                if (delta != -1 && delta != 0) {
-                    sendReceipt.clear();
-                    photoReturn.clear();
-                }
                 watch.interruptLastCard(true);
             }
         }
@@ -1632,14 +1493,10 @@ final class DeliveryProgressController {
                 boolean usesDescription = raw == null || raw.length() == 0;
                 boolean auditHere = auditNodes != null && box.width() > 0 && box.height() > 0
                         && box.top() >= viewport.top() && box.bottom() <= viewport.top()+viewport.height()/3;
-                boolean footerCandidate = box.top() >= viewport.top()+viewport.height()*3/4
-                        && DeliveryProgressReader.isSendLabel(raw);
-                CharSequence description = usesDescription || auditHere || footerCandidate ? info.getContentDescription() : null;
+                CharSequence description = usesDescription || auditHere ? info.getContentDescription() : null;
                 if (auditHere) auditNodes.add(new AuditNode(box,DeliveryProgressReader.diagnosticFields(raw),
                         DeliveryProgressReader.diagnosticFields(description),visible,usesDescription));
-                CharSequence value = usesDescription || footerCandidate
-                        && DeliveryProgressReader.explicitSendCount(raw) == null
-                        && DeliveryProgressReader.explicitSendCount(description) != null ? description : raw;
+                CharSequence value = usesDescription ? description : raw;
                 if (value != null && value.length() <= 160) text = value.toString().strip();
             }
             if (!visible) return null;

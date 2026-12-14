@@ -35,14 +35,12 @@ public final class DeliveryProgressFixtures {
         initialLoadAndFirstCompletionAreIndependent();
         ongoingCardDecreasesSurviveChangingViewport();
         driverConfirmsDisappearingLastZoneOnce();
+        durableSameZoneCompletionAcrossScreenVisits();
         visibleActionForTheLastOfSixteen();
         recordedThroughInterruptedProvider();
         deletedDayStartsAsPartial();
         firstDeliveryImmediatelyAfterSweep();
         firstDeliveryWithUnsettledNeighbors();
-        sentBadgeConnectsTheSameZoneAcrossAVisit();
-        photoVisitKeepsTheSameZoneBaseline();
-        sendFooterEvidence();
         freeBannerPlacement();
         tracking();
         briefWindowTransitions();
@@ -451,22 +449,25 @@ public final class DeliveryProgressFixtures {
         stableAt(prolongedWatch,prolonged,before,START);
         prolongedWatch.loading(change);
         stableAt(prolongedWatch,prolonged,after,change+3000);
-        check(!prolonged.hasFirstDelivery(), "a long unreadable window is a new baseline, not a completion");
+        check(prolonged.metrics(change+4000,false).completed() == 1, "proven same-zone decrease is retained even across a long unreadable window");
 
         var hidden = day();
         var hiddenWatch = new DeliveryProgress.Watch();
         stableAt(hiddenWatch,hidden,before,START);
         stableAt(hiddenWatch,hidden,sample(false,Map.of(B,z(1,null))),change);
+        check(!hidden.hasFirstDelivery(), "a different visible zone and the hidden card are not completions");
         stableAt(hiddenWatch,hidden,after,change+1000);
-        check(!hidden.hasFirstDelivery(), "a card that disappeared and later returned smaller is not backfilled");
+        check(hidden.metrics(change+1400,false).completed() == 1, "the same zone returning with a verified lower count is recorded once");
         var manual = day();
         var manualWatch = new DeliveryProgress.Watch();
         stableAt(manualWatch,manual,before,START);
         manualWatch.suspend();
         manual.refreshRemaining(after.zones());
-        stableAt(manualWatch,manual,after,change+1000);
         check(!manual.hasFirstDelivery() && manual.zone(A).remaining() == 1,
-                "a reduction first observed by manual browse is only a remaining-count update");
+                "a reduction in a manual browse snapshot is only a remaining-count update");
+        stableAt(manualWatch,manual,after,change+1000);
+        check(manual.metrics(change+1400,false).completed() == 1,
+                "an independently verified ordinary same-zone decrease is not lost to the browse display update");
     }
 
     private static void consecutiveDeliveriesAndVanishingLastCard() throws Exception {
@@ -499,28 +500,29 @@ public final class DeliveryProgressFixtures {
                 && zone.metrics(finish,false).completed() == 1, "a brief zero read is held while the screen settles");
         watch.observe(zone,absent,finish+200,finish+200);
         var done = watch.observe(zone,absent,finish+650,finish+650);
+        check(done.completed() == 0 && zone.zone(A).remaining() == 1
+                && zone.metrics(finish+1000,false).completed() == 1,
+                "a transient zero followed by disappearance is not a confirmed zero for the last card");
+        watch.observe(zone,explicitZoneZero,finish+1_000,finish+1_000);
+        var zero = watch.observe(zone,explicitZoneZero,finish+1_450,finish+1_450);
         var persisted = DeliveryProgress.Day.read(zone.date,new JSONObject(zone.json().toString()));
-        var metrics = persisted.metrics(finish+1000,false);
-        check(done.completed() == 1 && done.lastCardEvidence() == DeliveryProgress.LastCardEvidence.CARD_ZERO
-                && metrics.completed() == 2 && metrics.first() == START+M && metrics.last() == finish+650
-                && persisted.zone(A).remaining() == 0 && persisted.zone(B).remaining() == 7 && !persisted.finished(),
-                "2 to 1 to a proven zone zero and disappearance records two, not a whole-day completion");
-        check(watch.observe(zone,absent,finish+1000,finish+1000).completed() == 0
-                && zone.metrics(finish+1100,false).completed() == 2, "subsequent absence cannot record the last parcel again");
+        var metrics = persisted.metrics(finish+2_000,false);
+        check(zero.completed() == 1 && metrics.completed() == 2 && metrics.first() == START+M
+                && metrics.last() == finish+1_450 && persisted.zone(A).remaining() == 0 && !persisted.finished(),
+                "only a stable, directly visible zero of the same card records its final delivery");
+        stableAt(watch,zone,absent,finish+2_000);
+        check(zone.metrics(finish+3_000,false).completed() == 2, "subsequent absence cannot duplicate the final parcel");
 
         var finalDay = day();
         var finalWatch = new DeliveryProgress.Watch();
         stable(finalWatch,finalDay,route(2,2),0);
         stable(finalWatch,finalDay,route(1,2),1);
         var empty = sample(false,Map.of());
-        check(finalWatch.observe(finalDay,empty,finish,finish).completed() == 0,
-                "an empty screen while waiting for explicit whole-day status does not count");
+        check(finalWatch.observe(finalDay,empty,finish,finish).completed() == 0,"an empty screen is not a completion");
         var official = new DeliveryProgress.Sample(Map.of(),false,true);
-        finalWatch.observe(finalDay,official,finish+220,finish+220);
-        var verified = finalWatch.observe(finalDay,official,finish+650,finish+650);
-        check(verified.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DAY_ZERO
-                && finalDay.metrics(finish+650,false).completed() == 2 && finalDay.finished(),
-                "a shortly delayed explicit whole-day zero can prove the last delivery");
+        stableAt(finalWatch,finalDay,official,finish+220);
+        check(finalDay.metrics(finish+650,false).completed() == 1 && !finalDay.finished(),
+                "a whole-day zero label without a directly observed zone is not completion evidence");
 
         var scrolled = day();
         var scrollWatch = new DeliveryProgress.Watch();
@@ -608,9 +610,9 @@ public final class DeliveryProgressFixtures {
         var confirmedDay = day();
         var confirmedWatch = new DeliveryProgress.Watch();
         stable(confirmedWatch,confirmedDay,baseline,0);
-        confirmedWatch.observe(confirmedDay,sample(false,Map.of(A,z(0,null),B,z(7,null))),START+M,START+M);
-        confirmedWatch.observe(confirmedDay,visibleOther,START+M+200,START+M+200);
-        var verified = confirmedWatch.observe(confirmedDay,visibleOther,START+M+650,START+M+650);
+        var confirmedZero = sample(false,Map.of(A,z(0,null),B,z(7,null)));
+        confirmedWatch.observe(confirmedDay,confirmedZero,START+M,START+M);
+        var verified = confirmedWatch.observe(confirmedDay,confirmedZero,START+M+650,START+M+650);
         var updated = DeliveryManualZoneScan.refreshKnown(previous,verified.sample().zones());
         check(verified.completed() == 1 && confirmedDay.metrics(START+2*M,false).completed() == 1
                 && updated.remaining() == 7 && DeliveryProgressText.sweepCountIsCurrent(updated,verified),
@@ -867,8 +869,8 @@ public final class DeliveryProgressFixtures {
             long delay = expired ? 6_001 : 4_500;
             pausedWatch.observe(stopped,full,now+delay,up+delay);
             pausedWatch.observe(stopped,full,now+delay+500,up+delay+500);
-            check(stopped.metrics(now+delay+500,false).completed() == 0,
-                    "an expired root gap or an actual app/window exit cannot backfill unseen deliveries");
+            check(stopped.metrics(now+delay+500,false).completed() == 2,
+                    "the same zone establishes a verified decrease regardless of how long the screen was away");
         }
     }
 
@@ -986,140 +988,70 @@ public final class DeliveryProgressFixtures {
                 "one same-zone decrease records first delivery without waiting for other zone counts");
     }
 
-    private static void sentBadgeConnectsTheSameZoneAcrossAVisit() throws Exception {
+    private static void durableSameZoneCompletionAcrossScreenVisits() throws Exception {
         var day = DeliveryProgress.Day.afterDeletion(DeliveryProgress.date(START));
         var watch = new DeliveryProgress.Watch();
-        var receipt = new DeliveryProgress.SendReceipt();
-        var before = sample(false,new java.util.LinkedHashMap<>(Map.of(A,z(3,null),B,z(5,null),C,z(10,null))));
-        for (int n=3;n>=2;n--) {
-            day.refreshRemaining(before.zones());
-            check(receipt.arm(day,before,A,1,1000*n) && !day.driverConfirmed(A),
-                    "actual send click arms a receipt but does not record anything");
+        var atEight = sample(false,Map.of(A,z(5,null),B,z(8,null)));
+        stable(watch,day,atEight,0);
+        long initial = 0;
+        for (int remaining=7;remaining>=5;remaining--) {
+            long now = START+(8-remaining)*M;
             watch.suspend();
-            receipt.leftScreen();
-            var next = new java.util.LinkedHashMap<>(before.zones());
-            next.put(A,z(n-1,null));
-            var after = sample(false,next);
-            check(receipt.observe(day,after,1,1000*n+100).state() == DeliveryProgress.SendReceipt.State.WAITING,
-                    "a pending badge must not be interpreted as delivery");
-            check(receipt.observe(day,after,0,1000*n+200).state() == DeliveryProgress.SendReceipt.State.WAITING,
-                    "one badge-free post-send read is not enough");
-            var verified = receipt.observe(day,after,0,1000*n+650);
-            long now = START+(4-n)*M;
-            check(verified.state() == DeliveryProgress.SendReceipt.State.VERIFIED
-                    && watch.recordVerifiedReturn(day,verified.before(),after,now,1000*n+650).completed() == 1,
-                    "badge clearance and the same zone's exact reduction survive loss of the live watch");
-            check(receipt.observe(day,after,0,1000*n+1000).state() == DeliveryProgress.SendReceipt.State.NONE,
-                    "the same receipt cannot apply twice");
-            before = after;
+            day = DeliveryProgress.Day.read(day.date,day.json());
+            var narrowed = sample(false,Map.of(A,z(5,null)));
+            stableAt(watch,day,narrowed,now);
+            check(day.metrics(now,false).completed() == 7-remaining,"scrolling out of view does not complete the hidden zone");
+            var returned = sample(false,Map.of(A,z(5,null),B,z(remaining,null)));
+            day.refreshRemaining(returned.zones()); // A sweep can change the display before passive re-read.
+            check(day.metrics(now,false).completed() == 7-remaining,"a sweep is not a completion");
+            stableAt(watch,day,returned,now+1_000);
+            var metrics = day.metrics(now+1_000,false);
+            if (initial == 0) initial = now+1_000;
+            check(metrics.completed() == 8-remaining && metrics.first() == initial && metrics.last() == now+1_000,
+                    "the returning stable same-zone count records one with preserved first/last timestamps");
+            stableAt(watch,day,returned,now+2_000);
+            check(day.metrics(now+2_000,false).completed() == metrics.completed(),"same frame is not applied twice");
         }
-        var saved = DeliveryProgress.Day.read(day.date,day.json());
-        check(saved.metrics(START+2*M,false).completed() == 2 && saved.metrics(START+2*M,false).first() == START+M
-                && saved.metrics(START+2*M,false).last() == START+2*M && saved.zone(A).remaining() == 1,
-                "3 to 2 to 1 on a new partial day persists two completions and both times");
-        for (int mode=0;mode<6;mode++) {
-            var d = day();
-            var initial = new java.util.LinkedHashMap<>(before.zones());
-            initial.put(A,z(2,null));
-            var base = sample(false,initial);
-            d.refreshRemaining(base.zones());
-            var next = new java.util.LinkedHashMap<>(base.zones());
-            next.put(A,z(1,null));
-            receipt.clear();
-            if (mode != 0) receipt.arm(d,base,A,mode == 4 ? 2 : 1,1000);
-            if (mode == 1) next.remove(A);        // disappearance alone must not finish the last parcel.
-            if (mode == 2) next.put(B,z(4,null)); // more than one changed zone is ambiguous.
-            if (mode == 3) receipt.clear();       // visited an unrelated app or touched a filter.
-            receipt.leftScreen();
-            if (mode == 5) d.refreshRemaining(next); // already consumed for this zone.
-            var newer = sample(false,next);
-            receipt.observe(d,newer,0,2000);
-            var rejected = receipt.observe(d,newer,0,2500);
-            check(rejected.state() != DeliveryProgress.SendReceipt.State.VERIFIED
-                    && !d.hasFirstDelivery(), "no click, disappearance, scope changes, external app, mismatch or prior result cannot count");
-        }
-    }
+        check(DeliveryProgressDashboard.summary(day,START+4*M,true).values().get(0).equals("3건")
+                && DeliveryProgressDashboard.summary(day,START+4*M,false).values().get(0).equals("3건"),
+                "the persisted session has the same 3 completions in Today and Calendar");
+        var stale = sample(false,Map.of(A,z(5,null),B,z(6,null)));
+        var five = sample(false,Map.of(A,z(5,null),B,z(5,null)));
+        stable(watch,day,stale,5);
+        stable(watch,day,five,6);
+        check(day.metrics(START+6*M,false).completed() == 3,"a stale higher refresh never raises the same-session count floor");
+        var previousFormat = day.json();
+        previousFormat.remove("comparedZones");
+        var migrated = DeliveryProgress.Day.read(day.date,previousFormat);
+        var migratedWatch = new DeliveryProgress.Watch();
+        stable(migratedWatch,migrated,stale,5);
+        stable(migratedWatch,migrated,five,6);
+        check(migrated.metrics(START+6*M,false).completed() == 3,
+                "updating an older stored day does not recount a previously completed zone decrease");
+        var filtered = sample(false,Map.of(A,z(5,null),B,z(2,null)));
+        watch.observe(day,filtered,START+7*M,7*M,false);
+        watch.observe(day,filtered,START+7*M,7*M+400,false);
+        stable(watch,day,five,8);
+        check(day.metrics(START+8*M,false).completed() == 3 && day.comparedZone(B).remaining() == 5,
+                "a filtered revision does not count or replace the all-scope baseline");
+        var upper = new DeliveryProgressReader.Reading(List.of(),false,false,250,729);
+        var band = box(0,80,410,200);
+        var filter = text("구분",30,208,55,236);
+        check(DeliveryProgressReader.defaultFilterVisible(root(filter,text("전체",78,208,120,236)),VIEW,upper,band)
+                && !DeliveryProgressReader.defaultFilterVisible(root(filter,text("전체",78,430,120,456)),VIEW,upper,band),
+                "only the matching header filter, not unrelated text in the delivery list, re-enables comparisons");
 
-    private static void photoVisitKeepsTheSameZoneBaseline() throws Exception {
-        var day = DeliveryProgress.Day.afterDeletion(DeliveryProgress.date(START));
-        var watch = new DeliveryProgress.Watch();
-        var photos = new DeliveryProgress.PhotoReturn();
-        var initial = new java.util.LinkedHashMap<String,DeliveryProgress.Zone>();
-        initial.put(A,z(5,null)); initial.put(B,z(10,null));
-        var before = sample(false,initial);
-        stable(watch,day,before,0);
-        for (int count=10;count>=9;count--) {
-            long now = START+(11-count)*M, up = (11-count)*60_000;
-            photos.remember(day,before,B,up);
-            check(photos.openPhoto(day.date,up+400) && photos.active()
-                    && !photos.openCamera(day.date,up+450),"photo screen starts the hold once even if a camera follows");
-            watch.suspend(); // The delivery pane no longer owns the active Android window.
-            var newer = new java.util.LinkedHashMap<>(before.zones());
-            newer.put(B,z(count-1,null));
-            var after = sample(false,newer);
-            var first = photos.observe(day,after,true,null,up+30_000);
-            check(first.state() == DeliveryProgress.PhotoReturn.State.WAITING,
-                    "one read after taking a photo never counts a delivery");
-            var proof = photos.observe(day,after,true,null,up+30_450);
-            check(proof.state() == DeliveryProgress.PhotoReturn.State.VERIFIED
-                    && watch.recordVerifiedReturn(day,proof.before(),after,now,up+30_450).completed() == 1,
-                    "return to the same named zone records its actual decrease without requiring a send badge");
-            check(photos.observe(day,after,true,null,up+31_000).state() == DeliveryProgress.PhotoReturn.State.NONE,
-                    "used photo evidence cannot be replayed");
-            before = after;
-        }
-        var saved = DeliveryProgress.Day.read(day.date,day.json());
-        check(saved.zone(B).remaining() == 8 && saved.metrics(START+3*M,false).completed() == 2
-                && saved.metrics(START+3*M,false).last() == START+2*M,
-                "10 to 9 to 8 after two photo visits persists two completions");
-
-        for (int kind=0;kind<7;kind++) {
-            var untouched = day();
-            watch = new DeliveryProgress.Watch();
-            var base = sample(false,initial);
-            stable(watch,untouched,base,0);
-            photos.remember(untouched,base,B,100);
-            check(!photos.openCamera(untouched.date,200),"unrelated camera without a verified photo entry cannot use the baseline");
-            if (kind != 0) {
-                photos.photoTapped(220);
-                photos.openCamera(untouched.date,260);
-                watch.suspend();
-            }
-            var candidate = new java.util.LinkedHashMap<>(initial);
-            if (kind != 1) candidate.put(B,z(9,null));
-            if (kind == 2) candidate.remove(B); // card disappearing
-            if (kind == 3) photos.clear(); // home, another app, filter or explicit refresh
-            if (kind == 4) candidate.put(A,z(4,null)); // scope no longer identifies one delivery
-            if (kind == 5) candidate.put(B,z(0,null)); // last-card or day-zero is a separate path
-            long tick = kind == 6 ? 360_000 : 3_000;
-            var next = sample(false,candidate);
-            photos.observe(untouched,next,true,null,tick);
-            var proof = photos.observe(untouched,next,true,null,tick+500);
-            if (proof.state() == DeliveryProgress.PhotoReturn.State.VERIFIED)
-                check(watch.recordVerifiedReturn(untouched,proof.before(),next,START+M,tick+500).completed() == 0,
-                        "returning unchanged re-establishes regular monitoring but does not count");
-            check(!untouched.hasFirstDelivery(),"missing photo proof, unchanged counts, navigating, disappearance or a late return never invents delivery");
-        }
-    }
-
-    private static void sendFooterEvidence() {
-        var reading = new DeliveryProgressReader.Reading(List.of(),false,false,230,722);
-        var separate = root(text("전송",348,767,403,790),text("1",386,726,404,746),
-                text("999",357,681,392,703),text("7",177,726,199,746));
-        var badge = DeliveryProgressReader.sendFooter(separate,VIEW,reading);
-        check(badge.queued() == 1 && badge.matchesClick(box(327,722,409,797))
-                && !badge.matchesClick(box(160,722,240,797)) && !badge.matchesClick(box(0,120,410,799)),
-                "read the rightmost verified send action and badge, not other toolbars or a large wrapper");
-        var cleared = root(text("지도 문자 사진/서명 스캔 전송",0,722,410,794));
-        check(DeliveryProgressReader.sendFooter(cleared,VIEW,reading).queued() == 0
-                && DeliveryProgressReader.sendFooter(cleared,VIEW,
-                        new DeliveryProgressReader.Reading(List.of(),false,false,230,-1)) == null,
-                "badge clearance is only usable in a verified footer");
-        var combined = root(text("전송 (2건)",346,767,403,790));
-        var conflict = root(text("전송 (2건)",346,767,403,790),text("1",386,726,404,746));
-        check(DeliveryProgressReader.sendFooter(combined,VIEW,reading).queued() == 2
-                && DeliveryProgressReader.sendFooter(conflict,VIEW,reading).queued() == null,
-                "combined label supported, ambiguous numeric input is not recorded as zero");
+        var last = day();
+        var lastWatch = new DeliveryProgress.Watch();
+        stable(lastWatch,last,sample(false,Map.of(B,z(1,null))),0);
+        last.rememberNames(Map.of(B,"가상 구역"));
+        lastWatch.suspend();
+        stable(lastWatch,last,new DeliveryProgress.Sample(Map.of(),false,true),1);
+        check(last.zone(B).remaining() == 1 && !last.hasFirstDelivery() && last.canConfirmLast(B),
+                "a missing card with a global zero still leaves the last parcel for driver confirmation");
+        check(last.confirmLast(B,START+2*M),"driver confirms the actual last parcel");
+        stable(lastWatch,last,sample(true,Map.of(B,z(0,null))),3);
+        check(last.metrics(START+3*M,false).completed() == 1,"a later direct zero does not overlap driver confirmation");
     }
 
     private static void freeBannerPlacement() {
@@ -1352,9 +1284,10 @@ public final class DeliveryProgressFixtures {
         check(day.refreshRemaining(Map.of(A,z(16,null))) && day.zone(A).remaining() == 16
                 && day.paused() && day.metrics(START+4*M,true).equals(before), "sweep updates remaining only");
         stable(watch,day,route(16,30),4);
-        check(day.metrics(START+4*M,true).equals(before), "first passive observation after sweep cannot count the difference");
+        check(day.metrics(START+4*M,true).completed() == before.completed()+10,
+                "normal same-zone read after sweep records the verified decrease that the aggregate did not record");
         stable(watch,day,route(15,30),5);
-        check(day.metrics(START+5*M,true).completed() == before.completed()+1
+        check(day.metrics(START+5*M,true).completed() == before.completed()+11
                 && day.metrics(START+5*M,true).workingCompleted() == before.workingCompleted(),
                 "a later separately observed completion resumes normal rest accounting");
     }
@@ -1501,15 +1434,14 @@ public final class DeliveryProgressFixtures {
             var after = day.metrics(back,true);
             remaining--;
             check(accepted.stable() && day.zone(A).remaining() == remaining && !banner.shownExpanded()
-                    && after.first() == first && after.last() == before.last() && after.completed() == 4,
-                    "rebaseline without guessing missed work or resetting the session: " + surface);
+                    && after.first() == first && after.last() == back && after.completed() == before.completed()+1,
+                    "stable return to the same zone updates the existing session once: " + surface);
             check(after.breakMs() == 0 && after.workMs()-before.workMs() == M,
                     "elapsed time away is not a manual break: " + surface);
             minute += 2;
         }
-        check(day.partial(), "missed decreases cannot be used to claim a fully observed route");
         stable(watch,day,route(--remaining,30),minute);
-        check(day.metrics(START+minute*M,true).completed() == 5 && day.metrics(START+minute*M,true).first() == first,
+        check(day.metrics(START+minute*M,true).completed() == 8 && day.metrics(START+minute*M,true).first() == first,
                 "only the next observed decrease is added");
 
         long pause = START + (++minute)*M;
@@ -1519,11 +1451,11 @@ public final class DeliveryProgressFixtures {
         var restored = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
         stable(watch,restored,route(--remaining,30),minute+2);
         var resting = restored.metrics(pause+2*M,true);
-        check(restored.paused() && resting.breakMs() == 2*M && resting.completed() == 5
+        check(restored.paused() && resting.breakMs() == 2*M && resting.completed() == 9
                 && resting.first() == first && restored.zone(A).remaining() == remaining, "manual pause and counters survive leaving and restoring");
         stable(watch,restored,route(--remaining,30),minute+3);
         var pausedDelivery = restored.metrics(pause+3*M,true);
-        check(pausedDelivery.completed() == 6 && pausedDelivery.workingCompleted() == 5
+        check(pausedDelivery.completed() == 10 && pausedDelivery.workingCompleted() == 8
                 && pausedDelivery.breakMs() == 3*M, "confirmed completions during explicit rest still exclude speed");
         check(restored.resume(pause+4*M) && restored.metrics(pause+5*M,true).breakMs() == 4*M,
                 "only explicit resume closes the manual break");
@@ -1609,12 +1541,12 @@ public final class DeliveryProgressFixtures {
         stable(watch,day,subset,4);
         check(!day.scope(subset).entire() && day.scope(subset).remaining() == 50 && day.metrics(START+4*M,true).completed() == 5, "scroll and zone changes don't complete hidden cards");
         stable(watch,day,full(19,26),5);
-        check(day.partial() && day.metrics(START+5*M,true).completed() == 5, "re-entry gap not backfilled");
+        check(day.metrics(START+5*M,true).completed() == 7, "same zone's stable smaller count is confirmed after reentry");
         stable(watch,day,full(17,26),6);
-        check(day.metrics(START+6*M,true).completed() == 7, "continues after stable return");
+        check(day.metrics(START+6*M,true).completed() == 9, "continues after stable return");
         watch.suspend();
         stable(watch,day,full(16,26),8);
-        check(day.metrics(START+8*M,true).completed() == 7, "screen departure gap not backfilled");
+        check(day.metrics(START+8*M,true).completed() == 10, "same stable zone after another screen departure continues the ledger");
         var middle = day();
         var current = sample(false,Map.of(A,z(1,null),B,z(24,null),C,z(26,null)));
         stable(new DeliveryProgress.Watch(),middle,current,0);
@@ -1676,7 +1608,7 @@ public final class DeliveryProgressFixtures {
         stable(watch,day,sample(false,Map.of()),6);
         check(!day.finished() && day.comparison().completed() == 121, "vanished last card isn't itself zero");
         stable(watch,day,route(1,122),7);
-        stable(watch,day,new DeliveryProgress.Sample(Map.of(),false,true),8);
+        stable(watch,day,route(0,122),8);
         check(day.finished() && day.comparison().completed() == 122 && day.comparison().difference() == 2, "verified final zero counts one");
         check(DeliveryProgressText.comparison(day).equals(List.of("배송출발 120건 · 최초 집계 기준 · 배송완료 122건 · 차이 +2건",
                 "수량 차이 2건 · 원인 미확인")), "comparison without invented cause");
