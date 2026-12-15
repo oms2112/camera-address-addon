@@ -646,10 +646,10 @@ final class DeliveryProgressController {
                 if (manualEndRequested && settled) {
                     finishManualScan();
                     seedFinishedViewport(day,sample);
-                    var kept = lastRefresh == null ? result : lastRefresh;
+                    var kept = day.currentSweep(lastRefresh == null ? result : lastRefresh);
                     boolean current = sample.zones().entrySet().containsAll(kept.zones().entrySet());
-                    banner.show(DeliveryProgressText.manualFinished(kept,day,now,current),viewport,
-                            reading.headerBottom(),reading.controlsTop());
+                    showTracked(DeliveryProgressText.manualFinished(kept,day,now,current),day,reading,viewport,
+                            kept.zones(),kept.entire(),current,keys,false,null,now);
                 } else banner.show(DeliveryProgressText.manualBrowsing(result),viewport,reading.headerBottom(),reading.controlsTop());
                 return;
             }
@@ -692,9 +692,12 @@ final class DeliveryProgressController {
                 // A recycled card's selected flag is not evidence of a tap. Guard and click events cancel the sweep.
                 if (sweepNames.size() < 200) sweepNames.putAll(names);
                 advanceSweep(root, reading, viewport, sample, geometry,uptime);
-                banner.show(sweep == null ? DeliveryProgressText.refreshed(lastRefresh,day,now,false)
-                                : DeliveryProgressText.refreshing(sweep.count()),
-                        viewport, reading.headerBottom(), reading.controlsTop());
+                if (sweep == null) {
+                    var kept = day.currentSweep(lastRefresh);
+                    if (kept == null) showWhileLoading(day,reading,viewport,now);
+                    else showTracked(DeliveryProgressText.refreshed(kept,day,now,false),day,reading,viewport,
+                                kept.zones(),kept.entire(),false,keys,false,null,now);
+                } else banner.show(DeliveryProgressText.refreshing(sweep.count()),viewport,reading.headerBottom(),reading.controlsTop());
                 return;
             }
             ordinaryCardBand = band;

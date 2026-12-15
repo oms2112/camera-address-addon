@@ -439,7 +439,9 @@ final class DeliveryProgressBanner {
         String value = panel == null ? "–" : panel.percent();
         Double f = panel == null ? null : panel.fraction();
         ring.update(value,f,accent);
-        ring.setContentDescription((done ? panel.headline() : data.compact()) + ("–".equals(value) ? "" : " · 진행률 "+value)
+        String spokenProgress = value.startsWith("~") ? " · 확인한 구역 기준 진행률 약 " + value.substring(1)
+                : "–".equals(value) ? "" : " · 진행률 " + value;
+        ring.setContentDescription((done ? panel.headline() : data.compact()) + spokenProgress
                 + (expandable ? " · 배너 펼치기" : ""));
         header.setVisibility(expanded ? View.VISIBLE : View.GONE);
         bodyScroll.setVisibility(expanded ? View.VISIBLE : View.GONE);
@@ -527,7 +529,8 @@ final class DeliveryProgressBanner {
     }
     private int diameter() { return Math.min(dp(60),Math.min(safe.width(),safe.height())); }
     private DeliveryProgressReader.Box permittedBounds() {
-        return DeliveryProgressPlacement.movementBounds(screenSafe,initialGap,x != null && y != null,outside);
+        return DeliveryProgressPlacement.movementBounds(screenSafe,initialGap,x != null && y != null,outside,
+                manualBrowsing || refreshing);
     }
     private int backgroundColor() {
         return DeliveryProgressText.bannerBackground(settings.getInt(DeliveryProgressStore.BACKGROUND_TRANSPARENCY,
@@ -558,6 +561,9 @@ final class DeliveryProgressBanner {
                     android.util.TypedValue.COMPLEX_UNIT_SP,15,context.getResources().getDisplayMetrics())));
             paint.setTypeface(Typeface.DEFAULT_BOLD);
             paint.setTextAlign(Paint.Align.CENTER);
+            float textWidth=paint.measureText(text);
+            float maxWidth=getWidth()*.72f;
+            if (textWidth > maxWidth) paint.setTextSize(paint.getTextSize()*maxWidth/textWidth);
             paint.setColor(fraction == null ? MUTED : accent);
             canvas.drawText(text,getWidth()/2f,(getHeight()-paint.ascent()-paint.descent())/2f,paint);
         }

@@ -34,9 +34,11 @@ final class DeliveryProgressText {
         }
         String progressStatus() {
             if (additionalReview > 0) return status() + " · 배송/취소 확인 필요";
-            if (routeTotal == null || remaining > routeTotal || canConfirm || reviewDeferred || lastKnown && !routeDone)
-                return status();
-            return (routeTotal-remaining) + " / " + orders(routeTotal) + " 완료";
+            if (routeTotal == null || remaining > routeTotal) return status();
+            String progress = completionCount(routeTotal-remaining,routeTotal);
+            if (driverConfirmed) return progress + " · 기사 확인";
+            if (lastKnown && !routeDone) progress += " · 마지막 확인";
+            return reviewDeferred ? progress + "\n구역 판독 대기" : progress;
         }
     }
     record Panel(String percent,Double fraction,String headline,String speed,String detail,String scope,boolean complete) {}
@@ -130,13 +132,18 @@ final class DeliveryProgressText {
 
     static String panelPercent(DeliveryProgress.RouteProgress progress) {
         var fraction = panelFraction(progress);
-        if (fraction == null || !progress.entire()) return "–";
-        return progress.complete() ? "100%" : Math.min(99,(int)Math.floor(100*fraction)) + "%";
+        if (fraction == null) return "–";
+        if (progress.complete()) return "100%";
+        double percent = 100.0*progress.completed()/progress.total();
+        int tenths = (int)Math.floor(10*percent);
+        String amount = percent < 10 && tenths % 10 != 0 ? tenths/10 + "." + tenths%10
+                : String.valueOf(Math.min(99,tenths/10));
+        return (progress.entire() ? "" : "~") + amount + "%";
     }
 
     static Double panelFraction(DeliveryProgress.RouteProgress progress) {
         var raw = progress.fraction();
-        if (raw == null || !progress.entire()) return null;
+        if (raw == null) return null;
         return progress.complete() ? 1.0 : Math.min(0.99,raw);
     }
 
@@ -151,7 +158,7 @@ final class DeliveryProgressText {
         String scope = !latest ? "마지막 확인" : "";
         if (!progress.entire()) scope += (scope.isEmpty() ? "" : " · ") + "확인한 구역 기준";
         if (progress.referenceOnly()) scope += (scope.isEmpty() ? "" : " · ") + "최초 확인 기준";
-        String headline = progress.total() == 0 ? amount : progress.completed() + " / " + orders(progress.total()) + " 완료";
+        String headline = progress.total() == 0 ? amount : completionCount(progress.completed(),progress.total());
         String remaining = progress.total() == 0 ? amount : "남은 " + orders(progress.remaining());
         if (latest && eta != null && !day.paused()) remaining += " · 예상 마감 "
                 + (DeliveryProgress.date(now).equals(DeliveryProgress.date(eta)) ? time(eta) : NEXT.format(Instant.ofEpochMilli(eta)));
@@ -417,6 +424,9 @@ final class DeliveryProgressText {
 
     static String time(long timestamp) { return timestamp == 0 ? "확인 전" : TIME.format(Instant.ofEpochMilli(timestamp)); }
     static String orders(long n) { return String.format(Locale.KOREA, "%,d건", n); }
+    private static String completionCount(long completed,long total) {
+        return completed + " / " + orders(total) + " 완료";
+    }
     static String rate(double n) { return String.format(Locale.KOREA, "%,.1f건/시간", n); }
     static String duration(long ms) {
         if (ms > 0 && ms < 60_000) return "1분 미만";

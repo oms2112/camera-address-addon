@@ -64,7 +64,9 @@ final class DeliveryManualZoneScan {
     static DeliveryZoneSweep.Result refreshKnown(DeliveryZoneSweep.Result result, Map<String,DeliveryProgress.Zone> visible) {
         var merged = new LinkedHashMap<>(result.zones());
         visible.forEach((key,zone) -> { if (merged.containsKey(key)) merged.put(key,zone); });
-        boolean entire = result.entire() && result.zones().keySet().containsAll(visible.keySet());
+        boolean newPositiveZone = visible.entrySet().stream().anyMatch(entry -> entry.getValue().remaining() > 0
+                && !result.zones().containsKey(entry.getKey()));
+        boolean entire = result.entire() && !newPositiveZone;
         return result.entire() == entire && result.zones().equals(merged)
                 ? result : new DeliveryZoneSweep.Result(merged,entire);
     }

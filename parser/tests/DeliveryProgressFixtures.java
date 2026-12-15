@@ -33,6 +33,7 @@ public final class DeliveryProgressFixtures {
         footerFallbackAndLastConfirmedRemaining();
         refreshButtonOnlyWhenRemainingNeedsConfirmation();
         stagedProgressDesignUsesActualZoneStarts();
+        progressSurvivesClippedCardsAndPartialRepeatScans();
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
         followupScanCancellationDoesNotInventDelivery();
@@ -708,9 +709,9 @@ public final class DeliveryProgressFixtures {
         var partialFrame = Map.of(A,z(8,null),B,z(6,null));
         var incomplete = DeliveryProgressText.overview(partial,partialFrame,false,true,partialFrame,true,null,START+2*M);
         check(partial.routeStart(A).count() == 10 && partial.routeStart(B).count() == 6
-                && partial.routeStart(B).capturedAfterFirst() && incomplete.panel().fraction() == null
+                && partial.routeStart(B).capturedAfterFirst() && incomplete.panel().percent().equals("~12%")
                 && incomplete.panel().scope().contains("확인한 구역 기준") && incomplete.panel().scope().contains("최초 확인 기준"),
-                "late first readings are labeled as reference and a partial set cannot publish a route percent");
+                "late first readings display a percentage marked as applying to the confirmed zones");
         stable(watch,partial,sample(false,Map.of(A,z(8,null),B,z(7,null))),3);
         stable(watch,partial,sample(false,Map.of(A,z(8,null),B,z(6,null))),4);
         check(partial.routeStart(B).count() == 7 && partial.metrics(START+4*M,false).completed() == 3,
@@ -719,6 +720,39 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressPlacement.place(gap,260,165,-100,999).bottom() < 720
                 && DeliveryProgressPlacement.place(gap,58,58,null,null).top() > 230,
                 "both badge and expanded card stay below the original filters and above the original footer");
+    }
+
+    private static void progressSurvivesClippedCardsAndPartialRepeatScans() throws Exception {
+        String d = "d".repeat(64), e = "e".repeat(64), f = "f".repeat(64), other = "1".repeat(64);
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var opening = Map.of(A,z(57,null),B,z(52,null),C,z(8,null),d,z(80,null),e,z(63,null),f,z(67,null));
+        var visible = Map.of(A,z(53,null),B,z(52,null),C,z(8,null),d,z(80,null));
+        stable(watch,day,sample(false,opening),0);
+        day.rememberNames(Map.of(e,"가상 다섯째 구역",f,"가상 여섯째 구역"));
+        stable(watch,day,sample(false,visible),1);
+        var partial = DeliveryManualZoneScan.refreshKnown(new DeliveryZoneSweep.Result(opening,false),visible);
+        var view = DeliveryProgressText.overview(day,partial.zones(),false,false,visible,true,A,START+M);
+        check(view.panel().percent().equals("~1.2%") && view.panel().headline().equals("4 / 327건 완료")
+                && view.panel().detail().equals("남은 323건") && view.panel().scope().contains("확인한 구역 기준"),
+                "the screenshot's totals produce a percentage with a visible scope label when the edges are unavailable");
+        check(view.rows().stream().anyMatch(row -> row.key().equals(e) && row.progressStatus().equals("0 / 63건 완료 · 마지막 확인"))
+                && view.rows().stream().anyMatch(row -> row.key().equals(f) && row.progressStatus().equals("0 / 67건 완료 · 마지막 확인")),
+                "off-screen rows keep the same completed/total format and include freshness");
+
+        var verified = new DeliveryZoneSweep.Result(partial.zones(),true);
+        day.rememberSweepStarts(verified);
+        day.acceptSweepSnapshot(verified,true);
+        day.acceptSweepSnapshot(new DeliveryZoneSweep.Result(partial.zones(),false),true);
+        day.acceptSweepSnapshot(new DeliveryZoneSweep.Result(Map.of(A,z(53,null),other,z(0,null)),false),true);
+        var stored = DeliveryProgress.Day.read(day.date,day.json());
+        view = DeliveryProgressText.overview(stored,visible,false,false,visible,true,A,START+2*M);
+        check(stored.sweepSnapshot().entire() && stored.sweepSnapshot().zones().size() == 6
+                && view.panel().percent().equals("1.2%") && view.panel().headline().equals("4 / 327건 완료")
+                && view.panel().scope().contains("마지막 확인") && stored.metrics(START+2*M,false).completed() == 4,
+                "verified coverage survives an incomplete repeat, a new zero and four visible cards after restart");
+        check(!DeliveryManualZoneScan.refreshKnown(verified,Map.of(other,z(2,null))).entire(),
+                "a new positive zone requires complete coverage to be verified again");
     }
 
     private static void savedTodayCompletionRestoresWithoutAnotherRead() throws Exception {
@@ -970,7 +1004,7 @@ public final class DeliveryProgressFixtures {
         stable(watch,partial,one,1);
         partial.rememberVisibleRemaining(one);
         var only = DeliveryProgressText.lastConfirmedOverview(partial,START+10*M);
-        check(only.panel().percent().equals("–") && only.panel().detail().equals("남은 3건")
+        check(only.panel().percent().equals("~0%") && only.panel().detail().equals("남은 3건")
                 && only.panel().scope().startsWith("마지막 확인 · 확인한 구역 기준") && only.rows().size() == 2
                 && only.rows().stream().noneMatch(row -> row.canConfirm() || row.reviewDeferred()),
                 "outside partial snapshot keeps previous rows, identifies its scope, and exposes no completion actions");
@@ -1011,9 +1045,13 @@ public final class DeliveryProgressFixtures {
     private static void bannerSettingsKeepBackgroundAndAnchorsSeparate() {
         var screen = DeliveryProgressPlacement.screenBounds(VIEW,4);
         var gap = DeliveryProgressPlacement.bannerBounds(VIEW,235,714,4);
-        var first = DeliveryProgressPlacement.movementBounds(screen,gap,false,false);
-        var moved = DeliveryProgressPlacement.movementBounds(screen,gap,true,false);
-        var away = DeliveryProgressPlacement.movementBounds(screen,gap,true,true);
+        var first = DeliveryProgressPlacement.movementBounds(screen,gap,false,false,false);
+        var moved = DeliveryProgressPlacement.movementBounds(screen,gap,true,false,false);
+        var away = DeliveryProgressPlacement.movementBounds(screen,gap,true,true,false);
+        var scan = DeliveryProgressPlacement.movementBounds(screen,gap,true,false,true);
+        check(DeliveryProgressPlacement.place(scan,60,60,180,30).top() > 235
+                && DeliveryProgressPlacement.place(moved,60,60,180,30).top() == 30,
+                "scan temporarily clears the cards even when the saved banner anchor is above the filters");
         var defaultDot = DeliveryProgressPlacement.place(first,60,60,null,null);
         check(defaultDot.top() > 235 && defaultDot.bottom() < 714 && first.equals(gap),
                 "a never-moved banner still starts below the filter and above the app footer");

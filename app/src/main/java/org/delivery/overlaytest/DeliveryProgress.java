@@ -649,11 +649,14 @@ final class DeliveryProgress {
         DeliveryZoneSweep.Result sweepSnapshot() { return sweepSnapshot; }
         boolean manualSweepSnapshot() { return manualSweepSnapshot; }
         boolean acceptSweepSnapshot(DeliveryZoneSweep.Result result,boolean manual) {
-            // A shorter repeat scan can update its known rows, not drop the unseen rows.
-            if (sweepSnapshot != null && !result.entire()
-                    && sweepSnapshot.zones().size() > result.zones().size()
-                    && sweepSnapshot.zones().keySet().containsAll(result.zones().keySet()))
-                return setSweepSnapshot(sweepSnapshot.visibleUpdate(result.zones()),manualSweepSnapshot);
+            // A repeat scan can refresh previously verified coverage even if it cannot prove both edges again.
+            if (sweepSnapshot != null && !result.entire()) {
+                var refreshed = DeliveryManualZoneScan.refreshKnown(sweepSnapshot,result.zones());
+                if (refreshed.entire()) return setSweepSnapshot(refreshed,manualSweepSnapshot);
+                if (sweepSnapshot.zones().size() > result.zones().size()
+                        && sweepSnapshot.zones().keySet().containsAll(result.zones().keySet()))
+                    return setSweepSnapshot(refreshed,manualSweepSnapshot);
+            }
             return setSweepSnapshot(result,manual);
         }
         boolean setSweepSnapshot(DeliveryZoneSweep.Result result,boolean manual) {

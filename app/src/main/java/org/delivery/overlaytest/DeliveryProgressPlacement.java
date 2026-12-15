@@ -141,7 +141,8 @@ final class DeliveryProgressPlacement {
 
     static DeliveryProgressReader.Box movementBounds(DeliveryProgressReader.Box screenSafe,
                                                       DeliveryProgressReader.Box initialGap,
-                                                      boolean userPosition,boolean outside) {
+                                                      boolean userPosition,boolean outside,boolean scanning) {
+        if (scanning && !outside) return initialGap;
         return userPosition || outside ? screenSafe : initialGap;
     }
 
