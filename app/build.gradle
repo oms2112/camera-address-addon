@@ -1,6 +1,10 @@
 plugins { id 'com.android.application' version '8.9.1' }
 def updateRepository = providers.gradleProperty('updateRepository').orElse('').get()
 def parserRulesRef = providers.gradleProperty('parserRulesRef').orElse('parser-live').get()
+def onlineLicenseUrl = providers.gradleProperty('onlineLicenseUrl').orElse('').get()
+if (onlineLicenseUrl && !(onlineLicenseUrl ==~ /https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?/)) {
+    throw new GradleException('onlineLicenseUrl must be an HTTPS origin without a path')
+}
 def sourceCommit = 'unknown'
 try {
     def sha = providers.exec {
@@ -39,6 +43,7 @@ android {
         buildConfigField 'String', 'PARSER_RULES_REF', '"' + parserRulesRef + '"'
         buildConfigField 'String', 'SOURCE_COMMIT', '"' + sourceCommit + '"'
         buildConfigField 'String', 'BUILD_TIME_UTC', '"' + buildTimeUtc + '"'
+        buildConfigField 'String', 'ONLINE_LICENSE_URL', '"' + onlineLicenseUrl + '"'
     }
     buildTypes {
         debug {

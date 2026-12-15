@@ -661,6 +661,22 @@ public final class MainActivity extends Activity {
                             android.content.ClipData.newPlainText("기기 등록번호", device));
                 }).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String token = OnlineLicense.token(code.getText().toString());
+            if (token != null) {
+                if (!OnlineLicense.configured()) {
+                    code.setError("이 APK에 온라인 발급 서버 주소가 설정되지 않았습니다.");
+                    return;
+                }
+                view.setEnabled(false);
+                OnlineLicense.register(this,token,error -> {
+                    if (isDestroyed() || isFinishing() || !dialog.isShowing()) return;
+                    view.setEnabled(true);
+                    if (error != null) { code.setError(error); return; }
+                    updateState();
+                    dialog.dismiss();
+                });
+                return;
+            }
             if (!Activation.register(this, code.getText().toString())) {
                 code.setError("이 기기의 유효한 코드인지 또는 기존 코드보다 만료일이 이른지 확인해 주세요.");
                 return;
@@ -674,14 +690,16 @@ public final class MainActivity extends Activity {
         boolean licensed = Activation.active(this);
         long expiry = Activation.expiry(this);
         long remaining = expiry - Activation.now(this);
-        String licenseText = expiry == 0 ? "사용 코드 등록 필요" : "사용 기간 만료";
+        boolean onlineCode = OnlineLicense.selected(this);
+        String licenseText = onlineCode ? OnlineLicense.status(this)
+                : expiry == 0 ? "사용 코드 등록 필요" : "사용 기간 만료";
         if (licensed) {
             long day = org.delivery.license.LicenseCode.DAY_MS;
             long days = remaining / day + (remaining % day == 0 ? 0 : 1);
             var format = java.text.DateFormat.getDateTimeInstance(
                     java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT);
             licenseText = (remaining < day ? "남은 기간 1일 미만" : "남은 기간 " + days + "일")
-                    + "\n만료 " + format.format(new java.util.Date(expiry));
+                    + (onlineCode ? "\n온라인 · 만료 " : "\n만료 ") + format.format(new java.util.Date(expiry));
         }
         if (!licenseText.contentEquals(licenseStatus.getText())) {
             android.text.SpannableString styled = new android.text.SpannableString(licenseText);

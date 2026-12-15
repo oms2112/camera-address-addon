@@ -24,6 +24,7 @@ final class Activation {
     }
 
     static synchronized long expiry(Context context) {
+        if (OnlineLicense.selected(context)) return OnlineLicense.expiry(context);
         String code = AddonState.preferences(context).getString(CODE, "");
         if (code.isEmpty()) return 0;
         String device = device(context);
@@ -36,10 +37,12 @@ final class Activation {
     }
 
     static long now(Context context) {
+        if (OnlineLicense.selected(context)) return OnlineLicense.now(context);
         return Math.max(System.currentTimeMillis(), AddonState.preferences(context).getLong(LAST_TIME, 0));
     }
 
     static boolean active(Context context) {
+        if (OnlineLicense.selected(context)) return OnlineLicense.active(context);
         long expiry = expiry(context);
         if (expiry == 0) return false;
         SharedPreferences prefs = AddonState.preferences(context);
@@ -54,14 +57,15 @@ final class Activation {
     static boolean register(Context context, String input) {
         String device = device(context);
         if (device.isEmpty()) return false;
-        long now = now(context);
-        long currentExpiry = expiry(context);
+        var prefs = AddonState.preferences(context);
+        long now = Math.max(System.currentTimeMillis(),prefs.getLong(LAST_TIME,0));
+        long currentExpiry = LicenseCode.verify(device,prefs.getString(CODE,""));
         var tokens = CODE_TOKEN.matcher(input);
         while (tokens.find()) {
             String code = tokens.group();
             long expiry = LicenseCode.verify(device, code);
             if (expiry > now && expiry >= currentExpiry) {
-                AddonState.preferences(context).edit().putString(CODE, code).apply();
+                prefs.edit().putString(CODE, code).remove(OnlineLicense.CODE).apply();
                 return true;
             }
         }

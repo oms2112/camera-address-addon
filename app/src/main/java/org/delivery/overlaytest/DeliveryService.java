@@ -66,6 +66,18 @@ public final class DeliveryService extends AccessibilityService {
         }
     };
     private final Runnable contentRefresh = this::scan;
+    private final Runnable onlineLicenseTick = new Runnable() {
+        @Override public void run() {
+            if (settings == null || !OnlineLicense.selected(DeliveryService.this)) return;
+            boolean active = Activation.active(DeliveryService.this);
+            if (enabled != (active && settings.getBoolean(AddonState.ENABLED,false))) syncEnabled();
+            handler.postDelayed(this,5_000);
+        }
+    };
+    private void scheduleOnlineLicenseTick() {
+        handler.removeCallbacks(onlineLicenseTick);
+        if (OnlineLicense.selected(this)) handler.post(onlineLicenseTick);
+    }
     private long lastMalpsActiveAt = -1;
     private int incomingCameraId = -1;
     private boolean dismissedUntilDeliveryList;
@@ -83,7 +95,9 @@ public final class DeliveryService extends AccessibilityService {
                         handler.post(this::prepareAddressSpeech);
                     } else this.addressSpeech.close();
                 }
-                if (AddonState.ENABLED.equals(key) || Activation.CODE.equals(key)) syncEnabled();
+                if (OnlineLicense.CODE.equals(key)) scheduleOnlineLicenseTick();
+                if (AddonState.ENABLED.equals(key) || Activation.CODE.equals(key) || OnlineLicense.CODE.equals(key)
+                        || OnlineLicense.REVISION.equals(key)) syncEnabled();
                 if (DeliveryProgressStore.ENABLED.equals(key)) {
                     syncEventSubscriptions();
                     if (!preferences.getBoolean(key, false)) leaveDeliveryProgress();
@@ -165,6 +179,7 @@ public final class DeliveryService extends AccessibilityService {
             watchingScreen = true;
         }
         syncEnabled();
+        scheduleOnlineLicenseTick();
         ServiceRecovery.connected(this);
     }
 
@@ -1318,6 +1333,7 @@ public final class DeliveryService extends AccessibilityService {
         }
         handler.removeCallbacks(resumeScreen);
         handler.removeCallbacks(refresh);
+        handler.removeCallbacks(onlineLicenseTick);
         if (settings != null) settings.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         settings = null;
         enabled = false;

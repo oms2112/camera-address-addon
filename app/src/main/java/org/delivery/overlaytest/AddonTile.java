@@ -10,7 +10,8 @@ import android.service.quicksettings.TileService;
 public final class AddonTile extends TileService {
     private SharedPreferences preferences;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> {
-        if (AddonState.ENABLED.equals(key) || Activation.CODE.equals(key)) updateTile();
+        if (AddonState.ENABLED.equals(key) || Activation.CODE.equals(key) || OnlineLicense.CODE.equals(key)
+                || OnlineLicense.REVISION.equals(key)) updateTile();
     };
 
     @Override public void onStartListening() {
