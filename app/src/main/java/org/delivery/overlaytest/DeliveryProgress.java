@@ -21,7 +21,6 @@ final class DeliveryProgress {
     private static final long HOUR = 3_600_000, MIN_ETA_WORK = 60_000;
     private static final long STABILITY_MS = 350;
     private static final String KEY = "[0-9a-f]{64}";
-    private static final java.util.regex.Pattern HOUR_WINDOW = java.util.regex.Pattern.compile("^([0-9]{1,2})시~([0-9]{1,2})시$");
 
     record Zone(int remaining, Integer initial) {
         Zone {
@@ -76,14 +75,6 @@ final class DeliveryProgress {
 
     static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
     static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
-
-    /** Only the former window with the same start and an end one hour earlier is a candidate. */
-    static String priorExtendedSchedule(String schedule) {
-        var time = HOUR_WINDOW.matcher(schedule);
-        if (!time.matches()) return null;
-        int start = Integer.parseInt(time.group(1)), end = Integer.parseInt(time.group(2));
-        return end <= 24 && end-start >= 2 ? start + "시~" + (end-1) + "시" : null;
-    }
 
     record AddedParcel(String prior,String scanned,String name,int remaining) {}
 
@@ -585,31 +576,41 @@ final class DeliveryProgress {
             return zones.containsKey(scanned) ? scanned : revisedZoneKeys.getOrDefault(scanned,scanned);
         }
 
-        boolean canAddMissedParcel(AddedParcel addition) {
+        AddedParcel missedParcelReading(String scanned,String name,int remaining) {
+            if ("기타".equals(name) || revisedZoneKeys.containsKey(scanned)) return null;
+            String prior = null;
+            for (var entry : zoneNames.entrySet()) {
+                String key = entry.getKey();
+                Zone zone = zones.get(key);
+                if (key.equals(scanned) || !name.equals(entry.getValue()) || zone == null || zone.remaining() == 0) continue;
+                if (prior != null) return null;
+                prior = key;
+            }
+            if (prior == null) return null;
+            var addition = new AddedParcel(prior,scanned,name,remaining);
+            return matchesMissedParcel(addition) ? addition : null;
+        }
+
+        private boolean matchesMissedParcel(AddedParcel addition) {
             String key = addition.prior(), scanned = addition.scanned();
             Zone previous = zones.get(key), compared = comparedZones.get(key), duplicate = zones.get(scanned);
             RouteStart start = routeStarts.get(key), duplicateStart = routeStarts.get(scanned);
-            if (key.equals(scanned) || !scanned.matches(KEY) || revisedZoneKeys.containsKey(scanned)
-                    || revisedZoneKeys.size() >= 100 || followupMode() || previous == null || compared == null
-                    || previous.remaining() <= 0 || compared.remaining() != previous.remaining()
+            if (!scanned.matches(KEY) || revisedZoneKeys.size() >= 100 || followupMode() || compared == null
+                    || compared.remaining() != previous.remaining()
                     || addition.remaining() != previous.remaining()+1 || start == null || start.count() >= 999_999
-                    || !addition.name().equals(zoneNames.get(key)) || "기타".equals(addition.name())
                     || closedZone(key) || discardedLast.contains(key)
                     || closedZone(scanned) || discardedLast.contains(scanned)
                     || lastVisibleKeys.contains(key) && lastVisibleKeys.contains(scanned)
                     || duplicate != null && (duplicate.remaining() != addition.remaining()
                     || !addition.name().equals(zoneNames.get(scanned)))
-                    || duplicateStart != null && duplicateStart.count() != addition.remaining()
-                    || zoneNames.entrySet().stream().anyMatch(e -> !e.getKey().equals(key) && !e.getKey().equals(scanned)
-                    && e.getValue().equals(addition.name()) && zones.get(e.getKey()) != null
-                    && zones.get(e.getKey()).remaining() > 0)) return false;
+                    || duplicateStart != null && duplicateStart.count() != addition.remaining()) return false;
             var completed = completedByZone();
             long done = completed.getOrDefault(key,0L);
             return done > 0 && done+previous.remaining() == start.count() && !completed.containsKey(scanned);
         }
 
         boolean addMissedParcel(AddedParcel addition) {
-            if (!canAddMissedParcel(addition)) return false;
+            if (!addition.equals(missedParcelReading(addition.scanned(),addition.name(),addition.remaining()))) return false;
             String key = addition.prior(), scanned = addition.scanned();
             var start = routeStarts.get(key);
             var updated = new Zone(addition.remaining(),null);

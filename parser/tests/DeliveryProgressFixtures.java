@@ -37,7 +37,7 @@ public final class DeliveryProgressFixtures {
         expandedBannerEstimatesFinishWithOffscreenCards();
         batchDeliveryFromAnOffscreenSweepZone();
         displayedProgressUsesRecordedCompletions();
-        missedParcelWithAnExtendedWindowKeepsOneZone();
+        missedParcelKeepsOneZoneWithoutComparingSchedules();
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
         followupScanCancellationDoesNotInventDelivery();
@@ -1548,13 +1548,14 @@ public final class DeliveryProgressFixtures {
                 "cancelling the final temporary scan restores the saved completion and banner preference");
     }
 
-    private static void missedParcelWithAnExtendedWindowKeepsOneZone() throws Exception {
-        check("17시~19시".equals(DeliveryProgress.priorExtendedSchedule("17시~20시"))
-                && DeliveryProgress.priorExtendedSchedule("17시~18시") == null
-                && DeliveryProgress.priorExtendedSchedule("17:30~20:00") == null,
-                "only an unambiguous one-hour extension is linked to a prior window");
+    private static void missedParcelKeepsOneZoneWithoutComparingSchedules() throws Exception {
         var latch = new DeliveryProgress.AddedParcelWatch();
-        var extra = new DeliveryProgress.AddedParcel(A,B,"가상 아파트(3)",60);
+        var addedScanTree = root(strip(1,card("가상 아파트(3)","18~20시","60",true,0,8)),
+                text("구분",8,215,53,235),text("전체",63,215,130,235),text("구역",8,244,51,265));
+        var scan = DeliveryProgressReader.read(addedScanTree,VIEW).cards().get(0);
+        check(scan.schedule().equals("18시~20시") && scan.remaining() == 60,
+                "the replacement card is read at the fixed missed-scan window");
+        var extra = new DeliveryProgress.AddedParcel(A,B,scan.name(),scan.remaining());
         check(!latch.confirmed(extra,0) && !latch.confirmed(extra,200) && latch.confirmed(extra,400),
                 "the same card revision must be read repeatedly before joining");
         latch.reset();
@@ -1586,9 +1587,9 @@ public final class DeliveryProgressFixtures {
                         && before.rows().stream().anyMatch(row -> row.key().equals(A) && row.canConfirm() && row.routeTotal() == 67),
                         "the old persisted split reproduces the spurious 0/60 row and stale processing prompt");
             }
-            check(metrics.completed() == 268 && day.canAddMissedParcel(extra)
-                    && !day.canAddMissedParcel(new DeliveryProgress.AddedParcel(A,B,extra.name(),61))
-                    && !day.canAddMissedParcel(new DeliveryProgress.AddedParcel(A,B,"다른 구역",60)),
+            check(metrics.completed() == 268 && extra.equals(day.missedParcelReading(B,scan.name(),scan.remaining()))
+                    && day.missedParcelReading(B,extra.name(),61) == null
+                    && day.missedParcelReading(B,"다른 구역",60) == null,
                     "the original zone must account for the prior load, and the added quantity must be exactly one");
             check(day.addMissedParcel(extra) && !day.addMissedParcel(extra),"the added load is recorded only once");
             var updated = DeliveryProgress.Day.read(day.date,day.json());
@@ -1612,7 +1613,13 @@ public final class DeliveryProgressFixtures {
         stable(direct,separate,sample(true,Map.of(A,z(59,null),B,z(60,null))),1);
         separate.rememberNames(Map.of(A,extra.name(),B,extra.name()));
         separate.rememberVisibleRemaining(sample(true,Map.of(A,z(59,null),B,z(60,null))));
-        check(!separate.canAddMissedParcel(extra),"two time windows observed together stay independent");
+        check(separate.missedParcelReading(B,extra.name(),60) == null,"two time windows observed together stay independent");
+        var competing = day();
+        stable(direct,competing,sample(true,Map.of(A,z(67,null),C,z(14,null))),0);
+        stable(direct,competing,sample(false,Map.of(A,z(59,null))),1);
+        competing.rememberNames(Map.of(A,extra.name(),C,extra.name()));
+        check(competing.missedParcelReading(B,extra.name(),60) == null,
+                "the new card must have one previously active zone with its name");
     }
 
     private static void serverResultsCanUseACompleteRowWithoutSelection() {

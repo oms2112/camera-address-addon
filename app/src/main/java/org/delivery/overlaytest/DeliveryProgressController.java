@@ -909,13 +909,8 @@ final class DeliveryProgressController {
             for (var entry : rawCardKeys.entrySet()) {
                 var card = entry.getKey();
                 if (reading.cards().stream().filter(other -> other.name().equals(card.name())).count() != 1) continue;
-                String previousTime = DeliveryProgress.priorExtendedSchedule(card.schedule());
-                if (previousTime == null) continue;
-                String previousKey = store.token(day.date,card.name(),previousTime);
-                if (previousKey == null) continue;
-                var addition = new DeliveryProgress.AddedParcel(day.canonicalZoneKey(previousKey),entry.getValue(),
-                        card.name(),card.remaining());
-                if (!day.canAddMissedParcel(addition)) continue;
+                var addition = day.missedParcelReading(entry.getValue(),card.name(),card.remaining());
+                if (addition == null) continue;
                 if (!addedParcelWatch.confirmed(addition,uptime)) return true;
                 if (store.addMissedParcel(day,addition,now)) {
                     addedParcelWatch.reset();
@@ -923,7 +918,8 @@ final class DeliveryProgressController {
                     serverWatch.reset();
                     var saved = store.today(now);
                     lastRefresh = saved.currentSweep(saved.sweepSnapshot());
-                    completionDiagnostic("예정시간 연장과 같은 구역 잔여 +1건 확인 · 구역 물량에 추가 · 완료 기록 유지");
+                    completionDiagnostic("같은 구역 잔여 " + (addition.remaining()-1) + "→" + addition.remaining()
+                            + "건 확인 · 구역 물량에 1건 추가 · 완료 기록 유지");
                     service.requestDeliveryRead();
                     return true;
                 }
