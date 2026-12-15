@@ -50,6 +50,7 @@ public final class DeliveryProgressFixtures {
         initialLoadAndFirstCompletionAreIndependent();
         ongoingCardDecreasesSurviveChangingViewport();
         driverConfirmsDisappearingLastZoneOnce();
+        driverCanConfirmSeveralParcelsFromTheLastHouse();
         durableSameZoneCompletionAcrossScreenVisits();
         visibleActionForTheLastOfSixteen();
         recordedThroughInterruptedProvider();
@@ -1319,7 +1320,7 @@ public final class DeliveryProgressFixtures {
         var visible = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,true,scanned,true,null,START);
         check(visible.rows().stream().noneMatch(row -> row.canConfirm() || row.selected()),
                 "visible parcels and unverified selection are not presented as disappeared");
-        check(!day.confirmLast(C,START+M) && !day.confirmLast(A,START+24*60*M)
+        check(!day.confirmLast("f".repeat(64),START+M) && !day.confirmLast(A,START+24*60*M)
                 && day.confirmLast(A,START+2*M), "only this day's named last parcel can be confirmed");
         var after = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,false,remaining,true,null,START+2*M);
         check(after.amount().equals("남은 27건") && after.coverage().contains("마지막 확인")
@@ -1354,6 +1355,45 @@ public final class DeliveryProgressFixtures {
         check(restored.confirmLast(A,START+M) && !restored.confirmLast(A,START+2*M)
                 && restored.lastBannerRemaining() == 27 && restored.metrics(START+2*M,false).completed() == 1,
                 "the last directly verified count also drops once when its member is confirmed after restart");
+    }
+
+    private static void driverCanConfirmSeveralParcelsFromTheLastHouse() throws Exception {
+        for (int last : new int[]{2,9,10}) {
+            var day = day();
+            var watch = new DeliveryProgress.Watch();
+            var opening = Map.of(A,z(80,80),B,z(63,63),C,z(67,67));
+            stable(watch,day,sample(true,opening),0);
+            day.rememberNames(Map.of(A,"가상 마지막 집 구역",B,"가상 다음 구역",C,"가상 다른 구역"));
+            var lastSeen = Map.of(A,z(last,80),B,z(63,63),C,z(67,67));
+            stable(watch,day,sample(true,lastSeen),1);
+            day.setSweepSnapshot(new DeliveryZoneSweep.Result(lastSeen,true),true);
+            var otherCards = Map.of(B,z(63,63),C,z(67,67));
+            stable(watch,day,sample(false,otherCards),2);
+            var maybeGone = DeliveryProgressText.overview(day,lastSeen,true,false,otherCards,true,B,START+2*M);
+            check(maybeGone.rows().stream().anyMatch(row -> row.key().equals(A) && row.canConfirm() && row.reviewCount() == last)
+                    && day.metrics(START+2*M,false).completed() == 80-last,
+                    "absence offers a review for the full last household count without automatically recording it");
+            var clipped = DeliveryProgressText.overview(day,lastSeen,true,false,otherCards,true,B,
+                    java.util.Set.of(A),START+2*M);
+            check(clipped.rows().stream().noneMatch(row -> row.key().equals(A) && row.canConfirm()),
+                    "a known clipped card cannot offer final confirmation");
+
+            var cancelled = DeliveryProgress.Day.read(day.date,day.json());
+            check(cancelled.discardLast(A,START+3*M) && cancelled.lastBannerRemaining() == 130
+                    && cancelled.metrics(START+3*M,false).completed() == 80-last,
+                    "cancelling the exact last group removes it without recording delivery");
+            var direct = DeliveryProgress.Day.read(day.date,day.json());
+            stable(new DeliveryProgress.Watch(),direct,sample(true,Map.of(A,z(0,80),B,z(63,63),C,z(67,67))),3);
+            check(direct.metrics(START+3*M,false).completed() == 80 && direct.driverConfirmedCount() == 0,
+                    "a directly observed stable zero of the same card records all remaining parcels automatically");
+            check(day.confirmLast(A,START+3*M) && day.sweepSnapshot().remaining() == 130,
+                    "one explicit action records all the last parcels and subtracts them from the ongoing route");
+            var restored = DeliveryProgress.Day.read(day.date,day.json());
+            stable(new DeliveryProgress.Watch(),restored,sample(true,lastSeen),4);
+            check(!restored.confirmLast(A,START+5*M) && restored.zone(A).remaining() == 0
+                    && restored.driverConfirmedCount() == last && restored.metrics(START+5*M,false).completed() == 80,
+                    "the last group is not counted twice when the app restarts or an old card reappears");
+        }
     }
 
     private static void recordedThroughInterruptedProvider() throws Exception {
@@ -1696,6 +1736,8 @@ public final class DeliveryProgressFixtures {
                 "known complete visible siblings yield 4 cards / 21 without scrolling");
         check(!result.allZones() && result.headerBottom() == 231 && result.controlsTop() == 722,
                 "clipped layout stays partial and the overlay still avoids filter and footer controls");
+        check(result.clippedCards().size() == 1 && result.clippedCards().get(0).name().equals("가상 E"),
+                "the identity of the clipped fifth card remains available to suppress premature review");
         check(DeliveryProgressReader.read(root(row,filter,zone,sort,bottom),VIEW).cards().isEmpty(),
                 "virtual overlap fallback requires a verified delivery heading");
         var audit = new DeliveryCardDiagnostic().report("test",true,trace,result,21,4,"현재 화면 집계 입력 통과");

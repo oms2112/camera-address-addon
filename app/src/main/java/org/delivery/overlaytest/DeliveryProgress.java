@@ -574,7 +574,9 @@ final class DeliveryProgress {
             return counts;
         }
         boolean driverConfirmed(String key) { return driverClosed.contains(key); }
-        long driverConfirmedCount() { return driverClosed.size(); }
+        long driverConfirmedCount() {
+            return changes.stream().filter(Change::driverConfirmed).mapToLong(Change::count).sum();
+        }
         long lastDriverConfirmation() {
             return changes.stream().filter(Change::driverConfirmed).mapToLong(Change::at).max().orElse(0);
         }
@@ -591,23 +593,24 @@ final class DeliveryProgress {
 
         boolean canConfirmLast(String key) {
             Zone zone = zones.get(key);
-            return additional.isEmpty() && zoneNames.containsKey(key) && zone != null && zone.remaining() == 1
+            return additional.isEmpty() && zoneNames.containsKey(key) && zone != null && zone.remaining() > 0
                     && !driverClosed.contains(key) && !discardedLast.contains(key);
         }
 
         boolean discardLast(String key,long now) {
             if (!date(now).equals(date) || !canConfirmLast(key)) return false;
             var old = zones.get(key);
-            var zero = new Zone(0,old.initial() == null ? null : old.initial()-1);
+            int count = old.remaining();
+            var zero = new Zone(0,old.initial() == null ? null : old.initial()-count);
             zones.put(key,zero);
             comparedZones.put(key,zero);
             discardedLast.add(key);
             var start = routeStarts.get(key);
             if (start != null) {
-                if (start.count() <= 1) routeStarts.remove(key);
-                else routeStarts.put(key,new RouteStart(start.count()-1,start.fromSweep(),start.referenceOnly(),start.capturedAfterFirst()));
+                if (start.count() <= count) routeStarts.remove(key);
+                else routeStarts.put(key,new RouteStart(start.count()-count,start.fromSweep(),start.referenceOnly(),start.capturedAfterFirst()));
             }
-            if (lastVisibleRemaining != null && lastVisibleRemaining > 0 && lastVisibleKeys.contains(key)) lastVisibleRemaining--;
+            forgetLastVisibleCount(key,count);
             if (routeProgress(Map.of()).complete()) finished = true;
             return true;
         }
@@ -625,22 +628,27 @@ final class DeliveryProgress {
             if (!date(now).equals(date) || !canConfirmLast(key)
                     || !changes.isEmpty() && now < changes.get(changes.size()-1).at()) return false;
             var old = zones.get(key);
+            int count = old.remaining();
             rememberRouteStart(key,old,false);
             var zero = new Zone(0,old.initial());
             zones.put(key,zero);
             driverClosed.add(key);
             comparedZones.put(key,zero);
-            if (lastVisibleRemaining != null && lastVisibleRemaining > 0 && lastVisibleKeys.contains(key))
-                lastVisibleRemaining--;
+            forgetLastVisibleCount(key,count);
             boolean counted = sweepSnapshot != null && sweepSnapshot.zones().containsKey(key);
             if (counted) sweepSnapshot = sweepSnapshot.visibleUpdate(Map.of(key,zero));
             boolean fullScope = counted && sweepSnapshot.entire() && sweepSnapshot.zones().keySet().containsAll(zones.keySet());
             if (!hasFirstDelivery() || !fullScope) partial = true;
             started = true;
             if (fullScope && zones.values().stream().allMatch(zone -> zone.remaining() == 0)) finished = true;
-            changes.add(new Change(now,key,1,!paused(),++measuredInterval,true));
+            changes.add(new Change(now,key,count,!paused(),++measuredInterval,true));
             if (routeProgress(Map.of()).complete()) finished = true;
             return true;
+        }
+
+        private void forgetLastVisibleCount(String key,int count) {
+            if (lastVisibleRemaining != null && lastVisibleKeys.contains(key))
+                lastVisibleRemaining = Math.max(0,lastVisibleRemaining-count);
         }
 
         Zone applyDriverConfirmation(String key,Zone incoming) {
@@ -895,7 +903,7 @@ final class DeliveryProgress {
                 int interval = c.length() > 4 ? c.optInt(4, -1) : 0;
                 if (interval < 0 || interval > 1_000_000_000 || interval < day.measuredInterval) validIntervals = false;
                 day.measuredInterval = interval;
-                boolean driver = n == 1 && c.optBoolean(5,false);
+                boolean driver = c.optBoolean(5,false);
                 day.changes.add(new Change(at, key, n, c.getBoolean(3), interval,driver));
                 if (driver) day.driverClosed.add(key);
                 previous = at;

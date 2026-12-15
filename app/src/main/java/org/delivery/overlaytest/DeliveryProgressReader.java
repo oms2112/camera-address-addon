@@ -20,7 +20,12 @@ final class DeliveryProgressReader {
     record Node(String text, Box box, boolean selected, boolean horizontal,
                 int columns, int column, List<Node> children) {}
     record Card(String name, String schedule, int remaining, Integer initial, boolean selected, Box box, int column) {}
-    record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int headerBottom, int controlsTop) {}
+    record Reading(List<Card> cards, boolean allZones, boolean explicitZero, int headerBottom, int controlsTop,
+                   List<Card> clippedCards) {
+        Reading(List<Card> cards,boolean allZones,boolean explicitZero,int headerBottom,int controlsTop) {
+            this(cards,allZones,explicitZero,headerBottom,controlsTop,List.of());
+        }
+    }
     static boolean allowsLastReview(Reading reading,boolean missingNodes,boolean loading) {
         // Explicit driver confirmation only. A good upper row remains usable when, for example,
         // a list-row child below it is missing. An empty, incomplete tree is not usable.
@@ -139,7 +144,7 @@ final class DeliveryProgressReader {
         int header = Math.max(bottom,headerBottom(root,bottom,viewport,filters));
         if (!structuralHeader(filters)) header = Math.max(header,verifiedHeaderBottom(root,viewport,cards));
         return new Reading(cards.stream().sorted(Comparator.comparingInt(card -> card.box().left())).toList(),
-                strip.entire(), explicitZero, header, controlKinds.size() == 3 ? top : -1);
+                strip.entire(), explicitZero, header, controlKinds.size() == 3 ? top : -1,strip.clippedCards());
     }
 
     private static Reading unreadable(Node root, Box viewport, boolean explicitZero) {
@@ -162,7 +167,9 @@ final class DeliveryProgressReader {
         return new Reconciliation(uniqueAmount(root, DEPARTED, limit), uniqueAmount(root, WITHOUT_DEPARTURE, limit));
     }
 
-    private record Strip(List<Card> cards, boolean entire) {}
+    private record Strip(List<Card> cards, boolean entire,List<Card> clippedCards) {
+        Strip(List<Card> cards,boolean entire) { this(cards,entire,List.of()); }
+    }
 
     /**
      * WebViews can publish all titles, times, and numbers as flat siblings or row groups.
@@ -299,7 +306,7 @@ final class DeliveryProgressReader {
             boolean filters = structuralHeader(controls) || verifiedHeaderBottom(root, viewport, visible) >= 0;
             if (filters && visible.stream().allMatch(c -> ids.add(c.name() + "\n" + c.schedule()))) {
                 visible.sort(Comparator.comparingInt(c -> c.box().left()));
-                strips.add(new Strip(List.copyOf(visible), false));
+                strips.add(new Strip(List.copyOf(visible),false,candidates.stream().filter(card -> !visible.contains(card)).toList()));
                 return;
             }
             if (trace != null) {
@@ -385,7 +392,7 @@ final class DeliveryProgressReader {
                 boolean all = visible.size() == candidates.size() && visible.size() == node.columns() && node.columns() > 0
                         && visible.stream().allMatch(c -> c.column() >= 0 && c.column() < node.columns()
                         && columns.add(c.column()));
-                strips.add(new Strip(List.copyOf(visible), all));
+                strips.add(new Strip(List.copyOf(visible),all,candidates.stream().filter(card -> !visible.contains(card)).toList()));
                 return;
             }
         }

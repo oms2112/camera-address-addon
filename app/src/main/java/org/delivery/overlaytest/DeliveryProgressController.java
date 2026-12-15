@@ -90,7 +90,7 @@ final class DeliveryProgressController {
         store = DeliveryProgressStore.get(service);
         banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted,
                 () -> requestCardDiagnostic(false), () -> requestCardDiagnostic(true),
-                this::prepareManualProbe, this::manualAction, this::confirmLastZone, this::resolveAdditional, this::hideCompletedBanner);
+                this::prepareManualProbe, this::manualAction, this::resolveReview, this::hideCompletedBanner);
     }
 
     private boolean hideCompletedBanner() {
@@ -100,53 +100,32 @@ final class DeliveryProgressController {
         return DeliveryProgressText.hideCompletedBanner(requested,store.today(now),now);
     }
 
-    private void resolveAdditional(LocalDate offeredDate,String key,int count,boolean delivered) {
+    private void resolveReview(LocalDate offeredDate,String key,int count,boolean additional,boolean delivered) {
         long now = System.currentTimeMillis();
         boolean missing = !lastVisibleZoneKeys.contains(key);
         if (!deliveryPage || !lastReviewAllowed || sweep != null || manualScan != null || requestedUntil != 0
-                || manualStartUntil != 0 || count == 0 && !missing || !DeliveryProgress.date(now).equals(offeredDate)) {
+                || manualStartUntil != 0 || !additional && !missing || !DeliveryProgress.date(now).equals(offeredDate)) {
             Toast.makeText(service,"구역 상태가 바뀌었어요. 목록을 다시 확인해 주세요.",Toast.LENGTH_SHORT).show();
+            service.requestDeliveryRead();
             return;
         }
         var before = store.today(now).metrics(now,false);
-        boolean stored = count == 0 ? store.resolveLastZone(offeredDate,key,delivered,now)
-                : store.resolveAdditional(offeredDate,key,count,missing,delivered,now);
+        boolean stored = additional ? store.resolveAdditional(offeredDate,key,count,missing,delivered,now)
+                : store.resolveLastZone(offeredDate,key,count,delivered,now);
         if (!stored) {
             Toast.makeText(service,store.saveError() ? "저장하지 못했어요. 다시 시도해 주세요."
                     : "이미 처리했거나 수량이 바뀌었어요.",Toast.LENGTH_SHORT).show();
             return;
         }
-        var after = store.today(now).metrics(now,false);
+        var saved = store.today(now);
+        var after = saved.metrics(now,false);
         lastReviewAllowed = false;
-        completionDiagnostic((delivered ? "기사 확인 · 실제 추가 배송" : "기사 확인 · 오스캔·취소 · 잔여만 제거")
+        completionDiagnostic((delivered ? "기사 확인 · 배송 완료 " + DeliveryProgressText.orders(count) : "기사 확인 · 오스캔·취소 · 잔여만 제거")
                 + " · 누계 " + before.completed() + "→" + after.completed() + "건"
                 + " · 마지막 " + DeliveryProgressText.time(before.last()) + "→" + DeliveryProgressText.time(after.last()));
-        lastRefresh = null;
-        sampledAt = -1;
-        service.requestDeliveryRead();
-    }
-
-    private void confirmLastZone(LocalDate offeredDate,String key) {
-        long now = System.currentTimeMillis();
-        if (!deliveryPage || !lastReviewAllowed || lastVisibleZoneKeys.contains(key)
-                || sweep != null || manualScan != null || requestedUntil != 0 || manualStartUntil != 0
-                || !DeliveryProgress.date(now).equals(offeredDate)) {
-            Toast.makeText(service,"구역 상태가 바뀌었어요. 목록을 다시 확인해 주세요.",Toast.LENGTH_SHORT).show();
-            service.requestDeliveryRead();
-            return;
-        }
-        if (!store.confirmLastZone(offeredDate,key,now)) {
-            Toast.makeText(service,store.saveError() ? "기사 확인을 저장하지 못했어요. 다시 시도해 주세요."
-                    : "이미 기록됐거나 마지막 1건이 아니에요.",Toast.LENGTH_SHORT).show();
-        } else {
-
-
-            var saved = store.today(now);
-            if (saved.sweepSnapshot() != null) lastRefresh = saved.sweepSnapshot();
-            if (lastRefreshManual) finishedManualDiagnostic = lastRefresh;
-            completionDiagnostic("기사 확인 · 마지막 1건 기록 저장");
-            Toast.makeText(service,"기사 확인으로 완료 1건을 기록했어요.",Toast.LENGTH_SHORT).show();
-        }
+        lastRefresh = additional ? null : saved.currentSweep(saved.sweepSnapshot());
+        if (!additional && delivered && lastRefreshManual) finishedManualDiagnostic = lastRefresh;
+        if (delivered) Toast.makeText(service,"기사 확인으로 완료 " + DeliveryProgressText.orders(count) + "을 기록했어요.",Toast.LENGTH_SHORT).show();
         sampledAt = -1;
         service.requestDeliveryRead();
     }
@@ -156,9 +135,16 @@ final class DeliveryProgressController {
                              Map<String,DeliveryProgress.Zone> counted,boolean entire,boolean current,
                              Map<String,DeliveryProgress.Zone> observed,boolean readable,String selected,long now) {
         lastReviewAllowed = readable;
-        lastVisibleZoneKeys = java.util.Set.copyOf(observed.keySet());
+        var clippedKeys = new java.util.HashSet<String>();
+        for (var card : reading.clippedCards()) {
+            String key = store.token(day.date,card.name(),card.schedule());
+            if (key != null) clippedKeys.add(key);
+        }
+        var present = new java.util.HashSet<>(observed.keySet());
+        present.addAll(clippedKeys);
+        lastVisibleZoneKeys = java.util.Set.copyOf(present);
         banner.show(text,viewport,reading.headerBottom(),reading.controlsTop(),
-                DeliveryProgressText.overview(day,counted,entire,current,observed,readable,selected,now));
+                DeliveryProgressText.overview(day,counted,entire,current,observed,readable,selected,clippedKeys,now));
     }
 
     void requestRefresh() {

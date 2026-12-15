@@ -20,7 +20,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.time.LocalDate;
 import java.util.Objects;
-import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 
 /** Non-modal companion overlay. The initial anchor protects the source controls; saved anchors use the screen. */
@@ -33,9 +32,8 @@ final class DeliveryProgressBanner {
     private final android.content.SharedPreferences placementPrefs;
     private final android.content.SharedPreferences settings;
     private final Runnable refreshAction, cancelAction, diagnosticAction, detailedDiagnosticAction, manualDiagnosticAction, manualAction;
-    private final BiConsumer<LocalDate,String> confirmAction;
-    interface AdditionalAction { void resolve(LocalDate date,String key,int amount,boolean delivered); }
-    private final AdditionalAction additionalAction;
+    interface ReviewAction { void resolve(LocalDate date,String key,int amount,boolean additional,boolean delivered); }
+    private final ReviewAction reviewAction;
     private final BooleanSupplier hideCompleted;
     private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
     private final java.util.ArrayDeque<String> placements = new java.util.ArrayDeque<>();
@@ -62,7 +60,7 @@ final class DeliveryProgressBanner {
 
     DeliveryProgressBanner(Context context,Runnable refreshAction,Runnable cancelAction,Runnable diagnosticAction,
                            Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Runnable manualAction,
-                           BiConsumer<LocalDate,String> confirmAction,AdditionalAction additionalAction,BooleanSupplier hideCompleted) {
+                           ReviewAction reviewAction,BooleanSupplier hideCompleted) {
         this.context = context;
         this.refreshAction = refreshAction;
         this.cancelAction = cancelAction;
@@ -70,8 +68,7 @@ final class DeliveryProgressBanner {
         this.detailedDiagnosticAction = detailedDiagnosticAction;
         this.manualDiagnosticAction = manualDiagnosticAction;
         this.manualAction = manualAction;
-        this.confirmAction = confirmAction;
-        this.additionalAction = additionalAction;
+        this.reviewAction = reviewAction;
         this.hideCompleted = hideCompleted;
         manager = context.getSystemService(WindowManager.class);
         settings = AddonState.preferences(context);
@@ -109,7 +106,7 @@ final class DeliveryProgressBanner {
         this.overview = overview;
         if (confirming != null && (overview == null || !overview.date().equals(confirmationDate)
                 || overview.rows().stream().noneMatch(row -> row.key().equals(confirming.key()) && row.canConfirm()
-                    && row.additionalReview() == confirming.additionalReview())))
+                    && row.additionalReview() == confirming.additionalReview() && row.reviewCount() == confirming.reviewCount())))
             clearConfirmation();
         apply();
     }
@@ -322,12 +319,12 @@ final class DeliveryProgressBanner {
         if (!outside && confirming != null) {
             var prompt = label(14,WHITE,true);
             boolean additional = confirming.additionalReview() > 0;
-            prompt.setText(additional ? confirming.name()+" 추가 "+confirming.additionalReview()+"건은 어떻게 처리됐나요?"
-                    : confirming.name()+"의 마지막 1건은 실제 배송했나요, 아니면 오스캔으로 취소했나요?");
+            int count = confirming.reviewCount();
+            prompt.setText(additional ? confirming.name()+" 추가 "+count+"건은 어떻게 처리됐나요?"
+                    : confirming.name()+"의 마지막 확인 수량은 "+count+"건입니다. 카드 줄을 끝까지 확인한 뒤 처리해 주세요.");
             prompt.setPadding(dp(2),dp(3),dp(2),dp(6));
             rows.addView(prompt,new LinearLayout.LayoutParams(-1,-2));
-            boolean multiple = confirming.additionalReview() > 1;
-            String all = multiple ? confirming.additionalReview()+"건 모두 " : "";
+            String all = count > 1 ? count+"건 모두 " : "";
             addAction(all+"실제 배송 완료로 기록",() -> resolveReview(true));
             addAction(all+"오스캔·취소 · 기록 안 함",() -> resolveReview(false));
             addAction("닫기",this::returnToZoneList);
@@ -386,7 +383,7 @@ final class DeliveryProgressBanner {
                     rendered=null;
                     apply();
                 });
-                button.setContentDescription(item.name()+(item.additionalReview() > 0 ? " 추가 물량 처리 확인" : " 마지막 1건 처리 확인"));
+                button.setContentDescription(item.name()+" "+item.reviewCount()+"건 처리 확인");
                 var layout=new LinearLayout.LayoutParams(Math.min(available,dp(132)),-2);
                 layout.gravity=Gravity.END;
                 layout.topMargin=dp(3);
@@ -408,8 +405,7 @@ final class DeliveryProgressBanner {
         var row = confirming;
         var date = confirmationDate;
         returnToZoneList();
-        if (delivered && row.additionalReview() == 0) confirmAction.accept(date,row.key());
-        else additionalAction.resolve(date,row.key(),row.additionalReview(),delivered);
+        reviewAction.resolve(date,row.key(),row.reviewCount(),row.additionalReview() > 0,delivered);
     }
 
     private void apply() {
