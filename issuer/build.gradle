@@ -1,5 +1,10 @@
 plugins { id 'com.android.application' version '8.9.1' }
+def adminOrigin = providers.gradleProperty('trialSupabaseOrigin').orElse('').get()
+if (adminOrigin && !(adminOrigin ==~ /https:\/\/[a-z0-9-]+\.supabase\.co/)) {
+    throw new GradleException('trialSupabaseOrigin must be the HTTPS Supabase project address')
+}
 android {
+    buildFeatures { buildConfig = true }
     namespace 'org.delivery.licenseadmin'
     compileSdk 35
     buildToolsVersion '35.0.0'
@@ -7,8 +12,9 @@ android {
         applicationId 'org.delivery.licenseadmin'
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName '1.2'
+        versionCode 4
+        versionName '1.3'
+        buildConfigField 'String', 'ADMIN_ORIGIN', '"' + adminOrigin + '"'
     }
     buildTypes {
         release { signingConfig signingConfigs.debug }

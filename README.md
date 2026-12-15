@@ -99,6 +99,8 @@ Supabase 테스트 프로젝트에 적용하는 순서
 3. 관리 페이지 `supabase/admin/`를 HTTPS 정적 호스팅에 올리고 해당 사이트의 오리진을 비밀 설정 `DELIVERY_LICENSE_ADMIN_ORIGIN`에 설정합니다. PC 내부 검증은 관리자 페이지 폴더를 루프백으로만 호스팅하고 동일한 오리진을 설정합니다. Edge Function `delivery-license`는 `supabase/config.toml`의 설정으로 배포합니다. 관리자 작업은 함수가 관리자 로그인과 허용 목록을 각각 확인합니다.
 4. 스테이징 빌드에 `-PtrialSupabaseOrigin=https://프로젝트.supabase.co`, `-PtrialPublicKey=공개키-base64`를 함께 지정합니다. 프로젝트가 연결되지 않았거나 기존 코드가 있는 테스트 기기는 스테이징 메인의 **5일 체험 미리보기**에서 등록 화면을 확인할 수 있습니다. 미리보기에서 서버 요청과 이용권 변경은 발생하지 않습니다.
 
+관리자는 별도 **롯데택배 플러스 관리자** APK로도 로그인할 수 있습니다. 관리자 화면에서 프로젝트 HTTPS 주소와 Supabase Auth 관리자 이메일로 로그인한 뒤 이름·사용자 번호 검색, 기간 연장, 정지·재개, 별명 변경, 기기 변경과 이력을 확인합니다. 이전의 오프라인 발급 내역은 앱 안의 **오프라인 코드 발급**에서 계속 볼 수 있습니다. 관리자 APK는 일반 동료에게 배포하는 파일과 별도입니다.
+
 PC 검사에는 `supabase/tests/licensing.test.mjs`와 `TrialGrantFixture.java`를 사용합니다. PostgreSQL 호환 테스트 실행기의 고정 버전은 PGlite 0.4.0이며 npm 패키지의 `package/`를 `build/trial-postgres/`에 풀면 Node 테스트를 실행할 수 있습니다. 이 검증은 실제 Supabase 프로젝트나 갤럭시를 변경하지 않습니다.
 
 배포 APK는 프로젝트의 release 빌드로 만들며 기존 설치 위에 업데이트할 수 있도록 이전 APK와 동일한 서명 키를 사용합니다.
