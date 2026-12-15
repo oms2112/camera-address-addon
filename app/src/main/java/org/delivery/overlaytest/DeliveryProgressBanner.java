@@ -435,8 +435,8 @@ final class DeliveryProgressBanner {
         String value = panel == null ? "–" : panel.percent();
         Double f = panel == null ? null : panel.fraction();
         ring.update(value,f,accent);
-        String spokenProgress = value.startsWith("~") ? " · 확인한 구역 기준 진행률 약 " + value.substring(1)
-                : "–".equals(value) ? "" : " · 진행률 " + value;
+        String spokenProgress = f == null ? "" : " · 진행률 " + value
+                + (panel.scope().isEmpty() ? "" : " · " + panel.scope());
         ring.setContentDescription((done ? panel.headline() : data.compact()) + spokenProgress
                 + (expandable ? " · 배너 펼치기" : ""));
         header.setVisibility(expanded ? View.VISIBLE : View.GONE);

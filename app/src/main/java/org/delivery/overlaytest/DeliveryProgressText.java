@@ -155,18 +155,20 @@ final class DeliveryProgressText {
     static String panelPercent(DeliveryProgress.RouteProgress progress) {
         var fraction = panelFraction(progress);
         if (fraction == null) return "–";
-        if (progress.complete()) return "100%";
+        if (fraction == 1.0) return "100%";
         double percent = 100.0*progress.completed()/progress.total();
         int tenths = (int)Math.floor(10*percent);
         String amount = percent < 10 && tenths % 10 != 0 ? tenths/10 + "." + tenths%10
                 : String.valueOf(Math.min(99,tenths/10));
-        return (progress.entire() ? "" : "~") + amount + "%";
+        return amount + "%";
     }
 
     static Double panelFraction(DeliveryProgress.RouteProgress progress) {
         var raw = progress.fraction();
         if (raw == null) return null;
-        return progress.complete() ? 1.0 : Math.min(0.99,raw);
+        // The checked scope can be fully delivered before the whole route is verified.
+        boolean scopeComplete = progress.remaining() == 0 && progress.completed() == progress.total();
+        return progress.complete() || scopeComplete ? 1.0 : Math.min(0.99,raw);
     }
 
     private static Panel makePanel(DeliveryProgress.Day day,DeliveryProgress.RouteProgress progress,String amount,

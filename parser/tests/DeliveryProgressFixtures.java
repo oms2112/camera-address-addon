@@ -33,6 +33,7 @@ public final class DeliveryProgressFixtures {
         footerFallbackAndLastConfirmedRemaining();
         refreshButtonOnlyWhenRemainingNeedsConfirmation();
         stagedProgressDesignUsesActualZoneStarts();
+        completedKnownScopeShowsUnprefixedOneHundred();
         progressSurvivesClippedCardsAndPartialRepeatScans();
         expandedBannerEstimatesFinishWithOffscreenCards();
         batchDeliveryFromAnOffscreenSweepZone();
@@ -718,7 +719,7 @@ public final class DeliveryProgressFixtures {
         var partialFrame = Map.of(A,z(8,null),B,z(6,null));
         var incomplete = DeliveryProgressText.overview(partial,partialFrame,false,true,partialFrame,true,null,START+2*M);
         check(partial.routeStart(A).count() == 10 && partial.routeStart(B).count() == 6
-                && partial.routeStart(B).capturedAfterFirst() && incomplete.panel().percent().equals("~12%")
+                && partial.routeStart(B).capturedAfterFirst() && incomplete.panel().percent().equals("12%")
                 && incomplete.panel().scope().contains("확인한 구역 기준") && incomplete.panel().scope().contains("최초 확인 기준"),
                 "late first readings display a percentage marked as applying to the confirmed zones");
         stable(watch,partial,sample(false,Map.of(A,z(8,null),B,z(7,null))),3);
@@ -729,6 +730,35 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressPlacement.place(gap,260,165,-100,999).bottom() < 720
                 && DeliveryProgressPlacement.place(gap,58,58,null,null).top() > 230,
                 "both badge and expanded card stay below the original filters and above the original footer");
+    }
+
+    private static void completedKnownScopeShowsUnprefixedOneHundred() throws Exception {
+        String d = "d".repeat(64), e = "e".repeat(64), f = "f".repeat(64), other = "1".repeat(64);
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var opening = Map.of(A,z(57,null),B,z(52,null),C,z(8,null),d,z(80,null),e,z(63,null),f,z(67,null));
+        stable(watch,day,sample(false,opening),0);
+        day.rememberNames(Map.of(A,"가상1",B,"가상2",C,"가상3",d,"가상4",e,"가상5",f,"가상6"));
+        day.setSweepSnapshot(new DeliveryZoneSweep.Result(opening,false),true);
+        for (String key : opening.keySet()) check(day.confirmLast(key,START+M),"the driver independently confirms a known zone");
+        var genericZero = sample(false,Map.of(other,z(0,null)));
+        stable(watch,day,genericZero,2);
+        var restored = DeliveryProgress.Day.read(day.date,day.json());
+        var panel = DeliveryProgressText.overview(restored,restored.lastBannerZones(),false,true,genericZero.zones(),
+                true,null,START+3*M).panel();
+        check(panel.percent().equals("100%") && panel.fraction() == 1.0 && panel.headline().equals("327 / 327건 완료")
+                && panel.detail().equals("남은 0건") && panel.scope().contains("확인한 구역 기준"),
+                "every parcel in the checked scope can show 100% even when the entire route was not verified");
+        check(!panel.complete() && restored.savedCompletion(START+3*M) == null
+                && !DeliveryProgressText.hideCompletedBanner(true,restored,START+3*M)
+                && restored.metrics(START+3*M,false).completed() == 327,
+                "the scoped display does not set the entire route to finished, hide the banner or change the journal");
+        var stillRemaining = new DeliveryProgress.RouteProgress(327,1,327,false,true,false);
+        var unknown = new DeliveryProgress.RouteProgress(0,0,0,false,true,false);
+        check(DeliveryProgressText.panelPercent(stillRemaining).equals("99%")
+                && DeliveryProgressText.panelFraction(stillRemaining) == 0.99
+                && DeliveryProgressText.panelPercent(unknown).equals("–"),
+                "a count mismatch or generic empty scope cannot display full progress");
     }
 
     private static void progressSurvivesClippedCardsAndPartialRepeatScans() throws Exception {
@@ -742,7 +772,7 @@ public final class DeliveryProgressFixtures {
         stable(watch,day,sample(false,visible),1);
         var partial = DeliveryManualZoneScan.refreshKnown(new DeliveryZoneSweep.Result(opening,false),visible);
         var view = DeliveryProgressText.overview(day,partial.zones(),false,false,visible,true,A,START+M);
-        check(view.panel().percent().equals("~1.2%") && view.panel().headline().equals("4 / 327건 완료")
+        check(view.panel().percent().equals("1.2%") && view.panel().headline().equals("4 / 327건 완료")
                 && view.panel().detail().equals("남은 323건") && view.panel().scope().contains("확인한 구역 기준"),
                 "the screenshot's totals produce a percentage with a visible scope label when the edges are unavailable");
         check(view.rows().stream().anyMatch(row -> row.key().equals(e) && row.progressStatus().equals("0 / 63건 완료 · 마지막 확인"))
@@ -831,7 +861,7 @@ public final class DeliveryProgressFixtures {
         watch.observe(day,later,now+500,now+500,false);
         var counted = DeliveryManualZoneScan.refreshKnown(new DeliveryZoneSweep.Result(opening,false),later.zones()).zones();
         var panel = DeliveryProgressText.overview(day,counted,false,false,later.zones(),true,A,now+500);
-        check(panel.panel().headline().equals("32 / 327건 완료") && panel.panel().percent().equals("~9.7%")
+        check(panel.panel().headline().equals("32 / 327건 완료") && panel.panel().percent().equals("9.7%")
                 && panel.panel().detail().contains("남은 275건")
                 && panel.panel().detail().contains("잔여 감소 52건 · 완료 기록 32건")
                 && panel.rows().get(0).progressStatus().contains("32 / 57건 완료 · 잔여 감소 52건")
@@ -1133,7 +1163,7 @@ public final class DeliveryProgressFixtures {
         stable(watch,partial,one,1);
         partial.rememberVisibleRemaining(one);
         var only = DeliveryProgressText.lastConfirmedOverview(partial,START+10*M);
-        check(only.panel().percent().equals("~0%") && only.panel().detail().equals("남은 3건")
+        check(only.panel().percent().equals("0%") && only.panel().detail().equals("남은 3건")
                 && only.panel().scope().startsWith("마지막 확인 · 확인한 구역 기준") && only.rows().size() == 2
                 && only.rows().stream().noneMatch(row -> row.canConfirm() || row.reviewDeferred()),
                 "outside partial snapshot keeps previous rows, identifies its scope, and exposes no completion actions");
