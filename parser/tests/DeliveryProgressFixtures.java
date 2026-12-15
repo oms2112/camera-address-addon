@@ -37,6 +37,7 @@ public final class DeliveryProgressFixtures {
         expandedBannerEstimatesFinishWithOffscreenCards();
         batchDeliveryFromAnOffscreenSweepZone();
         displayedProgressUsesRecordedCompletions();
+        missedParcelWithAnExtendedWindowKeepsOneZone();
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
         followupScanCancellationDoesNotInventDelivery();
@@ -1545,6 +1546,73 @@ public final class DeliveryProgressFixtures {
                 && completed.metrics(START+4*M,false).equals(original) && completed.lastBannerRemaining() == 0
                 && DeliveryProgressText.hideCompletedBanner(true,completed,START+4*M),
                 "cancelling the final temporary scan restores the saved completion and banner preference");
+    }
+
+    private static void missedParcelWithAnExtendedWindowKeepsOneZone() throws Exception {
+        check("17시~19시".equals(DeliveryProgress.priorExtendedSchedule("17시~20시"))
+                && DeliveryProgress.priorExtendedSchedule("17시~18시") == null
+                && DeliveryProgress.priorExtendedSchedule("17:30~20:00") == null,
+                "only an unambiguous one-hour extension is linked to a prior window");
+        var latch = new DeliveryProgress.AddedParcelWatch();
+        var extra = new DeliveryProgress.AddedParcel(A,B,"가상 아파트(3)",60);
+        check(!latch.confirmed(extra,0) && !latch.confirmed(extra,200) && latch.confirmed(extra,400),
+                "the same card revision must be read repeatedly before joining");
+        latch.reset();
+        check(!latch.confirmed(extra,500),"a screen or filter interruption clears a pending revision");
+
+        for (boolean hadDuplicate : List.of(false,true)) {
+            var day = day();
+            var direct = new DeliveryProgress.Watch();
+            var loaded = Map.of(A,z(67,null),C,z(260,null));
+            var sweep = new DeliveryZoneSweep.Result(loaded,true);
+            day.refreshRemaining(loaded);
+            day.rememberNames(Map.of(A,extra.name(),C,"가상 다른 구역"));
+            day.rememberSweepStarts(sweep);
+            day.setSweepSnapshot(sweep,true);
+            day.offerInitialSweep(sweep,START);
+            day.confirmInitialSweep(day.initialOffer());
+            stable(direct,day,sample(true,Map.of(A,z(59,null),C,z(0,null))),1);
+            day.setSweepSnapshot(new DeliveryZoneSweep.Result(Map.of(A,z(59,null),C,z(0,null)),true),true);
+            day.rememberVisibleRemaining(sample(false,Map.of(A,z(59,null))));
+            var metrics = day.metrics(START+2*M,false);
+            if (hadDuplicate) {
+                stable(direct,day,sample(false,Map.of(B,z(60,null))),2);
+                day.rememberNames(Map.of(B,extra.name()));
+                day.rememberVisibleRemaining(sample(false,Map.of(B,z(60,null))));
+                day = DeliveryProgress.Day.read(day.date,day.json());
+                var before = DeliveryProgressText.overview(day,day.lastBannerZones(),true,false,
+                        Map.of(B,z(60,null)),true,B,START+2*M);
+                check(before.rows().stream().anyMatch(row -> row.key().equals(B) && row.completed() == 0 && row.routeTotal() == 60)
+                        && before.rows().stream().anyMatch(row -> row.key().equals(A) && row.canConfirm() && row.routeTotal() == 67),
+                        "the old persisted split reproduces the spurious 0/60 row and stale processing prompt");
+            }
+            check(metrics.completed() == 268 && day.canAddMissedParcel(extra)
+                    && !day.canAddMissedParcel(new DeliveryProgress.AddedParcel(A,B,extra.name(),61))
+                    && !day.canAddMissedParcel(new DeliveryProgress.AddedParcel(A,B,"다른 구역",60)),
+                    "the original zone must account for the prior load, and the added quantity must be exactly one");
+            check(day.addMissedParcel(extra) && !day.addMissedParcel(extra),"the added load is recorded only once");
+            var updated = DeliveryProgress.Day.read(day.date,day.json());
+            var panel = DeliveryProgressText.overview(updated,updated.lastBannerZones(),true,true,
+                    Map.of(A,z(60,null)),true,A,java.util.Set.of(),START+3*M);
+            var rows = panel.rows().stream().filter(row -> row.name().equals(extra.name())).toList();
+            check(rows.size() == 1 && rows.get(0).remaining() == 60 && rows.get(0).routeTotal() == 68
+                    && rows.get(0).completed() == 8 && !rows.get(0).canConfirm(),
+                    "8/67 and 0/60 become one current 8/68 row with no false processing confirmation");
+            check(updated.canonicalZoneKey(B).equals(A) && updated.lastBannerRemaining() == 60
+                    && updated.routeProgress(Map.of()).total() == 328
+                    && updated.departure().count() == 327 && updated.metrics(START+3*M,false).equals(metrics),
+                    "both the persisted startup scope and revised total include the new parcel without changing departure or completion times");
+            stable(new DeliveryProgress.Watch(),updated,sample(false,Map.of(A,z(59,null))),4);
+            check(updated.metrics(START+4*M,false).completed() == 269 && updated.routeStart(A).count() == 68,
+                    "the next confirmed decrease is recorded from the updated 60-parcel baseline");
+        }
+        var separate = day();
+        var direct = new DeliveryProgress.Watch();
+        stable(direct,separate,sample(true,Map.of(A,z(67,null),B,z(60,null))),0);
+        stable(direct,separate,sample(true,Map.of(A,z(59,null),B,z(60,null))),1);
+        separate.rememberNames(Map.of(A,extra.name(),B,extra.name()));
+        separate.rememberVisibleRemaining(sample(true,Map.of(A,z(59,null),B,z(60,null))));
+        check(!separate.canAddMissedParcel(extra),"two time windows observed together stay independent");
     }
 
     private static void serverResultsCanUseACompleteRowWithoutSelection() {

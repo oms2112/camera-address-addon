@@ -21,6 +21,7 @@ final class DeliveryProgress {
     private static final long HOUR = 3_600_000, MIN_ETA_WORK = 60_000;
     private static final long STABILITY_MS = 350;
     private static final String KEY = "[0-9a-f]{64}";
+    private static final java.util.regex.Pattern HOUR_WINDOW = java.util.regex.Pattern.compile("^([0-9]{1,2})시~([0-9]{1,2})시$");
 
     record Zone(int remaining, Integer initial) {
         Zone {
@@ -75,6 +76,32 @@ final class DeliveryProgress {
 
     static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
     static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
+
+    /** Only the former window with the same start and an end one hour earlier is a candidate. */
+    static String priorExtendedSchedule(String schedule) {
+        var time = HOUR_WINDOW.matcher(schedule);
+        if (!time.matches()) return null;
+        int start = Integer.parseInt(time.group(1)), end = Integer.parseInt(time.group(2));
+        return end <= 24 && end-start >= 2 ? start + "시~" + (end-1) + "시" : null;
+    }
+
+    record AddedParcel(String prior,String scanned,String name,int remaining) {}
+
+    static final class AddedParcelWatch {
+        private AddedParcel pending;
+        private long firstSeen;
+
+        void reset() { pending = null; }
+
+        boolean confirmed(AddedParcel sample,long uptime) {
+            if (!sample.equals(pending)) {
+                pending = sample;
+                firstSeen = uptime;
+                return false;
+            }
+            return uptime-firstSeen >= STABILITY_MS;
+        }
+    }
 
     /** Pairs an explicit result with an isolated change to one identified zone. */
     static final class ServerDeliveryWatch {
@@ -339,6 +366,7 @@ final class DeliveryProgress {
         private final List<Change> changes = new ArrayList<>();
         private final List<Break> breaks = new ArrayList<>();
         private final Map<String,String> zoneNames = new LinkedHashMap<>();
+        private final Map<String,String> revisedZoneKeys = new LinkedHashMap<>();
         private final Set<String> driverClosed = new HashSet<>();
         private final Set<String> serverClosed = new HashSet<>();
         private final Set<String> discardedLast = new HashSet<>();
@@ -552,6 +580,63 @@ final class DeliveryProgress {
         }
 
         RouteStart routeStart(String key) { return routeStarts.get(key); }
+
+        String canonicalZoneKey(String scanned) {
+            return zones.containsKey(scanned) ? scanned : revisedZoneKeys.getOrDefault(scanned,scanned);
+        }
+
+        boolean canAddMissedParcel(AddedParcel addition) {
+            String key = addition.prior(), scanned = addition.scanned();
+            Zone previous = zones.get(key), compared = comparedZones.get(key), duplicate = zones.get(scanned);
+            RouteStart start = routeStarts.get(key), duplicateStart = routeStarts.get(scanned);
+            if (key.equals(scanned) || !scanned.matches(KEY) || revisedZoneKeys.containsKey(scanned)
+                    || revisedZoneKeys.size() >= 100 || followupMode() || previous == null || compared == null
+                    || previous.remaining() <= 0 || compared.remaining() != previous.remaining()
+                    || addition.remaining() != previous.remaining()+1 || start == null || start.count() >= 999_999
+                    || !addition.name().equals(zoneNames.get(key)) || "기타".equals(addition.name())
+                    || closedZone(key) || discardedLast.contains(key)
+                    || closedZone(scanned) || discardedLast.contains(scanned)
+                    || lastVisibleKeys.contains(key) && lastVisibleKeys.contains(scanned)
+                    || duplicate != null && (duplicate.remaining() != addition.remaining()
+                    || !addition.name().equals(zoneNames.get(scanned)))
+                    || duplicateStart != null && duplicateStart.count() != addition.remaining()
+                    || zoneNames.entrySet().stream().anyMatch(e -> !e.getKey().equals(key) && !e.getKey().equals(scanned)
+                    && e.getValue().equals(addition.name()) && zones.get(e.getKey()) != null
+                    && zones.get(e.getKey()).remaining() > 0)) return false;
+            var completed = completedByZone();
+            long done = completed.getOrDefault(key,0L);
+            return done > 0 && done+previous.remaining() == start.count() && !completed.containsKey(scanned);
+        }
+
+        boolean addMissedParcel(AddedParcel addition) {
+            if (!canAddMissedParcel(addition)) return false;
+            String key = addition.prior(), scanned = addition.scanned();
+            var start = routeStarts.get(key);
+            var updated = new Zone(addition.remaining(),null);
+            revisedZoneKeys.put(scanned,key);
+            zones.remove(scanned);
+            comparedZones.remove(scanned);
+            routeStarts.remove(scanned);
+            zoneNames.remove(scanned);
+            if (coveredRoute.remove(scanned)) coveredRoute.add(key);
+            zones.put(key,updated);
+            comparedZones.put(key,updated);
+            routeStarts.put(key,new RouteStart(start.count()+1,start.fromSweep(),start.referenceOnly(),start.capturedAfterFirst()));
+            if (sweepSnapshot != null && (sweepSnapshot.zones().containsKey(key) || sweepSnapshot.zones().containsKey(scanned))) {
+                var counts = new LinkedHashMap<>(sweepSnapshot.zones());
+                counts.remove(scanned);
+                counts.put(key,updated);
+                sweepSnapshot = new DeliveryZoneSweep.Result(counts,sweepSnapshot.entire());
+            }
+            if (lastVisibleKeys.contains(key) || lastVisibleKeys.contains(scanned)) {
+                var visible = new HashSet<>(lastVisibleKeys);
+                visible.remove(scanned);
+                visible.add(key);
+                lastVisibleKeys = Set.copyOf(visible);
+                lastVisibleRemaining = visible.stream().map(zones::get).filter(Objects::nonNull).mapToLong(Zone::remaining).sum();
+            }
+            return true;
+        }
 
         private boolean rememberRouteStart(String key,Zone zone,boolean sweep) {
             if (zone.remaining() <= 0 || !key.matches(KEY) || closedZone(key) || discardedLast.contains(key)) return false;
@@ -1003,6 +1088,8 @@ final class DeliveryProgress {
             for (Break b : breaks) rest.put(new JSONArray().put(b.from()).put(b.to()));
             var labels = new JSONArray();
             for (var e : zoneNames.entrySet()) labels.put(new JSONArray().put(e.getKey()).put(e.getValue()));
+            var revisedKeys = new JSONObject();
+            for (var e : revisedZoneKeys.entrySet()) revisedKeys.put(e.getKey(),e.getValue());
             var snapshot = new JSONArray();
             if (sweepSnapshot != null) for (var e : sweepSnapshot.zones().entrySet())
                 snapshot.put(new JSONArray().put(e.getKey()).put(e.getValue().remaining())
@@ -1011,7 +1098,7 @@ final class DeliveryProgress {
             for (var e : additional.entrySet()) extra.put(e.getKey(),new JSONArray()
                     .put(e.getValue().unresolved()).put(e.getValue().remaining()));
             return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
-                    .put("zoneNames",labels).put("sweep",snapshot).put("comparedZones",compared)
+                    .put("zoneNames",labels).put("revisedZoneKeys",revisedKeys).put("sweep",snapshot).put("comparedZones",compared)
                     .put("routeStarts",starts).put("coveredRoute",new JSONArray(coveredRoute))
                     .put("lastVisibleRemaining",lastVisibleRemaining).put("lastVisibleKeys",new JSONArray(lastVisibleKeys))
                     .put("beganAfterDeletion",beganAfterDeletion)
@@ -1172,6 +1259,12 @@ final class DeliveryProgress {
             if (labels != null) for (int i=0;i<labels.length() && i<200;i++) {
                 var row = labels.optJSONArray(i);
                 if (row != null) day.rememberNames(Map.of(row.optString(0,""),row.optString(1,"")));
+            }
+            var revisedKeys = value.optJSONObject("revisedZoneKeys");
+            if (revisedKeys != null && revisedKeys.length() <= 100) for (var it = revisedKeys.keys(); it.hasNext();) {
+                String scanned = it.next(), canonical = revisedKeys.optString(scanned,"");
+                if (scanned.matches(KEY) && !scanned.equals(canonical) && day.zones.containsKey(canonical))
+                    day.revisedZoneKeys.put(scanned,canonical);
             }
             return day;
         }

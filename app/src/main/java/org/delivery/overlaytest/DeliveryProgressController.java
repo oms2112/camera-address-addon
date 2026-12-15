@@ -32,6 +32,7 @@ final class DeliveryProgressController {
     private final DeliveryProgressStore store;
     private final DeliveryProgress.Watch watch = new DeliveryProgress.Watch();
     private final DeliveryProgress.ServerDeliveryWatch serverWatch = new DeliveryProgress.ServerDeliveryWatch();
+    private final DeliveryProgress.AddedParcelWatch addedParcelWatch = new DeliveryProgress.AddedParcelWatch();
     private long lastServerToastEvent = -1;
     private boolean awaitingDefaultFilter;
     private long filterChangedAt = -1;
@@ -140,7 +141,10 @@ final class DeliveryProgressController {
         var clippedKeys = new java.util.HashSet<String>();
         for (var card : reading.clippedCards()) {
             String key = store.token(day.date,card.name(),card.schedule());
-            if (key != null) clippedKeys.add(key);
+            if (key != null) {
+                clippedKeys.add(key);
+                clippedKeys.add(day.canonicalZoneKey(key));
+            }
         }
         var present = new java.util.HashSet<>(observed.keySet());
         present.addAll(clippedKeys);
@@ -413,6 +417,7 @@ final class DeliveryProgressController {
 
     private void clearVisit() {
         serverWatch.reset();
+        addedParcelWatch.reset();
         lastReviewAllowed = false;
         lastVisibleZoneKeys = java.util.Set.of();
         if (watch.hasBaseline()) completionDiagnostic("배달완료 화면 밖 · 수량 판독만 중지 · 저장된 구역 기준 유지");
@@ -588,14 +593,20 @@ final class DeliveryProgressController {
             deliveryPage = true;
             var trace = diagnosing || auditWindow ? new DeliveryProgressReader.Trace() : null;
             var reading = DeliveryProgressReader.read(tree, viewport, trace);
+            var band = DeliveryProgressReader.diagnosticBand(tree,viewport);
+            var rawCardKeys = new LinkedHashMap<DeliveryProgressReader.Card,String>();
+            reading.cards().forEach(card -> rawCardKeys.put(card,store.token(today,card.name(),card.schedule())));
+            var scannedKeys = new java.util.HashSet<>(rawCardKeys.values());
+            if (observeMissedParcel(day,reading,rawCardKeys,tree,viewport,band,reader.missingNodes,now,uptime)) return;
             var keys = new LinkedHashMap<String, DeliveryProgress.Zone>();
             String selectedKey = null, selectedName = "", schedule = "";
             int selections = 0;
             boolean followup = day.followupMode();
             for (var card : reading.cards()) {
-                // This screen exposes no verified route ID. Do not substitute a recycled view
-                // ID, column or quantity for the stable name + schedule pair.
-                String key = store.token(today, card.name(), card.schedule());
+                String scanned = rawCardKeys.get(card);
+                String key = scanned == null ? null : day.canonicalZoneKey(scanned);
+                // If both named time windows are present, keep their cards separate.
+                if (scannedKeys.contains(key)) key = scanned;
                 var quantity = new DeliveryProgress.Zone(card.remaining(), card.initial());
                 if (key == null || keys.put(key, followup ? quantity : day.applyDriverConfirmation(key,quantity)) != null) {
                     if (diagnosing) copyCardDiagnostic(reader,tree,viewport,trace,reading,Map.of(),
@@ -619,7 +630,6 @@ final class DeliveryProgressController {
             boolean comparePassive = sweep == null && passiveComparison != null && passiveComparison.capturing(uptime);
             boolean needGeometry = sweep != null || requestedUntil != 0 || manualPrepareUntil != 0 || manualCaptureUntil != 0
                     || comparePassive || manualScan != null || manualStartUntil != 0;
-            var band = DeliveryProgressReader.diagnosticBand(tree,viewport);
             var labels = cardLabels(reading,keys,band);
             var names = new LinkedHashMap<String,String>();
             labels.forEach((key,label) -> names.put(key,label.name()));
@@ -886,6 +896,43 @@ final class DeliveryProgressController {
 
     private static DeliveryZoneSweep.Frame emptyManualFrame() {
         return new DeliveryZoneSweep.Frame(List.of(),false,false,-1);
+    }
+
+    private boolean observeMissedParcel(DeliveryProgress.Day day,DeliveryProgressReader.Reading reading,
+            Map<DeliveryProgressReader.Card,String> rawCardKeys,DeliveryProgressReader.Node tree,
+            DeliveryProgressReader.Box viewport,DeliveryProgressReader.Box band,boolean missingNodes,long now,long uptime) {
+        if (!missingNodes && !awaitingDefaultFilter && sweep == null && manualScan == null
+                && requestedUntil == 0 && manualStartUntil == 0 && !rawCardKeys.containsValue(null)
+                && DeliveryProgressReader.defaultFilterVisible(tree,viewport,reading,band)
+                && DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading)
+                && !DeliveryProgressReader.reloadVisible(tree,viewport)) {
+            for (var entry : rawCardKeys.entrySet()) {
+                var card = entry.getKey();
+                if (reading.cards().stream().filter(other -> other.name().equals(card.name())).count() != 1) continue;
+                String previousTime = DeliveryProgress.priorExtendedSchedule(card.schedule());
+                if (previousTime == null) continue;
+                String previousKey = store.token(day.date,card.name(),previousTime);
+                if (previousKey == null) continue;
+                var addition = new DeliveryProgress.AddedParcel(day.canonicalZoneKey(previousKey),entry.getValue(),
+                        card.name(),card.remaining());
+                if (!day.canAddMissedParcel(addition)) continue;
+                if (!addedParcelWatch.confirmed(addition,uptime)) return true;
+                if (store.addMissedParcel(day,addition,now)) {
+                    addedParcelWatch.reset();
+                    watch.suspend();
+                    serverWatch.reset();
+                    var saved = store.today(now);
+                    lastRefresh = saved.currentSweep(saved.sweepSnapshot());
+                    completionDiagnostic("예정시간 연장과 같은 구역 잔여 +1건 확인 · 구역 물량에 추가 · 완료 기록 유지");
+                    service.requestDeliveryRead();
+                    return true;
+                }
+                // Keep the known zone visible while the matching update has not been written.
+                if (store.saveError()) return true;
+            }
+        }
+        addedParcelWatch.reset();
+        return false;
     }
 
     private static DeliveryZoneSweep.Frame manualFrame(AccessibilityNodeInfo root, DeliveryProgressReader.Reading reading,
@@ -1281,6 +1328,7 @@ final class DeliveryProgressController {
                     || DeliverySwipeProbe.source(ordinaryCardBand,bounds,bounds != null) == DeliverySwipeProbe.Source.STRIP) {
                 watch.interruptLastCard(true);
                 serverWatch.reset();
+                addedParcelWatch.reset();
             }
         }
         if (sweep == null && passiveComparison != null && event.getWindowId() == currentWindow)
