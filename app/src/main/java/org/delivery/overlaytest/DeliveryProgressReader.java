@@ -33,21 +33,66 @@ final class DeliveryProgressReader {
                 && (!reading.cards().isEmpty() || !missingNodes);
     }
 
-    /** An explicitly changed filter must be back on the header's own '전체', not a list label. */
+    record FilterControl(Box row,boolean all) {
+        boolean containsEvent(Box source) {
+            return source != null && source.width() > 0 && source.width() <= row.width()
+                    && source.height() > 0 && source.height() <= row.height()*2
+                    && centerX(source) >= row.left() && centerX(source) < row.right()
+                    && centerY(source) >= row.top() && centerY(source) < row.bottom();
+        }
+    }
+
     static boolean defaultFilterVisible(Node tree,Box viewport,Reading reading,Box cardBand) {
-        if (cardBand == null || reading.headerBottom() <= cardBand.bottom()) return false;
-        var area = new Box(viewport.left(),cardBand.bottom(),viewport.left()+viewport.width()*3/5,reading.headerBottom());
+        var filter = deliveryFilter(tree,viewport,reading,cardBand);
+        return filter != null && filter.all();
+    }
+
+    /** Read the header's own filter row, allowing a dropdown node wider than a card text cell. */
+    static FilterControl deliveryFilter(Node tree,Box viewport,Reading reading,Box cardBand) {
+        int floor = reading.cards().stream().mapToInt(card -> centerY(card.box())).max()
+                .orElse(cardBand == null ? -1 : cardBand.bottom()-1);
+        if (floor < viewport.top() || reading.headerBottom() <= floor) return null;
+        // Virtual card/dropdown bounds can overlap vertically. Identify the filter by its label
+        // center below the cards and keep the search above the delivery list.
+        int limit = Math.min(reading.headerBottom(),viewport.top()+viewport.height()*2/5);
+        var area = new Box(viewport.left(),floor,viewport.left()+viewport.width()*3/5,limit);
         var parts = new ArrayList<Cell>();
-        gatherCells(tree,area,Math.max(12,area.height()),false,parts);
+        collectFilterCells(tree,area,viewport.height()/10,parts);
+        FilterControl control = null;
         for (var label : parts) {
-            if (!label.text().replaceAll("\\s+","").equals("구분")) continue;
+            String text = compactFilterText(label.text());
+            if (text.equals("구분전체") && label.box().left() < viewport.left()+viewport.width()/4)
+                return new FilterControl(filterRow(area,label.box()),true);
+            if (!text.equals("구분") || label.box().left() >= viewport.left()+viewport.width()/4) continue;
+            var row = filterRow(area,label.box());
+            control = new FilterControl(row,false);
             for (var value : parts) {
-                if (value.text().strip().equals("전체") && value.box().left() >= label.box().right()
-                        && value.box().top() < label.box().bottom() && value.box().bottom() > label.box().top())
-                    return true;
+                if (compactFilterText(value.text()).equals("전체") && centerX(value.box()) > centerX(label.box())
+                        && value.box().left() >= centerX(label.box())
+                        && Math.abs(centerY(value.box())-centerY(label.box())) <= label.box().height()/2)
+                    return new FilterControl(new Box(row.left(),Math.min(row.top(),value.box().top()),
+                            row.right(),Math.max(row.bottom(),value.box().bottom())),true);
             }
         }
-        return false;
+        return control;
+    }
+
+    private static Box filterRow(Box area,Box label) {
+        return new Box(area.left(),Math.max(area.top(),label.top()-label.height()/2),
+                area.right(),Math.min(area.bottom(),label.bottom()+label.height()/2));
+    }
+
+    private static void collectFilterCells(Node node,Box area,int maxHeight,List<Cell> out) {
+        var box = node.box();
+        if (box.width() > 0 && box.height() > 0 && !box.visibleIn(area)) return;
+        if (box.width() > 0 && box.height() > 0 && box.height() <= maxHeight && box.left() >= area.left()
+                && box.right() <= area.right() && centerY(box) > area.top() && box.bottom() <= area.bottom()
+                && !node.text().isBlank()) out.add(new Cell(clean(node.text()),box,false));
+        for (var child : node.children()) collectFilterCells(child,area,maxHeight,out);
+    }
+
+    private static String compactFilterText(String text) {
+        return text.replaceAll("[\\s\\p{Z}]+","").replaceFirst("[▼▽▾⌄]+$","");
     }
     record Reconciliation(Integer departed, Integer matchedWithoutDeparture) {}
     static final class ReportWatch {

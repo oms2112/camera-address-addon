@@ -37,6 +37,7 @@ public final class DeliveryProgressFixtures {
         expandedBannerEstimatesFinishWithOffscreenCards();
         batchDeliveryFromAnOffscreenSweepZone();
         displayedProgressUsesRecordedCompletions();
+        resumesCompletionAfterReadingTheWholeFilter();
         missedParcelKeepsOneZoneWithoutComparingSchedules();
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
@@ -836,6 +837,51 @@ public final class DeliveryProgressFixtures {
                 && panel.rows().get(0).progressStatus().contains("32 / 57건 완료 · 잔여 감소 52건")
                 && day.metrics(now+500,false).completed() == 32,
                 "the banner, row and ledger agree on confirmed completions even when the residual fell by fifty-two");
+    }
+
+    private static void resumesCompletionAfterReadingTheWholeFilter() throws Exception {
+        var card = new DeliveryProgressReader.Card("가상 구역", "17시~19시",20,null,true,box(8,113,120,196),0);
+        var reading = new DeliveryProgressReader.Reading(List.of(card),false,false,268,720);
+        var band = box(0,90,410,210);
+        var label = text("구분",12,207,54,232);
+        var dropdown = text("전체 ▼",62,198,221,240);
+        var switchZone = text("구역",8,243,51,267);
+        var filter = DeliveryProgressReader.deliveryFilter(root(label,dropdown,switchZone),VIEW,reading,band);
+        check(filter != null && filter.all() && filter.containsEvent(dropdown.box()) && !filter.containsEvent(switchZone.box()),
+                "the wide dropdown overlapping the card band can confirm the default without mistaking a zone control for the filter");
+        var combined = text("구분 전체",8,207,183,232);
+        check(DeliveryProgressReader.defaultFilterVisible(root(combined,switchZone),VIEW,reading,null),
+                "a verified upper card can anchor a single combined filter node");
+        check(!DeliveryProgressReader.defaultFilterVisible(root(label,text("미완료",62,198,221,240),
+                        switchZone,text("전체",64,300,221,335)),VIEW,reading,band),
+                "a filtered view cannot use an unrelated whole label from the delivery list");
+
+        var day = day();
+        var watcher = new DeliveryProgress.Watch();
+        var opening = Map.of(A,z(67,null),B,z(260,null));
+        stable(watcher,day,sample(false,opening),0);
+        day.rememberNames(Map.of(A,"가상 구역",B,"다른 구역"));
+        stable(watcher,day,sample(false,Map.of(A,z(38,null),B,z(0,null))),1);
+        var remaining = sample(false,Map.of(A,z(20,null),B,z(0,null)));
+        long now = START+2*M;
+        watcher.observe(day,remaining,now,now,false);
+        watcher.observe(day,remaining,now+500,now+500,false);
+        var overview = DeliveryProgressText.overview(day,remaining.zones(),false,true,remaining.zones(),false,A,now+500);
+        check(overview.panel().headline().equals("289 / 327건 완료")
+                && overview.panel().detail().contains("남은 20건")
+                && overview.panel().detail().contains("잔여 감소 307건 · 완료 기록 289건")
+                && overview.rows().stream().anyMatch(row -> row.key().equals(A)
+                && row.progressStatus().contains("29 / 67건 완료 · 마지막 확인"))
+                && day.comparedZone(A).remaining() == 38,
+                "a held filter reproduces the reported screen while keeping the last eligible same-zone baseline");
+        day = DeliveryProgress.Day.read(day.date,day.json());
+        watcher.observe(day,remaining,now+1_000,now+1_000,filter.all());
+        var confirmed = watcher.observe(day,remaining,now+1_500,now+1_500,filter.all());
+        check(confirmed.completed() == 18 && day.metrics(now+1_500,false).completed() == 307
+                && day.comparedZone(A).remaining() == 20,
+                "the clearly unfiltered live card resumes comparison and records its verified decrease");
+        stableAt(watcher,day,remaining,now+2_000);
+        check(day.metrics(now+2_500,false).completed() == 307,"the next read cannot add the same eighteen parcels again");
     }
 
     private static void savedTodayCompletionRestoresWithoutAnotherRead() throws Exception {

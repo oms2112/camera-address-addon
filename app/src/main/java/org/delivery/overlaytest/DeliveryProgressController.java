@@ -40,6 +40,7 @@ final class DeliveryProgressController {
     private final java.util.ArrayDeque<String> completionDiagnostics = new java.util.ArrayDeque<>();
     private DeliveryProgressReader.Box ordinaryCardBand;
     private int ordinaryHeaderBottom = -1;
+    private DeliveryProgressReader.FilterControl ordinaryFilter;
     private LocalDate date;
     private int currentWindow = -1;
     private long sampledAt = -1;
@@ -268,6 +269,7 @@ final class DeliveryProgressController {
     }
 
     private boolean isDeliveryFilterEvent(AccessibilityEvent event) {
+        if (ordinaryFilter != null) return ordinaryFilter.containsEvent(eventSourceBounds(event));
         if (ordinaryCardBand == null || ordinaryHeaderBottom < 0) return false;
         var bounds = eventSourceBounds(event);
         return bounds != null && bounds.height() > 0
@@ -423,6 +425,7 @@ final class DeliveryProgressController {
         if (watch.hasBaseline()) completionDiagnostic("배달완료 화면 밖 · 수량 판독만 중지 · 저장된 구역 기준 유지");
         ordinaryCardBand = null;
         ordinaryHeaderBottom = -1;
+        ordinaryFilter = null;
         manualStartUntil = 0;
         finishManualScan();
         if (passiveComparison != null) passiveComparison.interrupt("배달완료 화면 이탈",SystemClock.elapsedRealtime());
@@ -594,10 +597,12 @@ final class DeliveryProgressController {
             var trace = diagnosing || auditWindow ? new DeliveryProgressReader.Trace() : null;
             var reading = DeliveryProgressReader.read(tree, viewport, trace);
             var band = DeliveryProgressReader.diagnosticBand(tree,viewport);
+            var filter = DeliveryProgressReader.deliveryFilter(tree,viewport,reading,band);
+            boolean defaultFilter = filter != null && filter.all();
             var rawCardKeys = new LinkedHashMap<DeliveryProgressReader.Card,String>();
             reading.cards().forEach(card -> rawCardKeys.put(card,store.token(today,card.name(),card.schedule())));
             var scannedKeys = new java.util.HashSet<>(rawCardKeys.values());
-            if (observeMissedParcel(day,reading,rawCardKeys,tree,viewport,band,reader.missingNodes,now,uptime)) return;
+            if (observeMissedParcel(day,reading,rawCardKeys,tree,viewport,defaultFilter,reader.missingNodes,now,uptime)) return;
             var keys = new LinkedHashMap<String, DeliveryProgress.Zone>();
             String selectedKey = null, selectedName = "", schedule = "";
             int selections = 0;
@@ -737,12 +742,14 @@ final class DeliveryProgressController {
             }
             ordinaryCardBand = band;
             ordinaryHeaderBottom = reading.headerBottom();
+            ordinaryFilter = filter;
             lastReviewAllowed = false;
             boolean isLoading = DeliveryProgressReader.reloadVisible(tree,viewport);
             boolean canReviewLast = DeliveryProgressReader.allowsLastReview(reading,reader.missingNodes,isLoading);
-            if (awaitingDefaultFilter && uptime-filterChangedAt >= 400
-                    && DeliveryProgressReader.defaultFilterVisible(tree,viewport,reading,band))
+            if (awaitingDefaultFilter && uptime-filterChangedAt >= 400 && defaultFilter) {
                 awaitingDefaultFilter = false;
+                completionDiagnostic("구분 전체 확인 · 저장된 구역별 완료 비교 재개");
+            }
             boolean compareSameZone = !awaitingDefaultFilter && !isLoading && reading.headerBottom() >= 0;
             canReviewLast &= !awaitingDefaultFilter;
             if (sample.zones().isEmpty() && !sample.explicitZero() && reading.headerBottom() >= 0
@@ -762,8 +769,7 @@ final class DeliveryProgressController {
             var currentCards = new LinkedHashMap<>(keys);
             if (followup) currentCards.entrySet().removeIf(e -> e.getValue().remaining() == 0
                     && "기타".equals(names.get(e.getKey())));
-            if (compareSameZone && !reader.missingNodes
-                    && DeliveryProgressReader.defaultFilterVisible(tree,viewport,reading,band)) {
+            if (compareSameZone && !reader.missingNodes && defaultFilter) {
                 var frame = new DeliveryProgress.ServerDeliveryWatch.Frame(keys,selections == 1 ? selectedKey : null,
                         DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading),reading.clippedCards().isEmpty());
                 var serverResult = serverWatch.observe(frame,uptime);
@@ -788,9 +794,11 @@ final class DeliveryProgressController {
                 }
                 if (serverWatch.settling(uptime)) return;
             } else serverWatch.reset();
-            if (compareSameZone && !followup && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+            if (!followup && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 String before = watch.precheck(day,sample);
-                if (!before.isEmpty()) completionDiagnostic("접근성 판독 · " + before);
+                if (!before.isEmpty())
+                    completionDiagnostic("접근성 판독 · " + before
+                            + (awaitingDefaultFilter ? " · 구분 전체 확인 전 · 완료 비교 보류" : ""));
             }
             var result = watch.observe(day,followup ? new DeliveryProgress.Sample(currentCards,sample.allZones(),false) : sample,
                     now,uptime,compareSameZone);
@@ -900,10 +908,10 @@ final class DeliveryProgressController {
 
     private boolean observeMissedParcel(DeliveryProgress.Day day,DeliveryProgressReader.Reading reading,
             Map<DeliveryProgressReader.Card,String> rawCardKeys,DeliveryProgressReader.Node tree,
-            DeliveryProgressReader.Box viewport,DeliveryProgressReader.Box band,boolean missingNodes,long now,long uptime) {
+            DeliveryProgressReader.Box viewport,boolean defaultFilter,boolean missingNodes,long now,long uptime) {
         if (!missingNodes && !awaitingDefaultFilter && sweep == null && manualScan == null
                 && requestedUntil == 0 && manualStartUntil == 0 && !rawCardKeys.containsValue(null)
-                && DeliveryProgressReader.defaultFilterVisible(tree,viewport,reading,band)
+                && defaultFilter
                 && DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading)
                 && !DeliveryProgressReader.reloadVisible(tree,viewport)) {
             for (var entry : rawCardKeys.entrySet()) {
