@@ -732,7 +732,17 @@ final class DeliveryProgress {
                 previousAt = change.at();
             }
             if (distinct < 2 || metrics.workMs() < MIN_ETA_WORK) return null;
-            double duration = scope.remaining() * (double) metrics.workMs() / active;
+            return finishAt(scope.remaining(),now,metrics.workMs(),active);
+        }
+
+        Long estimatedFinish(long remaining,long now,Metrics metrics) {
+            if (paused() || finished || remaining <= 0 || !speedReady(now)) return null;
+            return finishAt(remaining,now,metrics.workMs(),metrics.workingCompleted());
+        }
+
+        private static Long finishAt(long remaining,long now,long workMs,long completed) {
+            if (completed <= 0) return null;
+            double duration = remaining * (double)workMs / completed;
             if (!Double.isFinite(duration) || duration < 0 || duration > 7 * 24 * HOUR) return null;
             return now + (long)Math.ceil(duration);
         }

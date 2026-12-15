@@ -34,6 +34,7 @@ public final class DeliveryProgressFixtures {
         refreshButtonOnlyWhenRemainingNeedsConfirmation();
         stagedProgressDesignUsesActualZoneStarts();
         progressSurvivesClippedCardsAndPartialRepeatScans();
+        expandedBannerEstimatesFinishWithOffscreenCards();
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
         followupScanCancellationDoesNotInventDelivery();
@@ -753,6 +754,33 @@ public final class DeliveryProgressFixtures {
                 "verified coverage survives an incomplete repeat, a new zero and four visible cards after restart");
         check(!DeliveryManualZoneScan.refreshKnown(verified,Map.of(other,z(2,null))).entire(),
                 "a new positive zone requires complete coverage to be verified again");
+    }
+
+    private static void expandedBannerEstimatesFinishWithOffscreenCards() {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var opening = Map.of(A,z(57,null),B,z(270,null));
+        stable(watch,day,sample(true,opening),0);
+        var first = Map.of(A,z(56,null));
+        stable(watch,day,sample(false,first),2);
+        check(DeliveryProgressText.overview(day,first,false,true,first,true,A,START+3*M).eta().isEmpty(),
+                "one delivery observation does not produce an estimated finish");
+        var visible = Map.of(A,z(53,null));
+        stable(watch,day,sample(false,visible),7);
+        var saved = Map.of(A,z(53,null),B,z(270,null));
+        day.setSweepSnapshot(new DeliveryZoneSweep.Result(saved,true),true);
+        long now = START+7*M;
+        var clipped = DeliveryProgressText.overview(day,visible,false,true,visible,true,A,now);
+        check(clipped.panel().speed().equals("시간당 평균 48.0건")
+                && clipped.eta().equals("마지막 확인 기준 예상 배송 완료 18:50")
+                && clipped.panel().detail().equals("남은 323건 · 마지막 확인 기준 예상 배송 완료 18:50"),
+                "the forecast uses the displayed 323 remaining and 48 per working hour while a verified card is offscreen");
+        var full = DeliveryProgressText.overview(day,saved,true,true,saved,true,A,now);
+        check(full.eta().equals("예상 배송 완료 18:50"),"the same projection uses the current-count label when every card is visible");
+        check(DeliveryProgressText.lastConfirmedOverview(day,now).eta().isEmpty(),
+                "an outside snapshot does not present a forecast recalculated from the current clock");
+        check(day.pause(now+M) && DeliveryProgressText.overview(day,visible,false,false,visible,true,A,now+2*M).eta().isEmpty(),
+                "a paused delivery hides the forecast even when its remaining count and prior pace are known");
     }
 
     private static void savedTodayCompletionRestoresWithoutAnotherRead() throws Exception {
