@@ -16,7 +16,7 @@ import org.json.JSONTokener;
 final class AdminClient {
     private static final String FUNCTION = "/functions/v1/delivery-license/";
     private static final String AUTH = "/auth/v1/";
-    private static final Set<String> ADMIN_ACTIONS = Set.of("overview","history","change");
+    private static final Set<String> ADMIN_ACTIONS = Set.of("overview","history","change","provision");
     private static final Set<String> INACTIVE_SESSIONS = Set.of(
             "refresh_token_not_found","refresh_token_already_used","session_not_found",
             "session_expired","user_banned","user_not_found","bad_jwt","validation_failed");

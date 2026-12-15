@@ -94,7 +94,22 @@ final class TrialAccess {
     static void start(Context context,String alias,Consumer<String> onResult) { request(context,alias,true,onResult); }
     static void renew(Context context,Consumer<String> onResult) { request(context,null,true,onResult); }
 
-    private static synchronized void request(Context context,String alias,boolean force,Consumer<String> onResult) {
+    static void migrate(Context context,String alias,boolean assigned,Consumer<String> onResult) {
+        String code = AddonState.preferences(context).getString(Activation.CODE,"");
+        if (!configured() || selected(context) || OnlineLicense.selected(context)
+                || code.isEmpty() || Activation.offlineExpiry(context)<=Activation.now(context)) {
+            onResult.accept("이 기기의 유효한 오프라인 인증을 확인해 주세요.");
+            return;
+        }
+        request(context,alias,true,onResult,code,assigned);
+    }
+
+    private static void request(Context context,String alias,boolean force,Consumer<String> onResult) {
+        request(context,alias,force,onResult,null,false);
+    }
+
+    private static synchronized void request(Context context,String alias,boolean force,Consumer<String> onResult,
+                                             String offlineCode,boolean assigned) {
         if (!configured() || !force && !selected(context)) return;
         if (inFlight) {
             if (onResult != null) {
@@ -112,40 +127,95 @@ final class TrialAccess {
         if (onResult != null) WAITING.add(onResult);
         Context app = context.getApplicationContext();
         EXECUTOR.execute(() -> {
-            Snapshot answer = check(app,alias);
-            MAIN.post(() -> finish(app,answer,alias != null,seen.token()));
+            Check result = check(app,alias,offlineCode,assigned);
+            MAIN.post(() -> finish(app,result,alias != null,seen.token(),offlineCode));
         });
     }
 
-    private static synchronized void finish(Context context,Snapshot answer,boolean registration,String prior) {
+    private static synchronized void finish(Context context,Check result,boolean registration,String prior,String offlineCode) {
+        Snapshot answer = result.answer();
         inFlight = false;
         retryAt = answer == null ? SystemClock.elapsedRealtime()+TrialGrant.RETRY_MS : 0;
         var prefs = AddonState.preferences(context);
         String message = null;
-        if (answer == null) message = "서버에 연결하지 못했습니다. 기존 이용 기간은 유지됩니다.";
+        if (answer == null) message = result.error();
+        else if (offlineCode != null) {
+            if (!offlineCode.equals(prefs.getString(Activation.CODE,"")) || selected(context) || OnlineLicense.selected(context))
+                message = "현재 이용권이 바뀌었어요. 이용 상태를 다시 확인해 주세요.";
+            else if (!answer.grant().active(SystemClock.elapsedRealtime()-answer.checkedAt()))
+                message = "서버에서 사용 가능한 온라인 이용권을 확인하지 못했어요. 오프라인 이용권을 유지합니다.";
+            else {
+                long last = prefs.getLong(Activation.LAST_TIME,0);
+                boolean saved = prefs.edit().putLong(CHECKED,answer.checkedAt()).putInt(BOOT,answer.boot())
+                        .putString(GRANT,answer.token()).remove(Activation.CODE).remove(Activation.LAST_TIME).commit();
+                if (saved) {
+                    cached = answer;
+                    trustedInProcess = answer;
+                    acknowledge(context,answer);
+                } else {
+                    prefs.edit().remove(CHECKED).remove(BOOT).remove(GRANT)
+                            .putString(Activation.CODE,offlineCode).putLong(Activation.LAST_TIME,last).commit();
+                    message = "온라인 이용권을 저장하지 못했어요. 오프라인 이용권을 유지합니다.";
+                }
+            }
+        }
         else if (!registration && !prior.equals(prefs.getString(GRANT,"")))
             message = "사용 코드가 바뀌었습니다. 다시 확인해 주세요.";
         else {
             cached = answer;
             trustedInProcess = answer;
-            prefs.edit().putLong(CHECKED,answer.checkedAt()).putInt(BOOT,answer.boot()).putString(GRANT,answer.token()).apply();
+            if (prefs.edit().putLong(CHECKED,answer.checkedAt()).putInt(BOOT,answer.boot()).putString(GRANT,answer.token()).commit())
+                acknowledge(context,answer);
+            else message = "기기에 인증 결과를 저장하지 못했어요. 다시 갱신해 주세요.";
         }
         var callbacks = java.util.List.copyOf(WAITING);
         WAITING.clear();
         for (var callback : callbacks) callback.accept(message);
     }
 
-    private static Snapshot check(Context context,String alias) {
+    private record Check(Snapshot answer,String error) {}
+    private record Reply(int status,String body) {}
+    private static final Check UNAVAILABLE = new Check(null,"서버에 연결하지 못했습니다. 기존 이용 기간은 유지됩니다.");
+
+    private static void acknowledge(Context context,Snapshot answer) {
+        if (!"active".equals(answer.grant().state())) return;
         String device = Activation.device(context);
-        if (device.isEmpty()) return null;
+        EXECUTOR.execute(() -> {
+            try { post("ack",new JSONObject().put("device",device).put("grant",answer.token())); }
+            catch (IOException | JSONException unavailable) { /* The next successful authentication will acknowledge again. */ }
+        });
+    }
+
+    private static Check check(Context context,String alias,String offlineCode,boolean assigned) {
+        String device = Activation.device(context);
+        if (device.isEmpty()) return UNAVAILABLE;
         long started = SystemClock.elapsedRealtime();
-        HttpURLConnection connection = null;
         try {
             var body = new JSONObject().put("device",device);
             if (alias != null) body.put("alias",alias);
-            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-            var url = new URL(BuildConfig.TRIAL_SUPABASE_ORIGIN + "/functions/v1/delivery-license/check");
-            connection = (HttpURLConnection)url.openConnection();
+            if (offlineCode != null) body.put("offline_code",offlineCode).put("use_assigned",assigned);
+            var reply = post(offlineCode == null ? "check" : "migrate",body);
+            int status = reply.status();
+            if (status != 200) {
+                if (offlineCode != null && status == 409 && assigned)
+                    return new Check(null,"이 기기에 적용할 관리자 지정 기간을 확인하지 못했어요. 오프라인 이용권을 유지합니다.");
+                if (offlineCode != null && (status == 400 || status == 409))
+                    return new Check(null,"온라인 전환을 확인하지 못했어요. 오프라인 이용권을 유지합니다.");
+                return UNAVAILABLE;
+            }
+            String token = new JSONObject(reply.body()).getString("grant");
+            var grant = TrialGrant.verify(token,device,BuildConfig.TRIAL_PUBLIC_KEY);
+            return grant == null ? UNAVAILABLE : new Check(new Snapshot(token,grant,started,boot(context)),null);
+        } catch (IOException | JSONException unavailable) {
+            return UNAVAILABLE;
+        }
+    }
+
+    private static Reply post(String action,JSONObject body) throws IOException {
+        byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+        var url = new URL(BuildConfig.TRIAL_SUPABASE_ORIGIN + "/functions/v1/delivery-license/" + action);
+        var connection = (HttpURLConnection)url.openConnection();
+        try {
             connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(5_000);
@@ -154,20 +224,17 @@ final class TrialAccess {
             connection.setRequestProperty("Content-Type","application/json");
             connection.setFixedLengthStreamingMode(payload.length);
             try (var output = connection.getOutputStream()) { output.write(payload); }
-            if (connection.getResponseCode() != 200) return null;
+            int status = connection.getResponseCode();
+            if (status != 200) return new Reply(status,"");
             var bytes = new ByteArrayOutputStream();
             try (var stream = connection.getInputStream()) {
                 byte[] buffer = new byte[512];
                 for (int length; (length = stream.read(buffer)) >= 0;) {
-                    if (bytes.size()+length > 2_048) return null;
+                    if (bytes.size()+length > 2_048) throw new IOException("License response too long");
                     bytes.write(buffer,0,length);
                 }
             }
-            String token = new JSONObject(new String(bytes.toByteArray(),StandardCharsets.UTF_8)).getString("grant");
-            var grant = TrialGrant.verify(token,device,BuildConfig.TRIAL_PUBLIC_KEY);
-            return grant == null ? null : new Snapshot(token,grant,started,boot(context));
-        } catch (IOException | JSONException unavailable) {
-            return null;
-        } finally { if (connection != null) connection.disconnect(); }
+            return new Reply(status,new String(bytes.toByteArray(),StandardCharsets.UTF_8));
+        } finally { connection.disconnect(); }
     }
 }

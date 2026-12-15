@@ -45,6 +45,7 @@ final class DeliveryProgressController {
     private int currentWindow = -1;
     private long sampledAt = -1;
     private boolean deliveryPage;
+    private boolean administratorForeground;
     private final DeliveryProgressReader.ReportWatch reportWatch = new DeliveryProgressReader.ReportWatch();
     private DeliveryZoneSweep sweep;
     private DeliveryZoneSweep.Result lastRefresh;
@@ -435,10 +436,19 @@ final class DeliveryProgressController {
     }
 
     private void showOutside(int windowId) {
+        if (administratorForeground) return;
         long now = System.currentTimeMillis();
         var day = store.today(now);
         banner.showOutside(day.lastBannerRemaining(),DeliveryProgressText.lastConfirmedOverview(day,now),viewport(),windowId);
     }
+
+    void setAdministratorForeground(boolean foreground) {
+        if (administratorForeground == foreground) return;
+        administratorForeground = foreground;
+        if (foreground) banner.leaveScreen();
+    }
+
+    boolean isAdministratorForeground() { return administratorForeground; }
 
     void updateBannerAppearance() { banner.updateAppearance(); }
 

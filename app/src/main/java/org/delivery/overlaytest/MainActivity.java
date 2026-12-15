@@ -162,6 +162,7 @@ public final class MainActivity extends Activity {
         trialAction.setOnClickListener(view -> {
             if (TrialAccess.configured() && TrialAccess.selected(this)) refreshTrial(view);
             else if (mayStartTrial()) showTrial(false);
+            else if (mayConvertOffline()) showOnlineConversion();
             else if (mayPreviewTrial()) showTrial(true);
         });
         place(panel,trialAction,4);
@@ -668,6 +669,54 @@ public final class MainActivity extends Activity {
                 && !mayStartTrial() && !(TrialAccess.configured() && TrialAccess.selected(this));
     }
 
+    private boolean mayConvertOffline() {
+        return TrialAccess.configured() && !TrialAccess.selected(this) && !OnlineLicense.selected(this)
+                && Activation.offlineExpiry(this)>Activation.now(this);
+    }
+
+    private void showOnlineConversion() {
+        if (!mayConvertOffline()) return;
+        var name = new android.widget.EditText(this);
+        name.setSingleLine();
+        name.setHint("이름 또는 별명");
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(60)});
+        var assigned = new android.widget.CheckBox(this);
+        assigned.setText("관리자가 미리 지정한 기간 사용");
+        var content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(24),dp(10),dp(24),0);
+        content.addView(name);
+        content.addView(assigned);
+        var dialog = new AlertDialog.Builder(this).setTitle("온라인 이용권으로 전환")
+                .setMessage("서버에서 이 기기의 기존 이용 기간을 확인합니다. 관리자 지정 기간을 사용하려면 먼저 관리자가 이 기기를 등록해야 합니다. 온라인 인증에 성공하면 이 기기의 오프라인 인증만 제거됩니다.")
+                .setView(content).setNegativeButton("취소",null)
+                .setPositiveButton("전환",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String alias = name.getText().toString().strip();
+            if (alias.isEmpty()) { name.setError("이름 또는 별명을 입력해 주세요."); return; }
+            view.setEnabled(false);
+            name.setEnabled(false);
+            assigned.setEnabled(false);
+            dialog.setCancelable(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+            TrialAccess.migrate(this,alias,assigned.isChecked(),error -> {
+                if (isDestroyed() || isFinishing() || !dialog.isShowing()) return;
+                if (error == null) {
+                    dialog.dismiss();
+                    updateState();
+                    Toast.makeText(this,"온라인 이용권으로 전환했어요.",Toast.LENGTH_SHORT).show();
+                } else {
+                    view.setEnabled(true);
+                    name.setEnabled(true);
+                    assigned.setEnabled(true);
+                    dialog.setCancelable(true);
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
+                    name.setError(error);
+                }
+            });
+        });
+    }
+
     private void showTrial(boolean preview) {
         trialPromptShown = true;
         var alias = new android.widget.EditText(this);
@@ -719,8 +768,10 @@ public final class MainActivity extends Activity {
         android.widget.EditText code = new android.widget.EditText(this);
         code.setSingleLine(true);
         code.setHint("사용 코드 또는 카톡 답장 붙여넣기");
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("사용 코드 등록")
-                .setMessage("기기 등록번호\n" + (device.isEmpty() ? "등록번호를 읽을 수 없습니다." : device))
+        String mode = TrialAccess.selected(this) || OnlineLicense.selected(this) ? "온라인 이용권"
+                : settings.contains(Activation.CODE) ? "오프라인 코드" : "등록 전";
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("이용권 관리")
+                .setMessage("현재 인증 · "+mode+"\n\n기기 등록번호\n" + (device.isEmpty() ? "등록번호를 읽을 수 없습니다." : device))
                 .setView(ui.dialogField(code)).setNegativeButton("닫기", null).setPositiveButton("등록", null)
                 .setNeutralButton("기기번호 복사", (window, which) -> {
                     if (device.isEmpty()) return;
@@ -760,9 +811,11 @@ public final class MainActivity extends Activity {
         boolean trial = TrialAccess.selected(this);
         boolean onlineCode = trial || OnlineLicense.selected(this);
         boolean liveTrial = TrialAccess.configured() && trial;
-        boolean previewTrial = mayPreviewTrial();
-        trialAction.setVisibility(liveTrial || mayStartTrial() || previewTrial ? View.VISIBLE : View.GONE);
-        trialAction.setText(previewTrial ? "5일 체험 미리보기" : liveTrial ? "이용 갱신" : "5일 무료 체험");
+        boolean convertOffline = mayConvertOffline();
+        boolean previewTrial = !convertOffline && mayPreviewTrial();
+        trialAction.setVisibility(liveTrial || mayStartTrial() || convertOffline || previewTrial ? View.VISIBLE : View.GONE);
+        trialAction.setText(convertOffline ? "온라인 이용권으로 전환" : previewTrial ? "5일 체험 미리보기"
+                : liveTrial ? "이용 갱신" : "5일 무료 체험");
         String licenseText = trial ? TrialAccess.status(this) : onlineCode ? OnlineLicense.status(this)
                 : expiry == 0 ? "사용 코드 등록 필요" : "사용 기간 만료";
         if (licensed) {

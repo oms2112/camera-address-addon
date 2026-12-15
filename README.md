@@ -103,6 +103,10 @@ Supabase 테스트 프로젝트에 적용하는 순서
 
 관리자 APK에서 로그인을 유지하려면 빌드할 때 `-PtrialSupabaseOrigin=https://프로젝트.supabase.co`와 해당 프로젝트의 `-PadminSupabasePublishableKey=sb_publishable_…`를 지정합니다. 앱은 기본 프로젝트의 갱신 토큰을 Android Keystore로 암호화해 저장하고, 재실행 시 서버에서 관리자 권한을 확인합니다.
 
+관리 화면을 갱신할 때는 `202612160001_delivery_license_management.sql`을 먼저 적용한 뒤 `delivery-license` 함수를 배포합니다. 사용자 삭제는 이용을 중지하고 삭제 기록에 남깁니다. 5일 재발급은 별도 작업입니다. 새 기사 앱은 온라인 인증을 기기에 저장한 뒤 서버에 확인을 보냅니다. 이전 앱 버전에서 인증한 경우 기기 반영 확인란은 비어 있을 수 있습니다.
+
+유효한 오프라인 코드를 사용 중인 기기는 **온라인 이용권으로 전환**에서 기존 기간을 승계할 수 있습니다. 다른 만료일을 사용하려면 관리자가 기기 등록번호로 전환용 온라인 이용권을 등록하거나 기존 온라인 이용권의 만료일을 지정합니다. 온라인 인증을 검증해 저장한 뒤 기기에 남은 오프라인 인증 정보만 제거합니다.
+
 PC 검사에는 `supabase/tests/licensing.test.mjs`와 `TrialGrantFixture.java`를 사용합니다. PostgreSQL 호환 테스트 실행기의 고정 버전은 PGlite 0.4.0이며 npm 패키지의 `package/`를 `build/trial-postgres/`에 풀면 Node 테스트를 실행할 수 있습니다. 이 검증은 실제 Supabase 프로젝트나 갤럭시를 변경하지 않습니다.
 
 배포 APK는 프로젝트의 release 빌드로 만들며 기존 설치 위에 업데이트할 수 있도록 이전 APK와 동일한 서명 키를 사용합니다.

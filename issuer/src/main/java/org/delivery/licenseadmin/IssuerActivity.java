@@ -55,8 +55,10 @@ public final class IssuerActivity extends Activity {
         scroll.addView(page);
         setContentView(scroll);
 
-        TextView title = text(page, "주소 애드온 코드 발급", 26);
-        title.setTextColor(0xFF076D5C);
+        scroll.setBackgroundColor(0xFFF7F8FA);
+        button(page, "온라인 이용권 관리로 돌아가기", this::finish);
+        TextView title = text(page, "오프라인 코드 관리", 22);
+        title.setTextColor(0xFFC8202C);
         keyState = text(page, "", 14);
         button(page, "관리자 설정 키 가져오기", () -> {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")

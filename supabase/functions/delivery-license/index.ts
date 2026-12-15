@@ -1,4 +1,5 @@
 import { handler } from "./handler.mjs";
+import { verifyOffline } from "./offline-proof.mjs";
 
 const base = Deno.env.get("SUPABASE_URL") ?? "";
 const publishable = projectKey("SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_ANON_KEY");
@@ -48,6 +49,7 @@ async function session(path: string, body?: object, authorization?: string) {
 Deno.serve(handler({
   adminOrigin,
   signingKey,
+  verifyOffline,
   backend: {
     rpc: (name: string, body: object) => database("rpc/" + name, body),
     login: (email: string, password: string) => session("/auth/v1/token?grant_type=password", { email, password }),

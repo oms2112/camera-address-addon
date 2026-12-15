@@ -14,7 +14,7 @@ async function grant(key, device, state, expiry, issued) {
   return encoded(payload) + "." + encoded(new Uint8Array(signature));
 }
 
-export function handler({ backend, signingKey, adminOrigin, now = Date.now }) {
+export function handler({ backend, signingKey, verifyOffline, adminOrigin, now = Date.now }) {
   return async (req) => {
     const origin = req.headers.get("Origin");
     const path = new URL(req.url).pathname.split("/").filter(Boolean).at(-1);
@@ -51,19 +51,56 @@ export function handler({ backend, signingKey, adminOrigin, now = Date.now }) {
       return error(400, "요청을 확인해 주세요.");
     }
     try {
-      if (path === "check") {
+      if (path === "ack") {
+        const { device, grant: proof } = body;
+        if (typeof device !== "string" || !DEVICE.test(device) || typeof proof !== "string" ||
+            !/^[A-Za-z0-9_-]{1,256}\.[A-Za-z0-9_-]{1,1024}$/.test(proof)) return error(400, "인증 정보를 확인해 주세요.");
+        const payload = proof.split(".")[0];
+        let fields;
+        try { fields = atob(payload.replaceAll("-", "+").replaceAll("_", "/")).split("\n"); }
+        catch { return error(400, "인증 정보를 확인해 주세요."); }
+        const [v, bound, state, expiryText, issueText] = fields;
+        const expiry = +expiryText, issued = +issueText;
+        if (v !== "1" || bound !== device || state !== "active" ||
+            !Number.isSafeInteger(expiry) || !Number.isSafeInteger(issued) || issued > now() || now()-issued > 300_000)
+          return error(400, "확인 시간이 지났거나 인증 정보가 맞지 않습니다.");
+        const expected = await grant(await signingKey(), device, state, expiry, issued);
+        let mismatch = proof.length ^ expected.length;
+        for (let i = 0; i < expected.length; i++) mismatch |= expected.charCodeAt(i) ^ (proof.charCodeAt(i) || 0);
+        if (mismatch !== 0) return error(403, "인증 서명을 확인하지 못했습니다.");
+        await backend.rpc("delivery_ack_auth", { p_device: device, p_issued: issued, p_expiry: expiry });
+        return json({ saved: true });
+      }
+      if (path === "check" || path === "migrate") {
         const { device, alias = null } = body;
         if (typeof device !== "string" || !DEVICE.test(device) ||
             (alias !== null && (typeof alias !== "string" || alias.trim().length < 1 || alias.trim().length > 60))) {
           return error(400, "기기번호와 이름을 확인해 주세요.");
         }
-        const result = await backend.rpc("delivery_trial_check", { p_device: device, p_alias: alias?.trim() ?? null });
+        let result;
+        if (path === "migrate") {
+          if (alias === null || typeof body.offline_code !== "string") return error(400, "전환 정보를 확인해 주세요.");
+          const expiry = verifyOffline(device, body.offline_code);
+          if (expiry <= now()) return error(400, "이 기기의 유효한 오프라인 코드를 확인해 주세요.");
+          if (body.use_assigned != null && typeof body.use_assigned !== "boolean")
+            return error(400, "기간 적용 방식을 확인해 주세요.");
+          result = await backend.rpc("delivery_device_license", {
+            p_device: device, p_alias: alias.trim(), p_offline_expiry: expiry, p_use_assigned: body.use_assigned === true,
+          });
+        } else {
+          result = await backend.rpc("delivery_trial_check", { p_device: device, p_alias: alias?.trim() ?? null });
+        }
         if (!STATES.has(result.state) || !Number.isSafeInteger(result.expiry) || result.expiry < 0) {
           return error(503, "등록 상태를 확인하지 못했습니다.");
         }
         const issued = now();
         const state = result.state === "active" && result.expiry <= issued ? "expired" : result.state;
-        return json({ grant: await grant(await signingKey(), device, state, result.expiry, issued) });
+        const signed = await grant(await signingKey(), device, state, result.expiry, issued);
+        if (Number.isSafeInteger(result.account))
+          await backend.rpc("delivery_record_auth", {
+            p_device: device, p_account: result.account, p_issued: issued, p_expiry: result.expiry,
+          });
+        return json({ grant: signed });
       }
       if (path === "login") {
         if (typeof body.email !== "string" || typeof body.password !== "string") return error(400, "로그인 정보를 확인해 주세요.");
@@ -71,27 +108,44 @@ export function handler({ backend, signingKey, adminOrigin, now = Date.now }) {
         if (!session || !await backend.isAdmin(session.user.id)) return error(403, "관리자 계정을 확인해 주세요.");
         return json({ token: session.access_token });
       }
-      if (!["overview", "change", "history"].includes(path)) return error(404, "찾을 수 없습니다.");
+      if (!["overview", "change", "history", "provision"].includes(path)) return error(404, "찾을 수 없습니다.");
       const user = await backend.user(req.headers.get("Authorization"));
       if (!user || !await backend.isAdmin(user.id)) return error(403, "관리자 로그인이 필요합니다.");
       if (path === "overview") {
         const query = typeof body.query === "string" ? body.query.slice(0, 60).trim() : "";
         const offset = Number.isInteger(body.offset) && body.offset >= 0 && body.offset <= 100_000 ? body.offset : 0;
-        return json(await backend.rpc("delivery_license_overview", { p_query: query, p_offset: offset }));
+        const filter = body.filter ?? "all";
+        if (!["all", "active", "trial", "expiring", "expired", "paused", "deleted"].includes(filter))
+          return error(400, "상태 필터를 확인해 주세요.");
+        return json(await backend.rpc("delivery_license_list", { p_query: query, p_offset: offset, p_filter: filter }));
+      }
+      if (path === "provision") {
+        const { device, alias, expires, request } = body;
+        if (typeof device !== "string" || !DEVICE.test(device) || typeof alias !== "string" ||
+            alias.trim().length < 1 || alias.trim().length > 60 || !Number.isSafeInteger(expires) ||
+            expires <= now() || expires > 253402300799000 || typeof request !== "string" || !REQUEST.test(request))
+          return error(400, "기기번호, 별명과 만료일을 확인해 주세요.");
+        await backend.rpc("delivery_license_provision", {
+          p_actor: user.id, p_device: device, p_alias: alias.trim(), p_expiry: expires, p_request: request,
+        });
+        return json({ saved: true });
       }
       if (!Number.isSafeInteger(body.id) || body.id < 1) return error(400, "사용자를 선택해 주세요.");
       if (path === "history") return json(await backend.history(body.id));
       if (typeof body.request !== "string" || !REQUEST.test(body.request) ||
-          !["extend", "pause", "resume", "alias", "transfer"].includes(body.action) || typeof body.value !== "string") {
+          !["extend", "deduct", "expiry", "delete", "reissue", "pause", "resume", "alias", "transfer"].includes(body.action) ||
+          typeof body.value !== "string" || (body.expected != null && !Number.isSafeInteger(body.expected))) {
         return error(400, "변경 항목을 확인해 주세요.");
       }
-      if ((body.action === "extend" && !["5", "30", "90", "365"].includes(body.value)) ||
+      if ((["extend", "deduct"].includes(body.action) && (!/^[1-9][0-9]{0,3}$/.test(body.value) || +body.value > 3650)) ||
+          (body.action === "expiry" && (!/^\d{1,15}$/.test(body.value) || +body.value > 253402300799000)) ||
           (body.action === "transfer" && !DEVICE.test(body.value)) ||
           (body.action === "alias" && (body.value.trim().length < 1 || body.value.trim().length > 60))) {
         return error(400, "변경할 기간, 이름 또는 기기번호를 확인해 주세요.");
       }
-      await backend.rpc("delivery_license_change", {
+      await backend.rpc("delivery_license_manage", {
         p_actor: user.id, p_id: body.id, p_action: body.action, p_value: body.value.trim(), p_request: body.request,
+        p_expected: body.expected ?? null,
       });
       return json({ saved: true });
     } catch (failure) {

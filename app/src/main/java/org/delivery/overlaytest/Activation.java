@@ -8,7 +8,7 @@ import org.delivery.license.LicenseCode;
 
 final class Activation {
     static final String CODE = "activationCode";
-    private static final String LAST_TIME = "activationLastTime";
+    static final String LAST_TIME = "activationLastTime";
     private static final Pattern CODE_TOKEN = Pattern.compile(
             "(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{29,180}(?![A-Za-z0-9_-])");
     private static String cachedCode;
@@ -29,7 +29,7 @@ final class Activation {
         return offlineExpiry(context);
     }
 
-    private static synchronized long offlineExpiry(Context context) {
+    static synchronized long offlineExpiry(Context context) {
         String code = AddonState.preferences(context).getString(CODE, "");
         if (code.isEmpty()) return 0;
         String device = device(context);

@@ -310,6 +310,11 @@ public final class DeliveryService extends AccessibilityService {
         int type = event.getEventType();
         boolean malpsEvent = owner != null && MALPS.contentEquals(owner);
         boolean cameraEvent = owner != null && SAMSUNG_CAMERA.contentEquals(owner);
+        if (enabled && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && owner != null && "org.delivery.licenseadmin".contentEquals(owner)) {
+            var progress = enabledDeliveryProgress();
+            if (progress != null) progress.setAdministratorForeground(true);
+        }
         if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             if (enabled && malpsEvent && deliveryProgress != null && DeliveryProgressStore.bannerEnabled(settings)
                     && !PickupFlow.active() && !PickupBatchFlow.active()) deliveryProgress.onServerToast(event);
@@ -440,6 +445,11 @@ public final class DeliveryService extends AccessibilityService {
         }
         try {
             CharSequence owner = root.getPackageName();
+            if (deliveryProgress != null && owner != null) {
+                if ("org.delivery.licenseadmin".contentEquals(owner)) deliveryProgress.setAdministratorForeground(true);
+                else if (deliveryProgress.isAdministratorForeground()
+                        && (MALPS.contentEquals(owner) || isApplicationWindow(root))) deliveryProgress.setAdministratorForeground(false);
+            }
             if (owner == null || !MALPS.contentEquals(owner)) leaveDeliveryProgress(root.getWindowId());
             if (owner != null && SAMSUNG_CAMERA.contentEquals(owner)) {
                 resetScanList();
@@ -486,6 +496,13 @@ public final class DeliveryService extends AccessibilityService {
     private boolean selectionWindowMissingTooLong(long now) {
         if (missingRootAt < 0) missingRootAt = now;
         return now - missingRootAt > TRANSITION_MS;
+    }
+
+    private static boolean isApplicationWindow(AccessibilityNodeInfo root) {
+        var window = root.getWindow();
+        if (window == null) return false;
+        try { return window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION; }
+        finally { window.recycle(); }
     }
 
     private static boolean isTemporarySystemWindow(CharSequence owner) {
