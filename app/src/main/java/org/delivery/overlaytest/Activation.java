@@ -23,8 +23,13 @@ final class Activation {
         return deviceNumber;
     }
 
-    static synchronized long expiry(Context context) {
+    static long expiry(Context context) {
+        if (TrialAccess.selected(context)) return TrialAccess.expiry(context);
         if (OnlineLicense.selected(context)) return OnlineLicense.expiry(context);
+        return offlineExpiry(context);
+    }
+
+    private static synchronized long offlineExpiry(Context context) {
         String code = AddonState.preferences(context).getString(CODE, "");
         if (code.isEmpty()) return 0;
         String device = device(context);
@@ -37,11 +42,13 @@ final class Activation {
     }
 
     static long now(Context context) {
+        if (TrialAccess.selected(context)) return TrialAccess.now(context);
         if (OnlineLicense.selected(context)) return OnlineLicense.now(context);
         return Math.max(System.currentTimeMillis(), AddonState.preferences(context).getLong(LAST_TIME, 0));
     }
 
     static boolean active(Context context) {
+        if (TrialAccess.selected(context)) return TrialAccess.active(context);
         if (OnlineLicense.selected(context)) return OnlineLicense.active(context);
         long expiry = expiry(context);
         if (expiry == 0) return false;
@@ -65,7 +72,7 @@ final class Activation {
             String code = tokens.group();
             long expiry = LicenseCode.verify(device, code);
             if (expiry > now && expiry >= currentExpiry) {
-                prefs.edit().putString(CODE, code).remove(OnlineLicense.CODE).apply();
+                prefs.edit().putString(CODE, code).remove(TrialAccess.GRANT).remove(OnlineLicense.CODE).apply();
                 return true;
             }
         }

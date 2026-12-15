@@ -79,6 +79,28 @@
 3. 동료용 APK에 HTTPS 주소를 넣으려면 빌드할 때 `-PonlineLicenseUrl=https://사용할-호스트`를 지정합니다. HTTPS 주소를 지정하지 않은 APK는 기존 오프라인 코드를 사용합니다.
 4. 관리자 화면에서 온라인 코드를 발급한 뒤 동료가 앱의 **사용 코드 등록**에 붙여넣습니다. 코드는 최초로 등록한 기기에 연결됩니다. 관리자 화면에서 날짜를 추가하거나 정지·재개하면 같은 코드에 반영됩니다.
 
+### Supabase 5일 체험과 원격 이용 관리
+
+Supabase 모드에서는 신규 사용자가 이름이나 별명을 입력하면 첫 등록부터 5일을 부여합니다. 동일한 기기 등록번호로 돌아오면 기존 만료일과 정지 상태를 읽습니다. 기기 등록번호는 Android 기기·사용자·앱 서명 조합의 영향을 받습니다. 관리자는 기기 교체를 승인해 기존 만료일을 이전할 수 있습니다.
+
+| 항목 | 적용 방식 |
+| --- | --- |
+| 최근 인증 인정 / 자동 재확인 | 마지막 정상 인증 기준 60분 |
+| 연결 실패 | 5분마다 재시도 |
+| 통신 장애 | 마지막 정상 인증으로부터 최대 12시간, 이용 만료일이 더 이르면 그때 중지 |
+| 기간 연장 | 앱의 **이용 갱신**이나 다음 자동 인증에서 반영 |
+| 이용 정지 | 다음 정상 응답을 받으면 즉시 적용하고 이전 인증으로 돌아가지 않음 |
+| 저장된 인증 | 같은 부팅 중에는 앱을 다시 열어도 유지. 기기를 재부팅하면 서버 시각을 다시 확인 |
+
+Supabase 테스트 프로젝트에 적용하는 순서
+
+1. \`supabase/migrations/202612150001_delivery_licenses.sql\`을 테스트 프로젝트에 적용하고 Supabase Auth에서만 사용할 관리자 계정을 만든 뒤, 그 계정의 사용자 UUID를 \`public.delivery_license_admins\`에 추가합니다.
+2. RSA 서명키의 PKCS#8 DER을 Base64로 인코딩해 Edge Function 비밀 설정 \`DELIVERY_LICENSE_SIGNING_PKCS8\`에 넣습니다. APK에는 동일 키의 공개키 SPKI DER을 Base64로 넣습니다. 비공개키와 Supabase 관리자 키는 앱, 관리자 HTML, 저장소에 넣지 않습니다.
+3. 관리 페이지 \`supabase/admin/\`를 HTTPS 정적 호스팅에 올리고 해당 사이트의 오리진을 비밀 설정 \`DELIVERY_LICENSE_ADMIN_ORIGIN\`에 설정합니다. PC 내부 검증은 관리자 페이지 폴더를 루프백으로만 호스팅하고 동일한 오리진을 설정합니다. Edge Function \`delivery-license\`는 \`supabase/config.toml\`의 설정으로 배포합니다. 관리자 작업은 함수가 관리자 로그인과 허용 목록을 각각 확인합니다.
+4. 스테이징 빌드에 \`-PtrialSupabaseOrigin=https://프로젝트.supabase.co\`, \`-PtrialPublicKey=공개키-base64\`를 함께 지정합니다. 두 값이 없는 APK는 기존 사용 코드 화면을 그대로 사용합니다.
+
+PC 검사에는 \`supabase/tests/licensing.test.mjs\`와 \`TrialGrantFixture.java\`를 사용합니다. PostgreSQL 호환 테스트 실행기의 고정 버전은 PGlite 0.4.0이며 npm 패키지의 \`package/\`를 \`build/trial-postgres/\`에 풀면 Node 테스트를 실행할 수 있습니다. 이 검증은 실제 Supabase 프로젝트나 갤럭시를 변경하지 않습니다.
+
 배포 APK는 프로젝트의 release 빌드로 만들며 기존 설치 위에 업데이트할 수 있도록 이전 APK와 동일한 서명 키를 사용합니다.
 
 

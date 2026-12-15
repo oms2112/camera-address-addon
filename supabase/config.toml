@@ -1,0 +1,4 @@
+project_id = "lotte-delivery-license"
+
+[functions.delivery-license]
+verify_jwt = false

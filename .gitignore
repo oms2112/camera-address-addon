@@ -2,3 +2,7 @@
 /.idea/
 /local.properties
 **/build/
+/supabase/.temp/
+/supabase/.branches/
+/supabase/.env*
+/supabase/functions/**/.env*

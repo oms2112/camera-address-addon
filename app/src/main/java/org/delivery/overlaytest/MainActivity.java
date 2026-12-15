@@ -39,6 +39,8 @@ public final class MainActivity extends Activity {
     private Button setup;
     private DashboardUi ui;
     private TextView licenseStatus;
+    private Button trialAction;
+    private boolean trialPromptShown;
     private android.graphics.drawable.Drawable activeIcon;
     private Switch toggle;
     private Button accessibilityStatus;
@@ -154,6 +156,14 @@ public final class MainActivity extends Activity {
                 ColorStateList.valueOf(0x33FFFFFF), licenseOutline, null));
         license.setOnClickListener(view -> showActivation());
         licenseRow.addView(license, new LinearLayout.LayoutParams(-2, -2));
+        trialAction = new Button(this);
+        trialAction.setAllCaps(false);
+        ui.action(trialAction,Color.WHITE,ui.accent,true);
+        trialAction.setOnClickListener(view -> {
+            if (TrialAccess.selected(this)) refreshTrial(view);
+            else showTrial();
+        });
+        place(panel,trialAction,4);
 
         LinearLayout management = section(body, "배송 관리");
         LinearLayout managementGrid = managementRow(management);
@@ -647,6 +657,46 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
+    private boolean mayStartTrial() {
+        return TrialAccess.configured() && !TrialAccess.selected(this)
+                && !OnlineLicense.selected(this) && !settings.contains(Activation.CODE);
+    }
+
+    private void showTrial() {
+        trialPromptShown = true;
+        var alias = new android.widget.EditText(this);
+        alias.setSingleLine(true);
+        alias.setHint("이름 또는 별명");
+        alias.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(60)});
+        var dialog = new AlertDialog.Builder(this).setTitle("무료 체험 5일")
+                .setMessage("이름 또는 별명만 입력하면 바로 시작할 수 있어요.")
+                .setView(ui.dialogField(alias)).setNegativeButton("나중에",null)
+                .setNeutralButton("사용 코드 등록",(window,which) -> showActivation())
+                .setPositiveButton("5일 무료 체험 시작",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String name = alias.getText().toString().strip();
+            if (name.isEmpty()) { alias.setError("이름 또는 별명을 입력해 주세요."); return; }
+            view.setEnabled(false);
+            TrialAccess.start(this,name,error -> {
+                if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
+                view.setEnabled(true);
+                if (error != null) { alias.setError(error); return; }
+                dialog.dismiss();
+                updateState();
+            });
+        });
+    }
+
+    private void refreshTrial(View view) {
+        view.setEnabled(false);
+        TrialAccess.renew(this,error -> {
+            if (isFinishing() || isDestroyed()) return;
+            view.setEnabled(true);
+            updateState();
+            Toast.makeText(this,error == null ? "이용 상태를 갱신했어요." : error,Toast.LENGTH_SHORT).show();
+        });
+    }
+
     private void showActivation() {
         String device = Activation.device(this);
         android.widget.EditText code = new android.widget.EditText(this);
@@ -690,8 +740,11 @@ public final class MainActivity extends Activity {
         boolean licensed = Activation.active(this);
         long expiry = Activation.expiry(this);
         long remaining = expiry - Activation.now(this);
-        boolean onlineCode = OnlineLicense.selected(this);
-        String licenseText = onlineCode ? OnlineLicense.status(this)
+        boolean trial = TrialAccess.selected(this);
+        boolean onlineCode = trial || OnlineLicense.selected(this);
+        trialAction.setVisibility(TrialAccess.configured() && (trial || mayStartTrial()) ? View.VISIBLE : View.GONE);
+        trialAction.setText(trial ? "이용 갱신" : "5일 무료 체험");
+        String licenseText = trial ? TrialAccess.status(this) : onlineCode ? OnlineLicense.status(this)
                 : expiry == 0 ? "사용 코드 등록 필요" : "사용 기간 만료";
         if (licensed) {
             long day = org.delivery.license.LicenseCode.DAY_MS;
@@ -728,7 +781,9 @@ public final class MainActivity extends Activity {
         failure.setVisibility(issue == null ? View.GONE : View.VISIBLE);
         if (issue != null) failure.setText("최근 촬영 실패\n" + issue.message);
         if (!licensed) {
-            detail.setText("대리점 관리자에게 기기 등록번호를 보내고 사용 코드를 받으세요.");
+            detail.setText(trial ? "관리자가 기간을 변경했다면 이용 갱신을 눌러 주세요."
+                    : mayStartTrial() ? "이름 또는 별명만 입력하면 5일간 체험할 수 있어요."
+                    : "대리점 관리자에게 기기 등록번호를 보내고 사용 코드를 받으세요.");
         } else if (!desired) {
             detail.setVisibility(View.GONE);
         } else if (!accessibilityEnabled()) {
@@ -802,6 +857,7 @@ public final class MainActivity extends Activity {
         MaintenanceJob.syncBackup(this);
         handler.post(refresh);
         githubUpdates.resume();
+        if (!trialPromptShown && mayStartTrial()) showTrial();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {

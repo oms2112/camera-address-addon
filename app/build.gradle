@@ -5,6 +5,13 @@ def onlineLicenseUrl = providers.gradleProperty('onlineLicenseUrl').orElse('').g
 if (onlineLicenseUrl && !(onlineLicenseUrl ==~ /https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?/)) {
     throw new GradleException('onlineLicenseUrl must be an HTTPS origin without a path')
 }
+def trialOrigin = providers.gradleProperty('trialSupabaseOrigin').orElse('').get()
+def trialPublicKey = providers.gradleProperty('trialPublicKey').orElse('').get()
+if (trialOrigin.isEmpty() != trialPublicKey.isEmpty() ||
+        (trialOrigin && !(trialOrigin ==~ /https:\/\/[A-Za-z0-9.-]+/)) ||
+        (trialPublicKey && !(trialPublicKey ==~ /[A-Za-z0-9+\/=]{200,800}/))) {
+    throw new GradleException('Set both trialSupabaseOrigin (HTTPS origin) and trialPublicKey (base64 SPKI)')
+}
 def sourceCommit = 'unknown'
 try {
     def sha = providers.exec {
@@ -44,6 +51,8 @@ android {
         buildConfigField 'String', 'SOURCE_COMMIT', '"' + sourceCommit + '"'
         buildConfigField 'String', 'BUILD_TIME_UTC', '"' + buildTimeUtc + '"'
         buildConfigField 'String', 'ONLINE_LICENSE_URL', '"' + onlineLicenseUrl + '"'
+        buildConfigField 'String', 'TRIAL_SUPABASE_ORIGIN', '"' + trialOrigin + '"'
+        buildConfigField 'String', 'TRIAL_PUBLIC_KEY', '"' + trialPublicKey + '"'
     }
     buildTypes {
         debug {

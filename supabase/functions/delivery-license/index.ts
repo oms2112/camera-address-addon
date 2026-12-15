@@ -1,0 +1,54 @@
+import { handler } from "./handler.mjs";
+
+const base = Deno.env.get("SUPABASE_URL") ?? "";
+const anon = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const adminOrigin = Deno.env.get("DELIVERY_LICENSE_ADMIN_ORIGIN") ?? "";
+let signing: Promise<CryptoKey> | undefined;
+
+function signingKey() {
+  if (!signing) {
+    const value = Deno.env.get("DELIVERY_LICENSE_SIGNING_PKCS8") ?? "";
+    signing = crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(value), c => c.charCodeAt(0)),
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  }
+  return signing;
+}
+
+async function call(path: string, key: string, body?: object, authorization?: string) {
+  if (!base || !key) throw new Error("Supabase configuration missing");
+  const headers: Record<string, string> = { apikey: key };
+  if (authorization) headers.Authorization = authorization;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(base + path, {
+    method: body === undefined ? "GET" : "POST", headers, redirect: "error",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) throw Object.assign(new Error("Request failed"), { status: response.status });
+  return response.status === 204 ? null : await response.json();
+}
+
+const database = (path: string, body?: object) => call("/rest/v1/" + path, service, body, "Bearer " + service);
+async function session(path: string, body?: object, authorization?: string) {
+  try {
+    return await call(path, anon, body, authorization);
+  } catch (failure) {
+    const status = (failure as { status?: number }).status;
+    if (status === 400 || status === 401 || status === 403) return null;
+    throw failure;
+  }
+}
+
+Deno.serve(handler({
+  adminOrigin,
+  signingKey,
+  backend: {
+    rpc: (name: string, body: object) => database("rpc/" + name, body),
+    login: (email: string, password: string) => session("/auth/v1/token?grant_type=password", { email, password }),
+    user: (authorization: string | null) => authorization?.startsWith("Bearer ")
+      ? session("/auth/v1/user", undefined, authorization) : null,
+    isAdmin: async (id: string) => (await database("delivery_license_admins?select=id&id=eq." + encodeURIComponent(id))).length === 1,
+    history: (id: number) => database("delivery_license_events?select=action,days,expiry_before,expiry_after,recorded_at"
+      + "&account_id=eq." + id + "&order=id.desc&limit=30"),
+  },
+}));

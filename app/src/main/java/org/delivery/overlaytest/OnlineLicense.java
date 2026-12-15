@@ -117,7 +117,7 @@ final class OnlineLicense {
                     scheduledCode = token;
                     nextCheck = SystemClock.elapsedRealtime() + CHECK_INTERVAL;
                 }
-                prefs.edit().putString(CODE,token).apply();
+                prefs.edit().putString(CODE,token).remove(TrialAccess.GRANT).apply();
                 notifyChanged(app);
                 resultHandler.accept(null);
             });

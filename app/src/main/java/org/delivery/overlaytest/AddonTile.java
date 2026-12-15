@@ -11,7 +11,7 @@ public final class AddonTile extends TileService {
     private SharedPreferences preferences;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> {
         if (AddonState.ENABLED.equals(key) || Activation.CODE.equals(key) || OnlineLicense.CODE.equals(key)
-                || OnlineLicense.REVISION.equals(key)) updateTile();
+                || OnlineLicense.REVISION.equals(key) || TrialAccess.GRANT.equals(key)) updateTile();
     };
 
     @Override public void onStartListening() {

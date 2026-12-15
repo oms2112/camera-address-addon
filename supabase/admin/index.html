@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>롯데택배 플러스 관리자</title>
+  <link rel="stylesheet" href="admin.css">
+  <script src="admin.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <h1>롯데택배 플러스 관리자</h1>
+      <button id="logout" class="quiet" type="button" hidden>로그아웃</button>
+    </header>
+    <form id="login" class="card">
+      <h2>관리자 로그인</h2>
+      <label>Supabase 프로젝트 주소<input name="origin" type="url" placeholder="https://….supabase.co" required></label>
+      <label>이메일<input name="email" type="email" autocomplete="username" required></label>
+      <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">로그인</button>
+    </form>
+    <p id="message" role="status" aria-live="polite"></p>
+    <section id="workspace" aria-label="사용자 이용 관리" hidden>
+      <div class="stats" id="stats"></div>
+      <form id="search" class="search">
+        <label>사용자 검색<input name="query" type="search" placeholder="이름 또는 사용자 번호" maxlength="60"></label>
+        <button class="quiet" type="submit">검색</button>
+      </form>
+      <div id="users" class="users"></div>
+      <nav aria-label="검색 결과" class="pagination">
+        <button id="previous" class="quiet" type="button">이전</button>
+        <button id="next" class="quiet" type="button">다음</button>
+      </nav>
+    </section>
+  </main>
+  <template id="member">
+    <article class="card member">
+      <header>
+        <div><h2 data-alias></h2><p data-account class="muted"></p></div>
+        <span data-state class="state"></span>
+      </header>
+      <dl><div><dt>남은 기간</dt><dd data-remaining></dd></div><div><dt>만료일</dt><dd data-expiry></dd></div></dl>
+      <fieldset>
+        <legend>사용 기간 연장</legend>
+        <div class="choices">
+          <label><input type="radio" value="5"><span>+5일</span></label>
+          <label><input type="radio" value="30" checked><span>+30일</span></label>
+          <label><input type="radio" value="90"><span>+90일</span></label>
+          <label><input type="radio" value="365"><span>+365일</span></label>
+        </div>
+        <div class="estimate">연장 후 남은 기간 <strong data-estimate></strong></div>
+        <button data-extend class="primary" type="button"></button>
+      </fieldset>
+      <div class="utilities">
+        <button data-pause class="quiet" type="button"></button>
+        <button data-alias-edit class="quiet" type="button">별명 변경</button>
+        <button data-transfer class="quiet" type="button">기기 변경</button>
+        <button data-history class="quiet" type="button">변경 이력</button>
+      </div>
+      <ol data-events hidden></ol>
+    </article>
+  </template>
+  <dialog id="edit">
+    <form method="dialog">
+      <h2 id="edit-title"></h2>
+      <label id="edit-label" for="edit-value"></label>
+      <input id="edit-value" required>
+      <div class="utilities"><button value="cancel" class="quiet" formnovalidate>취소</button><button value="save" class="primary">저장</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

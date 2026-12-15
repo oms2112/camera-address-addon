@@ -68,15 +68,16 @@ public final class DeliveryService extends AccessibilityService {
     private final Runnable contentRefresh = this::scan;
     private final Runnable onlineLicenseTick = new Runnable() {
         @Override public void run() {
-            if (settings == null || !OnlineLicense.selected(DeliveryService.this)) return;
+            if (settings == null || !hasOnlineAuthorization()) return;
             boolean active = Activation.active(DeliveryService.this);
             if (enabled != (active && settings.getBoolean(AddonState.ENABLED,false))) syncEnabled();
             handler.postDelayed(this,5_000);
         }
     };
+    private boolean hasOnlineAuthorization() { return TrialAccess.selected(this) || OnlineLicense.selected(this); }
     private void scheduleOnlineLicenseTick() {
         handler.removeCallbacks(onlineLicenseTick);
-        if (OnlineLicense.selected(this)) handler.post(onlineLicenseTick);
+        if (hasOnlineAuthorization()) handler.post(onlineLicenseTick);
     }
     private long lastMalpsActiveAt = -1;
     private int incomingCameraId = -1;
@@ -95,9 +96,9 @@ public final class DeliveryService extends AccessibilityService {
                         handler.post(this::prepareAddressSpeech);
                     } else this.addressSpeech.close();
                 }
-                if (OnlineLicense.CODE.equals(key)) scheduleOnlineLicenseTick();
+                if (OnlineLicense.CODE.equals(key) || TrialAccess.GRANT.equals(key)) scheduleOnlineLicenseTick();
                 if (AddonState.ENABLED.equals(key) || Activation.CODE.equals(key) || OnlineLicense.CODE.equals(key)
-                        || OnlineLicense.REVISION.equals(key)) syncEnabled();
+                        || OnlineLicense.REVISION.equals(key) || TrialAccess.GRANT.equals(key)) syncEnabled();
                 if (DeliveryProgressStore.ENABLED.equals(key)) {
                     syncEventSubscriptions();
                     if (!preferences.getBoolean(key, false)) leaveDeliveryProgress();
