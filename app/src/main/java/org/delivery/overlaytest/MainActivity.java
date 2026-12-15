@@ -40,6 +40,9 @@ public final class MainActivity extends Activity {
     private DashboardUi ui;
     private TextView licenseStatus;
     private Button trialAction;
+    private LinearLayout onlineSummary, greeting;
+    private TextView greetingText, onlineStatus, onlineRemaining, onlineExpiry, onlineNumber;
+    private Button refreshLicense, copyRenewal;
     private boolean trialPromptShown;
     private android.graphics.drawable.Drawable activeIcon;
     private Switch toggle;
@@ -108,6 +111,7 @@ public final class MainActivity extends Activity {
             return true;
         });
 
+        addOnlineSummary(body);
         LinearLayout panel = column();
         panel.setPadding(dp(12), dp(4), dp(12), dp(8));
         panel.setBackground(ui.shape(DashboardUi.NAVY, 16, false));
@@ -160,8 +164,7 @@ public final class MainActivity extends Activity {
         trialAction.setAllCaps(false);
         ui.action(trialAction,Color.WHITE,ui.accent,true);
         trialAction.setOnClickListener(view -> {
-            if (TrialAccess.configured() && TrialAccess.selected(this)) refreshTrial(view);
-            else if (mayStartTrial()) showTrial(false);
+            if (mayStartTrial()) showTrial(false);
             else if (mayConvertOffline()) showOnlineConversion();
             else if (mayPreviewTrial()) showTrial(true);
         });
@@ -753,14 +756,107 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void refreshTrial(View view) {
+    private void addOnlineSummary(LinearLayout body) {
+        onlineSummary = column();
+        onlineSummary.setPadding(dp(12),dp(10),dp(12),dp(10));
+        onlineSummary.setBackground(ui.shape(ui.surface,16,true));
+        onlineSummary.setVisibility(View.GONE);
+        place(body,onlineSummary,10);
+        greeting = column();
+        onlineSummary.addView(greeting);
+        greetingText = label("",18,ui.ink,true);
+        if (Build.VERSION.SDK_INT >= 28) greetingText.setAccessibilityHeading(true);
+        greeting.addView(greetingText);
+        place(greeting,label("오늘도 안전배송, 화이팅입니다.",13,ui.muted,false),2);
+
+        onlineStatus = label("",13,ui.muted,true);
+        place(onlineSummary,onlineStatus,8);
+        onlineRemaining = label("",22,ui.accent,true);
+        onlineExpiry = label("",13,ui.muted,false);
+        LinearLayout dates = new LinearLayout(this);
+        dates.setBaselineAligned(false);
+        dates.setGravity(Gravity.CENTER_VERTICAL);
+        boolean stack = getResources().getConfiguration().screenWidthDp < 360
+                || getResources().getConfiguration().fontScale > 1.25f;
+        dates.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        dates.addView(onlineRemaining,stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1));
+        dates.addView(onlineExpiry,stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1));
+        if (!stack) onlineExpiry.setGravity(Gravity.END);
+        place(onlineSummary,dates,2);
+        onlineNumber = label("",13,ui.ink,false);
+        place(onlineSummary,onlineNumber,4);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setBaselineAligned(false);
+        actions.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        place(onlineSummary,actions,4);
+        copyRenewal = new Button(this);
+        copyRenewal.setText("연장 요청 정보 복사");
+        ui.action(copyRenewal,ui.ink,ui.surface,true);
+        copyRenewal.setOnClickListener(view -> copyRenewalInformation());
+        var copyLayout = stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1);
+        if (stack) copyLayout.bottomMargin = dp(4);
+        else copyLayout.setMarginEnd(dp(6));
+        actions.addView(copyRenewal,copyLayout);
+        refreshLicense = new Button(this);
+        refreshLicense.setText("이용 기간 갱신");
+        ui.action(refreshLicense,ui.accent,ui.surface,true);
+        refreshLicense.setOnClickListener(this::refreshLicense);
+        actions.addView(refreshLicense,stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1));
+    }
+
+    private void copyRenewalInformation() {
+        var profile = TrialAccess.profile(this);
+        if (profile == null) return;
+        var clip = android.content.ClipData.newPlainText("이용 기간 연장 요청",
+                "롯데택배 플러스 이용 기간 연장 부탁드립니다.\n등록 이름: "+profile.name()+"\n사용자 번호: "+profile.number());
+        if (Build.VERSION.SDK_INT >= 33) {
+            var extras = new android.os.PersistableBundle();
+            extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE,true);
+            clip.getDescription().setExtras(extras);
+        }
+        getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+        Toast.makeText(this,"연장 요청 정보가 복사되었습니다.",Toast.LENGTH_SHORT).show();
+    }
+
+    private void refreshLicense(View view) {
         view.setEnabled(false);
-        TrialAccess.renew(this,error -> {
+        java.util.function.Consumer<String> result = error -> {
             if (isFinishing() || isDestroyed()) return;
             view.setEnabled(true);
             updateState();
-            Toast.makeText(this,error == null ? "이용 상태를 갱신했어요." : error,Toast.LENGTH_SHORT).show();
-        });
+            Toast.makeText(this,error == null ? "이용 기간을 갱신했어요." : error,Toast.LENGTH_SHORT).show();
+        };
+        if (TrialAccess.configured() && TrialAccess.selected(this)) TrialAccess.renew(this,result);
+        else if (OnlineLicense.selected(this)) OnlineLicense.renew(this,result);
+        else result.accept("갱신할 온라인 이용권을 확인해 주세요.");
+    }
+
+    private void updateOnlineSummary(boolean online,boolean supabase,boolean licensed,long expiry,long remaining) {
+        onlineSummary.setVisibility(online ? View.VISIBLE : View.GONE);
+        if (!online) return;
+        var profile = supabase ? TrialAccess.profile(this) : null;
+        greeting.setVisibility(profile != null ? View.VISIBLE : View.GONE);
+        copyRenewal.setVisibility(profile != null ? View.VISIBLE : View.GONE);
+        refreshLicense.setVisibility(!supabase || TrialAccess.configured() ? View.VISIBLE : View.GONE);
+        if (profile != null) setTextIfChanged(greetingText,profile.name()+"님, 어서 오세요!");
+        setTextIfChanged(onlineNumber,profile != null ? "사용자 번호 "+profile.number()
+                : supabase ? "사용자 번호 확인 대기" : "");
+        onlineNumber.setVisibility(supabase ? View.VISIBLE : View.GONE);
+        setTextIfChanged(onlineStatus,(supabase ? "온라인 이용권" : "온라인 사용 코드")+" · "
+                +(licensed ? "정상 이용 중" : supabase ? TrialAccess.status(this) : OnlineLicense.status(this)));
+        onlineStatus.setTextColor(licensed ? ui.ink : ui.warning);
+        long day = org.delivery.license.LicenseCode.DAY_MS;
+        long days = remaining / day + (remaining % day == 0 ? 0 : 1);
+        setTextIfChanged(onlineRemaining,expiry <= 0 ? "이용 기간 확인 대기"
+                : remaining <= 0 ? "0일 남음" : remaining < day ? "1일 미만 남음" : days+"일 남음");
+        onlineExpiry.setVisibility(expiry > 0 ? View.VISIBLE : View.GONE);
+        if (expiry > 0) setTextIfChanged(onlineExpiry,"만료 "+java.text.DateFormat.getDateTimeInstance(
+                java.text.DateFormat.MEDIUM,java.text.DateFormat.SHORT).format(new java.util.Date(expiry)));
+    }
+
+    private static void setTextIfChanged(TextView view,String value) {
+        if (!value.contentEquals(view.getText())) view.setText(value);
     }
 
     private void showActivation() {
@@ -810,25 +906,24 @@ public final class MainActivity extends Activity {
         long remaining = expiry - Activation.now(this);
         boolean trial = TrialAccess.selected(this);
         boolean onlineCode = trial || OnlineLicense.selected(this);
-        boolean liveTrial = TrialAccess.configured() && trial;
         boolean convertOffline = mayConvertOffline();
         boolean previewTrial = !convertOffline && mayPreviewTrial();
-        trialAction.setVisibility(liveTrial || mayStartTrial() || convertOffline || previewTrial ? View.VISIBLE : View.GONE);
+        trialAction.setVisibility(mayStartTrial() || convertOffline || previewTrial ? View.VISIBLE : View.GONE);
         trialAction.setText(convertOffline ? "온라인 이용권으로 전환" : previewTrial ? "5일 체험 미리보기"
-                : liveTrial ? "이용 갱신" : "5일 무료 체험");
-        String licenseText = trial ? TrialAccess.status(this) : onlineCode ? OnlineLicense.status(this)
-                : expiry == 0 ? "사용 코드 등록 필요" : "사용 기간 만료";
-        if (licensed) {
+                : "5일 무료 체험");
+        updateOnlineSummary(onlineCode,trial,licensed,expiry,remaining);
+        String licenseText = onlineCode ? "" : expiry == 0 ? "사용 코드 등록 필요" : "오프라인 코드 · 사용 기간 만료";
+        if (licensed && !onlineCode) {
             long day = org.delivery.license.LicenseCode.DAY_MS;
             long days = remaining / day + (remaining % day == 0 ? 0 : 1);
             var format = java.text.DateFormat.getDateTimeInstance(
                     java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT);
             licenseText = (remaining < day ? "남은 기간 1일 미만" : "남은 기간 " + days + "일")
-                    + (onlineCode ? "\n온라인 · 만료 " : "\n만료 ") + format.format(new java.util.Date(expiry));
+                    + "\n오프라인 코드 · 만료 " + format.format(new java.util.Date(expiry));
         }
         if (!licenseText.contentEquals(licenseStatus.getText())) {
             android.text.SpannableString styled = new android.text.SpannableString(licenseText);
-            if (licensed) {
+            if (licensed && !onlineCode) {
                 int start = "남은 기간 ".length();
                 int end = licenseText.indexOf('\n');
                 styled.setSpan(new android.text.style.RelativeSizeSpan(1.9f), start, end, 0);
@@ -852,9 +947,10 @@ public final class MainActivity extends Activity {
         CaptureIssue issue = running ? service.lastIssue() : null;
         failure.setVisibility(issue == null ? View.GONE : View.VISIBLE);
         if (issue != null) failure.setText("최근 촬영 실패\n" + issue.message);
-        if (!licensed) {
-            detail.setText(trial ? "관리자가 기간을 변경했다면 이용 갱신을 눌러 주세요."
-                    : mayStartTrial() ? "이름 또는 별명만 입력하면 5일간 체험할 수 있어요."
+        if (!licensed && onlineCode) {
+            detail.setVisibility(View.GONE);
+        } else if (!licensed) {
+            detail.setText(mayStartTrial() ? "이름 또는 별명만 입력하면 5일간 체험할 수 있어요."
                     : "대리점 관리자에게 기기 등록번호를 보내고 사용 코드를 받으세요.");
         } else if (!desired) {
             detail.setVisibility(View.GONE);

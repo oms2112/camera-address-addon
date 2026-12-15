@@ -7,11 +7,20 @@ function encoded(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-async function grant(key, device, state, expiry, issued) {
-  const offlineUntil = state === "active" ? Math.min(expiry, issued + MAX_OFFLINE) : issued;
-  const payload = new TextEncoder().encode(["1", device, state, expiry, issued, offlineUntil].join("\n"));
+async function signedGrant(key, payload) {
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, payload);
   return encoded(payload) + "." + encoded(new Uint8Array(signature));
+}
+
+async function grant(key, device, state, expiry, issued, profile) {
+  const offlineUntil = state === "active" ? Math.min(expiry, issued + MAX_OFFLINE) : issued;
+  const fields = ["1", device, state, expiry, issued, offlineUntil];
+  const alias = typeof profile?.alias === "string" ? profile.alias.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim() : "";
+  if (alias && [...alias].length <= 60 && typeof profile.number === "string" && /^LP-[0-9]{5,19}$/.test(profile.number)) {
+    fields[0] = "2";
+    fields.push(profile.number, encoded(new TextEncoder().encode(alias)));
+  }
+  return signedGrant(key, new TextEncoder().encode(fields.join("\n")));
 }
 
 export function handler({ backend, signingKey, verifyOffline, adminOrigin, now = Date.now }) {
@@ -54,17 +63,22 @@ export function handler({ backend, signingKey, verifyOffline, adminOrigin, now =
       if (path === "ack") {
         const { device, grant: proof } = body;
         if (typeof device !== "string" || !DEVICE.test(device) || typeof proof !== "string" ||
-            !/^[A-Za-z0-9_-]{1,256}\.[A-Za-z0-9_-]{1,1024}$/.test(proof)) return error(400, "인증 정보를 확인해 주세요.");
+            !/^[A-Za-z0-9_-]{1,1024}\.[A-Za-z0-9_-]{1,1024}$/.test(proof)) return error(400, "인증 정보를 확인해 주세요.");
         const payload = proof.split(".")[0];
-        let fields;
-        try { fields = atob(payload.replaceAll("-", "+").replaceAll("_", "/")).split("\n"); }
+        let raw, fields;
+        try {
+          raw = atob(payload.replaceAll("-", "+").replaceAll("_", "/"));
+          fields = raw.split("\n");
+        }
         catch { return error(400, "인증 정보를 확인해 주세요."); }
         const [v, bound, state, expiryText, issueText] = fields;
         const expiry = +expiryText, issued = +issueText;
-        if (v !== "1" || bound !== device || state !== "active" ||
+        if (!((v === "1" && fields.length === 6) || (v === "2" && fields.length === 8)) ||
+            bound !== device || state !== "active" ||
             !Number.isSafeInteger(expiry) || !Number.isSafeInteger(issued) || issued > now() || now()-issued > 300_000)
           return error(400, "확인 시간이 지났거나 인증 정보가 맞지 않습니다.");
-        const expected = await grant(await signingKey(), device, state, expiry, issued);
+        // Match the exact signed payload, even if the displayed name has since changed.
+        const expected = await signedGrant(await signingKey(), Uint8Array.from(raw, value => value.charCodeAt(0)));
         let mismatch = proof.length ^ expected.length;
         for (let i = 0; i < expected.length; i++) mismatch |= expected.charCodeAt(i) ^ (proof.charCodeAt(i) || 0);
         if (mismatch !== 0) return error(403, "인증 서명을 확인하지 못했습니다.");
@@ -77,15 +91,20 @@ export function handler({ backend, signingKey, verifyOffline, adminOrigin, now =
             (alias !== null && (typeof alias !== "string" || alias.trim().length < 1 || alias.trim().length > 60))) {
           return error(400, "기기번호와 이름을 확인해 주세요.");
         }
-        let result;
+        let offlineExpiry = null;
         if (path === "migrate") {
           if (alias === null || typeof body.offline_code !== "string") return error(400, "전환 정보를 확인해 주세요.");
           const expiry = verifyOffline(device, body.offline_code);
           if (expiry <= now()) return error(400, "이 기기의 유효한 오프라인 코드를 확인해 주세요.");
           if (body.use_assigned != null && typeof body.use_assigned !== "boolean")
             return error(400, "기간 적용 방식을 확인해 주세요.");
-          result = await backend.rpc("delivery_device_license", {
-            p_device: device, p_alias: alias.trim(), p_offline_expiry: expiry, p_use_assigned: body.use_assigned === true,
+          offlineExpiry = expiry;
+        }
+        let result;
+        if (body.home_profile === true || path === "migrate") {
+          result = await backend.rpc(body.home_profile === true ? "delivery_home_check" : "delivery_device_license", {
+            p_device: device, p_alias: alias?.trim() ?? null, p_offline_expiry: offlineExpiry,
+            p_use_assigned: offlineExpiry !== null && body.use_assigned === true,
           });
         } else {
           result = await backend.rpc("delivery_trial_check", { p_device: device, p_alias: alias?.trim() ?? null });
@@ -95,7 +114,7 @@ export function handler({ backend, signingKey, verifyOffline, adminOrigin, now =
         }
         const issued = now();
         const state = result.state === "active" && result.expiry <= issued ? "expired" : result.state;
-        const signed = await grant(await signingKey(), device, state, result.expiry, issued);
+        const signed = await grant(await signingKey(), device, state, result.expiry, issued, result.profile);
         if (Number.isSafeInteger(result.account))
           await backend.rpc("delivery_record_auth", {
             p_device: device, p_account: result.account, p_issued: issued, p_expiry: result.expiry,

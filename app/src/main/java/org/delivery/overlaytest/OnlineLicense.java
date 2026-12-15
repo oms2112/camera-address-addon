@@ -25,6 +25,7 @@ final class OnlineLicense {
     private static String inFlight;
     private static String scheduledCode;
     private static long nextCheck;
+    private static final java.util.ArrayList<Consumer<String>> REFRESH_WAITERS = new java.util.ArrayList<>();
 
     private record Check(String code,String state,long expiry,long serverTime,long checkedAt) {
         long currentTime(long elapsed) { return serverTime + Math.max(0,elapsed - checkedAt); }
@@ -75,11 +76,18 @@ final class OnlineLicense {
         };
     }
 
-    static synchronized void refresh(Context context) {
+    static void refresh(Context context) { refresh(context,null); }
+    static void renew(Context context,Consumer<String> callback) { refresh(context,callback); }
+
+    private static synchronized void refresh(Context context,Consumer<String> callback) {
         String code = code(context);
         long time = SystemClock.elapsedRealtime();
-        if (!configured() || code.isEmpty() || inFlight != null
-                || time < nextCheck && code.equals(scheduledCode)) return;
+        if (!configured() || code.isEmpty() || inFlight != null && !inFlight.equals(code)) {
+            if (callback != null) callback.accept("등록된 온라인 코드를 확인해 주세요.");
+            return;
+        }
+        if (callback != null) REFRESH_WAITERS.add(callback);
+        if (inFlight != null || callback == null && time < nextCheck && code.equals(scheduledCode)) return;
         inFlight = code;
         scheduledCode = code;
         nextCheck = time + CHECK_INTERVAL;
@@ -92,13 +100,19 @@ final class OnlineLicense {
 
     private static synchronized void finishRefresh(Context context,String code,Check result) {
         inFlight = null;
-        if (!code.equals(code(context))) return;
-        if (result == null) {
+        String error = null;
+        if (!code.equals(code(context))) {
+            error = "사용 코드가 바뀌었어요. 다시 갱신해 주세요.";
+        } else if (result == null) {
             nextCheck = SystemClock.elapsedRealtime() + RETRY_INTERVAL;
-            return;
+            error = "온라인 서버에 연결하지 못했어요. 다시 갱신해 주세요.";
+        } else {
+            current = result;
+            notifyChanged(context);
         }
-        current = result;
-        notifyChanged(context);
+        var callbacks = java.util.List.copyOf(REFRESH_WAITERS);
+        REFRESH_WAITERS.clear();
+        for (var callback : callbacks) callback.accept(error);
     }
 
     static void register(Context context,String token,Consumer<String> resultHandler) {

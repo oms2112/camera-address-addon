@@ -17,6 +17,7 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     await db.exec("select public.delivery_trial_check('ZZZZZZZZZZZZZZZZ','기존 기사')");
     const old = (await db.query("select expires_at from public.delivery_license_accounts where alias='기존 기사'")).rows[0];
     await db.exec(await readFile(new URL("../migrations/202612160001_delivery_license_management.sql", import.meta.url), "utf8"));
+    await db.exec(await readFile(new URL("../migrations/202612160002_delivery_home_profile.sql", import.meta.url), "utf8"));
     const migrated = (await db.query("select * from public.delivery_license_accounts where alias='기존 기사'")).rows[0];
     assert.deepEqual(migrated.expires_at,old.expires_at);
     assert.deepEqual(migrated.first_trial_at,migrated.registered_at);
@@ -27,10 +28,12 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     await assert.rejects(db.query("select * from public.delivery_license_accounts"), /permission denied/);
     await assert.rejects(db.query("select public.delivery_trial_check('AAAAAAAAAAAAAAAA',null)"), /permission denied/);
     await assert.rejects(db.query("select public.delivery_license_list('',0,'all')"), /permission denied/);
+    await assert.rejects(db.query("select public.delivery_home_check('ZZZZZZZZZZZZZZZZ',null,null,false)"), /permission denied/);
     await db.exec("set role service_role");
 
     const functions = {
       delivery_trial_check: ["p_device", "p_alias"],
+      delivery_home_check: ["p_device", "p_alias", "p_offline_expiry", "p_use_assigned"],
       delivery_license_list: ["p_query", "p_offset", "p_filter"],
       delivery_license_manage: ["p_actor", "p_id", "p_action", "p_value", "p_request", "p_expected"],
       delivery_device_license: ["p_device", "p_alias", "p_offline_expiry", "p_use_assigned"],
@@ -65,16 +68,17 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     const post = (name, data, extra = {}) => request(new Request("https://project.example.invalid/delivery-license/" + name,
       { method: "POST", headers: extra, body: JSON.stringify(data) }));
     const auth = { Authorization: "Bearer demo-admin", Origin: "https://admin.example.invalid" };
-    const readGrant = async (device, alias) => {
-      const response = await post("check", { device, alias });
+    const readGrant = async (device, alias, home = false) => {
+      const response = await post("check", { device, alias, home_profile: home });
       assert.equal(response.status, 200);
       const { grant } = await response.json();
       const [claim, signature] = grant.split(".").map(part => Buffer.from(part, "base64url"));
       assert.ok(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", keys.publicKey, signature, claim));
-      const [version, boundTo, state, expiry, issued, offlineUntil] = claim.toString().split("\n");
-      assert.equal(version, "1");
+      const [version, boundTo, state, expiry, issued, offlineUntil, number, name] = claim.toString().split("\n");
+      assert.ok(version === "1" || version === "2" && home);
       assert.equal(boundTo, device);
-      return { state, expiry: +expiry, issued: +issued, offlineUntil: +offlineUntil, grant };
+      return { state, expiry: +expiry, issued: +issued, offlineUntil: +offlineUntil, grant,
+        profile: version === "2" ? { number, name:Buffer.from(name,"base64url").toString("utf8") } : null };
     };
 
     assert.equal((await post("overview", {})).status, 403);
@@ -94,6 +98,13 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     assert.equal(overview.trial, 2);
     assert.equal(overview.rows[0].alias, "가상 기사");
     const id = Number(overview.rows[0].id);
+    const label = overview.rows[0].label_id;
+    assert.equal(first.profile,null);
+    const welcome = await readGrant(device,undefined,true);
+    assert.deepEqual(welcome.profile,{number:label,name:"가상 기사"});
+    assert.equal(welcome.expiry,first.expiry);
+    assert.equal((await readGrant("W".repeat(16),undefined,true)).profile,null);
+    assert.equal((await post("ack",{device,grant:welcome.grant})).status,200);
     const change = (action, value = "", uuid = crypto.randomUUID()) => post("change", { id, action, value, request: uuid }, auth);
     const replay = crypto.randomUUID();
     assert.equal((await change("extend", "30", replay)).status, 200);
@@ -108,6 +119,7 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     assert.equal((await readGrant(device)).state, "active");
     assert.equal((await change("transfer", next)).status, 200);
     assert.equal((await readGrant(device, "재등록 시도")).state, "transferred");
+    assert.equal((await readGrant(device, undefined, true)).profile,null);
     assert.equal((await readGrant(next)).expiry, first.expiry+30*86400000);
     await db.query("update public.delivery_license_accounts set expires_at = now()-interval '1 second' where id=$1",[id]);
     assert.equal((await readGrant(next)).state, "expired");
@@ -115,6 +127,14 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     assert.equal((await readGrant(next)).state, "active");
     const history = await (await post("history", { id }, auth)).json();
     assert.equal(history.length, 5);
+    assert.equal((await change("alias","월곶  택배")).status,200);
+    assert.deepEqual((await readGrant(next,undefined,true)).profile,{number:label,name:"월곶  택배"});
+    assert.equal((await change("expiry",String(Date.now()-2_000))).status,200);
+    const expiredHome = await readGrant(next,undefined,true);
+    assert.equal(expiredHome.state,"expired");
+    assert.deepEqual(expiredHome.profile,{number:label,name:"월곶  택배"});
+    assert.equal((await change("extend","5")).status,200);
+    assert.equal((await change("alias","가상 기사")).status,200);
 
     const preChange = (await (await post("overview", {query:"가상"},auth)).json()).rows[0];
     assert.equal((await change("extend","12")).status,200);

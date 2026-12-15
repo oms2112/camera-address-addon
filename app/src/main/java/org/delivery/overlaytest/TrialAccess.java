@@ -27,6 +27,7 @@ final class TrialAccess {
     private static volatile Snapshot trustedInProcess;
     private static Integer currentBoot;
     private static boolean inFlight;
+    private static boolean homeProfileRequested;
     private static long retryAt;
 
     private record Snapshot(String token,TrialGrant grant,long checkedAt,int boot) {}
@@ -71,6 +72,11 @@ final class TrialAccess {
     static long expiry(Context context) {
         var grant = snapshot(context).grant();
         return grant == null ? 0 : grant.expiry();
+    }
+
+    static TrialGrant.Profile profile(Context context) {
+        var grant = snapshot(context).grant();
+        return grant == null ? null : grant.profile();
     }
 
     static long now(Context context) {
@@ -121,9 +127,12 @@ final class TrialAccess {
         long elapsed = SystemClock.elapsedRealtime();
         var seen = snapshot(context);
         long age = age(context,seen);
-        if (!force && (elapsed < retryAt || age >= 0 && age < TrialGrant.RECHECK_MS
+        boolean needsHomeProfile = !homeProfileRequested && seen.grant() != null && seen.grant().profile() == null
+                && !"transferred".equals(seen.grant().state()) && !"unregistered".equals(seen.grant().state());
+        if (!force && (elapsed < retryAt || !needsHomeProfile && age >= 0 && age < TrialGrant.RECHECK_MS
                 && (seen.grant() == null || !"active".equals(seen.grant().state()) || seen.grant().active(age)))) return;
         inFlight = true;
+        homeProfileRequested = true;
         if (onResult != null) WAITING.add(onResult);
         Context app = context.getApplicationContext();
         EXECUTOR.execute(() -> {
@@ -191,7 +200,7 @@ final class TrialAccess {
         if (device.isEmpty()) return UNAVAILABLE;
         long started = SystemClock.elapsedRealtime();
         try {
-            var body = new JSONObject().put("device",device);
+            var body = new JSONObject().put("device",device).put("home_profile",true);
             if (alias != null) body.put("alias",alias);
             if (offlineCode != null) body.put("offline_code",offlineCode).put("use_assigned",assigned);
             var reply = post(offlineCode == null ? "check" : "migrate",body);
