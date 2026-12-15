@@ -73,10 +73,14 @@ final class DeliveryProgressStore {
         return false;
     }
 
-    boolean confirmServerFinal(DeliveryProgress.Day day,DeliveryProgress.ServerDeliveryWatch.Final completion,long now) {
+    boolean applyServerResult(DeliveryProgress.Day day,DeliveryProgress.ServerDeliveryWatch.Result result,long now) {
         try {
+            if (today(now) != day) return false;
             var candidate = DeliveryProgress.Day.read(day.date,day.json());
-            if (today(now) != day || !candidate.confirmServerFinal(completion.key(),completion.count(),now)) return false;
+            boolean changed = result.notice() == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED
+                    ? candidate.cancelScans(result.key(),result.before(),result.remaining(),now)
+                    : candidate.confirmServerFinal(result.key(),result.before(),now);
+            if (!changed) return false;
             writeDay(candidate);
             if (!saveError) { current = candidate; return true; }
         } catch (Exception failed) { saveError = true; }

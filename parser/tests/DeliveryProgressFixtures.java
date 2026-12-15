@@ -52,6 +52,7 @@ public final class DeliveryProgressFixtures {
         driverConfirmsDisappearingLastZoneOnce();
         driverCanConfirmSeveralParcelsFromTheLastHouse();
         serverToastClosesOnlyTheSelectedDisappearingZone();
+        scanCancelledToastChangesOnlyRemaining();
         durableSameZoneCompletionAcrossScreenVisits();
         visibleActionForTheLastOfSixteen();
         recordedThroughInterruptedProvider();
@@ -1399,12 +1400,12 @@ public final class DeliveryProgressFixtures {
 
     private static void serverToastClosesOnlyTheSelectedDisappearingZone() throws Exception {
         String receipt = "송장번호와 사진을 서버로 전송했습니다.";
-        check(DeliveryProgress.ServerDeliveryWatch.successMessage(List.of(receipt))
-                && DeliveryProgress.ServerDeliveryWatch.successMessage(List.of("송장번호와 사진을\n서버로 전송했습니다."))
-                && !DeliveryProgress.ServerDeliveryWatch.successMessage(List.of("전송 실패", "전송 완료", "안내: " + receipt)),
+        check(DeliveryProgress.ServerDeliveryWatch.notice(List.of(receipt)) == DeliveryProgress.ServerDeliveryWatch.Notice.SENT
+                && DeliveryProgress.ServerDeliveryWatch.notice(List.of("송장번호와 사진을\n서버로 전송했습니다.")) == DeliveryProgress.ServerDeliveryWatch.Notice.SENT
+                && DeliveryProgress.ServerDeliveryWatch.notice(List.of("전송 실패", "전송 완료", "안내: " + receipt)) == null,
                 "only the observed server receipt is accepted, including display line breaks");
-        check(DeliveryProgress.ServerDeliveryWatch.navigationOrCancellation("스캔 취소")
-                && !DeliveryProgress.ServerDeliveryWatch.navigationOrCancellation(receipt),
+        check(DeliveryProgress.ServerDeliveryWatch.cancellationControl("스캔 취소")
+                && !DeliveryProgress.ServerDeliveryWatch.cancellationControl(receipt),
                 "an explicit cancellation clears the armed receipt without matching success text");
         var before = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(2,80),B,z(63,63),C,z(67,67)),A,false);
         var after = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(63,63),C,z(67,67)),B,true);
@@ -1413,10 +1414,11 @@ public final class DeliveryProgressFixtures {
         var watcher = new DeliveryProgress.ServerDeliveryWatch();
         watcher.observe(before,0);
         watcher.observe(before,400);
-        watcher.received(500);
-        check(watcher.observe(after,700) == null && watcher.observe(after,1_100).equals(new DeliveryProgress.ServerDeliveryWatch.Final(A,2)),
+        watcher.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,500);
+        check(watcher.observe(after,700) == null && watcher.observe(after,1_100).equals(new DeliveryProgress.ServerDeliveryWatch.Result(A,2,0,DeliveryProgress.ServerDeliveryWatch.Notice.SENT)),
                 "server success plus one stable selected-card disappearance records both parcels");
-        watcher.received(1_200);
+        watcher.reset(); // The controller clears the result after the ledger write succeeds.
+        watcher.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,1_200);
         check(watcher.observe(after,1_300) == null && watcher.observe(after,1_700) == null,
                 "a repeated toast does not close the next selected card");
 
@@ -1425,21 +1427,21 @@ public final class DeliveryProgressFixtures {
         watcher.observe(before,400);
         watcher.observe(after,500);
         check(watcher.observe(after,900) == null,"disappearance alone is consistent with cancellation");
-        watcher.received(950);
-        check(watcher.observe(after,1_000).equals(new DeliveryProgress.ServerDeliveryWatch.Final(A,2)),
+        watcher.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,950);
+        check(watcher.observe(after,1_000).equals(new DeliveryProgress.ServerDeliveryWatch.Result(A,2,0,DeliveryProgress.ServerDeliveryWatch.Notice.SENT)),
                 "a receipt may arrive shortly after the confirmed card disappearance");
         for (var view : List.of(clipped,displaced)) {
             watcher.reset();
             watcher.observe(before,0);
             watcher.observe(before,400);
-            watcher.received(500);
+            watcher.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,500);
             watcher.observe(view,700);
             check(watcher.observe(view,1_100) == null,"a clipped strip or new neighboring card rules out automatic completion");
         }
         watcher.reset();
         watcher.observe(before,0);
         watcher.observe(before,400);
-        watcher.received(500);
+        watcher.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,500);
         watcher.reset();
         watcher.observe(after,700);
         check(watcher.observe(after,1_100) == null,"a navigation interruption clears the receipt and baseline");
@@ -1456,6 +1458,92 @@ public final class DeliveryProgressFixtures {
         check(day.serverConfirmed(A) && day.driverConfirmedCount() == 0 && day.metrics(START+3*M,false).completed() == 80
                 && day.zone(A).remaining() == 0 && !day.confirmServerFinal(A,2,START+4*M),
                 "the server completion survives restart and is counted exactly once despite a stale card navigation");
+    }
+
+    private static void scanCancelledToastChangesOnlyRemaining() throws Exception {
+        var cancelled = DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED;
+        var sent = DeliveryProgress.ServerDeliveryWatch.Notice.SENT;
+        check(DeliveryProgress.ServerDeliveryWatch.notice(List.of("스캔정보가 취소되었습니다.")) == cancelled
+                && DeliveryProgress.ServerDeliveryWatch.notice(List.of("스캔정보가\n취소되었습니다")) == cancelled
+                && DeliveryProgress.ServerDeliveryWatch.notice(List.of("스캔 취소", "안내: 스캔정보가 취소되었습니다.")) == null,
+                "only the observed scan cancellation receipt identifies a cancellation");
+        var before = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(64,65),B,z(67,67)),A,true);
+        var retained = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(63,65),B,z(67,67)),A,true);
+        var missing = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(67,67)),B,true);
+        var watcher = new DeliveryProgress.ServerDeliveryWatch();
+        for (var next : List.of(retained,missing)) {
+            for (boolean toastFirst : List.of(true,false)) {
+                watcher.reset();
+                watcher.observe(before,0);
+                watcher.observe(before,400);
+                watcher.received(sent,450);
+                watcher.clearNotice(); // Clicking a delete control invalidates the earlier server receipt.
+                if (toastFirst) watcher.received(cancelled,500);
+                check(watcher.observe(next,600) == null && watcher.settling(600),"wait for the new card reading to settle");
+                if (!toastFirst) {
+                    check(watcher.observe(next,1_000) == null,"the card change alone is not proof of cancellation");
+                    watcher.received(cancelled,1_050);
+                }
+                watcher.received(sent,1_075);
+                check(watcher.observe(next,1_100).equals(new DeliveryProgress.ServerDeliveryWatch.Result(
+                        A,64,next == retained ? 63 : 0,cancelled)),
+                        "a cancellation toast can arrive on either side of a retained or missing card");
+            }
+        }
+        watcher.reset();
+        watcher.observe(before,0);
+        watcher.observe(before,400);
+        watcher.received(cancelled,500);
+        check(watcher.observe(before,900) == null && !watcher.settling(900),
+                "a cancellation with a card still present at the same quantity leaves it open");
+        var moved = new DeliveryProgress.ServerDeliveryWatch.Frame(missing.cards(),B,false);
+        watcher.observe(moved,1_000);
+        check(watcher.observe(moved,1_400) == null,"a clipped row cannot establish that a card was removed");
+        watcher.reset();
+        watcher.observe(before,0);
+        watcher.observe(before,400);
+        watcher.observe(retained,500);
+        check(watcher.observe(retained,900) == null && watcher.settling(900)
+                && watcher.observe(retained,1_700) == null && !watcher.settling(1_700),
+                "an ordinary decrease waits briefly for a result toast and can then be recorded as before");
+
+        var active = day();
+        var ordinary = new DeliveryProgress.Watch();
+        stable(ordinary,active,sample(true,Map.of(A,z(65,65),B,z(67,67))),0);
+        stable(ordinary,active,sample(true,before.cards()),1);
+        active.rememberNames(Map.of(A,"가상 구역"));
+        active.setSweepSnapshot(new DeliveryZoneSweep.Result(before.cards(),true),true);
+        var metrics = active.metrics(START+2*M,false);
+        check(active.cancelScans(A,64,63,START+2*M) && !active.cancelScans(A,64,63,START+2*M)
+                && active.zone(A).remaining() == 63 && !active.discardedLast(A)
+                && active.zone(B).remaining() == 67 && active.lastBannerRemaining() == 130
+                && active.metrics(START+2*M,false).equals(metrics),
+                "cancel changes remaining in the still-open zone and its sweep, but never increments the journal");
+        active = DeliveryProgress.Day.read(active.date,active.json());
+        stable(ordinary,active,sample(true,retained.cards()),3);
+        check(active.metrics(START+3*M,false).equals(metrics),"reloading the cancellation reading cannot count it as a delivery");
+        stable(ordinary,active,sample(true,Map.of(A,z(62,65),B,z(67,67))),4);
+        check(active.metrics(START+4*M,false).completed() == metrics.completed()+1,
+                "the next real decrease in the retained zone is still counted");
+        var actual = active.metrics(START+4*M,false);
+        check(active.cancelScans(A,62,0,START+5*M) && active.discardedLast(A) && active.lastBannerRemaining() == 67
+                && active.metrics(START+5*M,false).equals(actual),"a confirmed missing scan removes only that zone's remaining load");
+
+        var completed = day();
+        var direct = new DeliveryProgress.Watch();
+        completed.setManualDeparture(1);
+        stable(direct,completed,route(1,1),0);
+        stable(direct,completed,route(0,1),1);
+        var original = completed.metrics(START+2*M,false);
+        completed.observeAdditional(Map.of(B,z(3,null)),false);
+        check(completed.cancelScans(B,3,2,START+3*M) && completed.additionalRemaining() == 2
+                && completed.savedCompletion(START+3*M) == null && completed.metrics(START+3*M,false).equals(original),
+                "partially cancelling post-delivery scans keeps the other scans open");
+        completed = DeliveryProgress.Day.read(completed.date,completed.json());
+        check(completed.cancelScans(B,2,0,START+4*M) && !completed.cancelScans(B,2,0,START+4*M)
+                && completed.metrics(START+4*M,false).equals(original) && completed.lastBannerRemaining() == 0
+                && DeliveryProgressText.hideCompletedBanner(true,completed,START+4*M),
+                "cancelling the final temporary scan restores the saved completion and banner preference");
     }
 
     private static void recordedThroughInterruptedProvider() throws Exception {

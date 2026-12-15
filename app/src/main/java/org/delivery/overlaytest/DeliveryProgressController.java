@@ -210,10 +210,14 @@ final class DeliveryProgressController {
     }
 
     void onDeliveryClick(AccessibilityEvent event) {
-        if (event.getWindowId() == currentWindow
-                && (event.getText().stream().anyMatch(DeliveryProgress.ServerDeliveryWatch::navigationOrCancellation)
-                    || DeliveryProgress.ServerDeliveryWatch.navigationOrCancellation(event.getContentDescription())))
-            serverWatch.reset();
+        if (event.getWindowId() == currentWindow) {
+            if (event.getText().stream().anyMatch(DeliveryProgress.ServerDeliveryWatch::backControl)
+                    || DeliveryProgress.ServerDeliveryWatch.backControl(event.getContentDescription()))
+                serverWatch.reset();
+            else if (event.getText().stream().anyMatch(DeliveryProgress.ServerDeliveryWatch::cancellationControl)
+                    || DeliveryProgress.ServerDeliveryWatch.cancellationControl(event.getContentDescription()))
+                serverWatch.clearNotice();
+        }
         if (event.getWindowId() == currentWindow && isDeliveryFilterEvent(event)) {
             awaitingDefaultFilter = true;
             filterChangedAt = SystemClock.elapsedRealtime();
@@ -244,11 +248,13 @@ final class DeliveryProgressController {
         CharSequence source = event.getClassName();
         long eventTime = event.getEventTime();
         if (!deliveryPage || awaitingDefaultFilter || sweep != null || manualScan != null || eventTime <= lastServerToastEvent
-                || SystemClock.uptimeMillis()-eventTime > 3_000 || source == null || !"android.widget.Toast".contentEquals(source)
-                || !DeliveryProgress.ServerDeliveryWatch.successMessage(event.getText())) return;
+                || SystemClock.uptimeMillis()-eventTime > 3_000 || source == null || !"android.widget.Toast".contentEquals(source)) return;
+        var notice = DeliveryProgress.ServerDeliveryWatch.notice(event.getText());
+        if (notice == null) return;
         lastServerToastEvent = eventTime;
-        serverWatch.received(SystemClock.elapsedRealtime());
-        completionDiagnostic("스마일마스터 서버 전송 성공 알림 수신");
+        serverWatch.received(notice,SystemClock.elapsedRealtime());
+        completionDiagnostic(notice == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED
+                ? "스마일마스터 스캔정보 취소 알림 수신" : "스마일마스터 서버 전송 성공 알림 수신");
         service.requestDeliveryRead();
     }
 
@@ -741,6 +747,32 @@ final class DeliveryProgressController {
             var currentCards = new LinkedHashMap<>(keys);
             if (followup) currentCards.entrySet().removeIf(e -> e.getValue().remaining() == 0
                     && "기타".equals(names.get(e.getKey())));
+            if (compareSameZone && !reader.missingNodes
+                    && DeliveryProgressReader.defaultFilterVisible(tree,viewport,reading,band)) {
+                var frame = new DeliveryProgress.ServerDeliveryWatch.Frame(keys,selections == 1 ? selectedKey : null,
+                        DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading),reading.clippedCards().isEmpty());
+                var serverResult = serverWatch.observe(frame,uptime);
+                boolean cancelled = serverResult != null
+                        && serverResult.notice() == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED;
+                if (serverResult != null && (!followup || cancelled)) {
+                    if (store.applyServerResult(day,serverResult,now)) {
+                        serverWatch.reset();
+                        watch.suspend();
+                        var saved = store.today(now);
+                        lastRefresh = saved.currentSweep(saved.sweepSnapshot());
+                        if (cancelled) {
+                            completionDiagnostic("스캔 취소 확인 · " + serverResult.before() + "→" + serverResult.remaining()
+                                    + "건 · 완료 추가 없음");
+                        } else completionDiagnostic("서버 전송 및 구역 카드 사라짐 확인 · 완료 +"
+                                + DeliveryProgressText.orders(serverResult.before()));
+                        service.requestDeliveryRead();
+                        return;
+                    }
+                    // A matched cancellation must reach the store before the normal decrease can be counted.
+                    if (store.saveError() || cancelled) return;
+                }
+                if (serverWatch.settling(uptime)) return;
+            } else serverWatch.reset();
             if (compareSameZone && !followup && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 String before = watch.precheck(day,sample);
                 if (!before.isEmpty()) completionDiagnostic("접근성 판독 · " + before);
@@ -764,19 +796,6 @@ final class DeliveryProgressController {
                 store.save(day);
                 pendingLedgerSave = store.saveError();
             }
-            if (!followup && compareSameZone && reading.clippedCards().isEmpty()
-                    && DeliveryProgressReader.defaultFilterVisible(tree,viewport,reading,band)) {
-                var frame = new DeliveryProgress.ServerDeliveryWatch.Frame(keys,selections == 1 ? selectedKey : null,
-                        DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading));
-                var completion = serverWatch.observe(frame,uptime);
-                if (completion != null && store.confirmServerFinal(day,completion,now)) {
-                    var saved = store.today(now);
-                    lastRefresh = saved.currentSweep(saved.sweepSnapshot());
-                    completionDiagnostic("서버 전송 및 구역 카드 사라짐 확인 · 완료 +" + DeliveryProgressText.orders(completion.count()));
-                    service.requestDeliveryRead();
-                    return;
-                }
-            } else serverWatch.reset();
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 if (result.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DISAPPEARED_UNVERIFIED)
                     completionDiagnostic("카드 사라짐 · 해당 구역 직접 판독 없음 · 완료 제외");

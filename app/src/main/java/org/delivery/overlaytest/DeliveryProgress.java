@@ -76,96 +76,123 @@ final class DeliveryProgress {
     static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
     static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
 
-    /** Correlates a server success toast with one disappearing selected zone in the same card row. */
+    /** Pairs an explicit result with an isolated change to the selected zone. */
     static final class ServerDeliveryWatch {
         private static final long WINDOW_MS = 8_000;
-        record Frame(Map<String,Zone> cards,String selected,boolean completeRow) {
+        static final long RESULT_SETTLE_MS = 1_200;
+        enum Notice { SENT, SCAN_CANCELLED }
+        record Frame(Map<String,Zone> cards,String selected,boolean completeRow,boolean unclipped) {
             Frame { cards = Map.copyOf(cards); }
+            Frame(Map<String,Zone> cards,String selected,boolean completeRow) { this(cards,selected,completeRow,true); }
             Map<String,Zone> positive() {
                 var result = new LinkedHashMap<String,Zone>();
                 cards.forEach((key,zone) -> { if (zone.remaining() > 0) result.put(key,zone); });
                 return result;
             }
         }
-        record Final(String key,int count) {}
-        private Frame pending, before, disappearance;
-        private long pendingAt, beforeAt, disappearedAt, toastAt;
+        record Result(String key,int before,int remaining,Notice notice) {}
+        private record Transition(String key,int before,int remaining) {}
+        private Frame pending, before;
+        private long pendingAt, beforeAt, toastAt;
         private String toastKey;
-        private Final last;
+        private Notice toast;
+        private Transition change;
 
-        static boolean successMessage(List<CharSequence> texts) {
+        static Notice notice(List<CharSequence> texts) {
             for (CharSequence text : texts) {
                 if (text == null) continue;
                 String value = text.toString().replaceAll("[\\s\\p{Z}]+", "");
-                if (value.equals("송장번호와사진을서버로전송했습니다.") || value.equals("송장번호와사진을서버로전송했습니다")) return true;
+                if (value.endsWith(".")) value = value.substring(0,value.length()-1);
+                switch (value) {
+                    case "송장번호와사진을서버로전송했습니다": return Notice.SENT;
+                    case "스캔정보가취소되었습니다": return Notice.SCAN_CANCELLED;
+                }
             }
-            return false;
+            return null;
         }
 
-        static boolean navigationOrCancellation(CharSequence label) {
+        static boolean cancellationControl(CharSequence label) {
             if (label == null) return false;
             return switch (label.toString().replaceAll("[\\s\\p{Z}]+", "")) {
-                case "취소", "삭제", "삭제하기", "삭제확인", "스캔취소", "배송취소", "완료취소", "뒤로", "뒤로가기" -> true;
+                case "취소", "삭제", "삭제하기", "삭제확인", "스캔취소", "배송취소", "완료취소" -> true;
                 default -> false;
             };
         }
 
-        void reset() {
-            pending = before = disappearance = null;
-            last = null;
-            toastKey = null;
+        static boolean backControl(CharSequence label) {
+            if (label == null) return false;
+            String value = label.toString().replaceAll("[\\s\\p{Z}]+", "");
+            return value.equals("뒤로") || value.equals("뒤로가기");
         }
 
-        void received(long uptime) {
-            expire(uptime);
-            toastKey = last != null ? last.key() : before == null ? null : before.selected();
+        void clearNotice() {
+            toastKey = null;
+            toast = null;
+        }
+
+        void reset() {
+            pending = before = null;
+            change = null;
+            clearNotice();
+        }
+
+        void received(Notice notice,long uptime) {
+            if (notice == Notice.SENT && change != null && toast == Notice.SCAN_CANCELLED
+                    && change.key().equals(toastKey) && toastAt >= pendingAt-3_000 && uptime-toastAt <= WINDOW_MS) return;
+            toastKey = before == null || uptime-beforeAt > WINDOW_MS ? null : before.selected();
+            toast = notice;
             toastAt = uptime;
         }
 
-        Final observe(Frame frame,long uptime) {
-            expire(uptime);
+        Result observe(Frame frame,long uptime) {
+            if (before != null && uptime-beforeAt > WINDOW_MS) {
+                before = null;
+                change = null;
+                clearNotice();
+            }
             if (!frame.equals(pending)) {
+                if (change != null) clearNotice();
                 pending = frame;
                 pendingAt = uptime;
-                return null;
+                change = transition(frame);
             }
-            if (uptime-pendingAt < STABILITY_MS) return null;
-            if (disappearance != null && !frame.equals(disappearance)) {
-                last = null;
-                disappearance = null;
-                toastKey = null;
-            }
-            if (before != null && frame.completeRow() && !frame.cards().containsKey(before.selected())) {
-                var others = before.positive();
-                var removed = others.remove(before.selected());
-                if (removed != null && others.equals(frame.positive())) {
-                    last = new Final(before.selected(),removed.remaining());
-                    disappearance = frame;
-                    disappearedAt = uptime;
-                    before = null;
+            long age = uptime-pendingAt;
+            if (age < STABILITY_MS) return null;
+            if (change != null) {
+                if (change.key().equals(toastKey) && (toast == Notice.SCAN_CANCELLED
+                        || toast == Notice.SENT && change.remaining() == 0)
+                        && (toastAt >= pendingAt || pendingAt-toastAt <= (toast == Notice.SCAN_CANCELLED ? 3_000 : WINDOW_MS))) {
+                    return new Result(change.key(),change.before(),change.remaining(),toast);
                 }
+                if (change.remaining() == 0 || age < RESULT_SETTLE_MS) return null;
+                change = null;
             }
-            if (last != null) {
-                if (!last.key().equals(toastKey)) return null;
-                Final result = last;
-                reset();
-                return result;
-            }
-            if (before != null && (!Objects.equals(before.selected(),frame.selected())
-                    || !before.positive().equals(frame.positive()))) toastKey = null;
+            if (before != null && !before.equals(frame)) clearNotice();
             Zone selected = frame.selected() == null ? null : frame.cards().get(frame.selected());
             before = selected != null && selected.remaining() > 0 ? frame : null;
             beforeAt = uptime;
             return null;
         }
 
-        private void expire(long uptime) {
-            if (before != null && uptime-beforeAt > WINDOW_MS) before = null;
-            if (toastKey != null && uptime-toastAt > WINDOW_MS) toastKey = null;
-            if (last != null && uptime-disappearedAt > WINDOW_MS) {
-                last = null;
-                disappearance = null;
+        boolean settling(long uptime) {
+            return change != null && (uptime-pendingAt < STABILITY_MS
+                    || change.remaining() > 0 && uptime-pendingAt < RESULT_SETTLE_MS);
+        }
+
+        private Transition transition(Frame frame) {
+            if (before == null) return null;
+            String key = before.selected();
+            var others = before.positive();
+            Zone previous = others.remove(key);
+            var nextOthers = frame.positive();
+            Zone next = nextOthers.remove(key);
+            if (previous == null || !others.equals(nextOthers)) return null;
+            if (next == null) {
+                return before.unclipped() && frame.completeRow() && !frame.cards().containsKey(key)
+                        ? new Transition(key,previous.remaining(),0) : null;
             }
+            return key.equals(frame.selected()) && next.remaining() < previous.remaining()
+                    ? new Transition(key,previous.remaining(),next.remaining()) : null;
         }
     }
 
@@ -701,19 +728,49 @@ final class DeliveryProgress {
         boolean discardLast(String key,long now) {
             if (!date(now).equals(date) || !canConfirmLast(key)) return false;
             var old = zones.get(key);
-            int count = old.remaining();
-            var zero = new Zone(0,old.initial() == null ? null : old.initial()-count);
-            zones.put(key,zero);
-            comparedZones.put(key,zero);
-            discardedLast.add(key);
+            cancelOrdinaryScans(key,old,0);
+            return true;
+        }
+
+        boolean cancelScans(String key,int previous,int remaining,long now) {
+            if (!date(now).equals(date) || remaining < 0 || previous <= remaining) return false;
+            int count = previous-remaining;
+            if (followupMode()) {
+                var pending = additional.get(key);
+                if (pending == null || pending.remaining() != previous) return false;
+                int unresolved = pending.unresolved()-count;
+                if (unresolved == 0) {
+                    additional.remove(key);
+                    if (!zones.containsKey(key)) zoneNames.remove(key);
+                } else additional.put(key,new Additional(unresolved,remaining));
+                return true;
+            }
+            var old = zones.get(key);
+            var compared = comparedZones.get(key);
+            if (old == null || old.remaining() != previous || closedZone(key)
+                    || compared != null && compared.remaining() < previous) return false;
+            cancelOrdinaryScans(key,old,remaining);
+            return true;
+        }
+
+        private void cancelOrdinaryScans(String key,Zone old,int remaining) {
+            int count = old.remaining()-remaining;
+            Integer initial = old.initial();
+            if (initial != null && remaining == 0) initial -= count;
+            var updated = new Zone(remaining,initial);
+            zones.put(key,updated);
+            comparedZones.put(key,updated);
+            if (remaining == 0) discardedLast.add(key);
             var start = routeStarts.get(key);
             if (start != null) {
                 if (start.count() <= count) routeStarts.remove(key);
-                else routeStarts.put(key,new RouteStart(start.count()-count,start.fromSweep(),start.referenceOnly(),start.capturedAfterFirst()));
+                else routeStarts.put(key,new RouteStart(Math.max(remaining,start.count()-count),
+                        start.fromSweep(),start.referenceOnly(),start.capturedAfterFirst()));
             }
             forgetLastVisibleCount(key,count);
+            if (remaining > 0 && sweepSnapshot != null && sweepSnapshot.zones().containsKey(key))
+                sweepSnapshot = sweepSnapshot.visibleUpdate(Map.of(key,updated));
             if (routeProgress(Map.of()).complete()) finished = true;
-            return true;
         }
 
         boolean discardedLast(String key) { return discardedLast.contains(key); }
