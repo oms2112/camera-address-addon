@@ -35,6 +35,8 @@ public final class DeliveryProgressFixtures {
         stagedProgressDesignUsesActualZoneStarts();
         progressSurvivesClippedCardsAndPartialRepeatScans();
         expandedBannerEstimatesFinishWithOffscreenCards();
+        batchDeliveryFromAnOffscreenSweepZone();
+        displayedProgressUsesRecordedCompletions();
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
         followupScanCancellationDoesNotInventDelivery();
@@ -781,6 +783,54 @@ public final class DeliveryProgressFixtures {
                 "an outside snapshot does not present a forecast recalculated from the current clock");
         check(day.pause(now+M) && DeliveryProgressText.overview(day,visible,false,false,visible,true,A,now+2*M).eta().isEmpty(),
                 "a paused delivery hides the forecast even when its remaining count and prior pace are known");
+    }
+
+    private static void batchDeliveryFromAnOffscreenSweepZone() throws Exception {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var opening = Map.of(A,z(57,null),B,z(52,null));
+        var sweep = new DeliveryZoneSweep.Result(opening,true);
+        day.refreshRemaining(opening);
+        day.rememberSweepStarts(sweep);
+        day.setSweepSnapshot(sweep,true);
+        watch.seedVerifiedViewport(day,sample(false,Map.of(B,z(52,null))));
+        check(day.metrics(START,false).completed() == 0 && day.comparedZone(A).remaining() == 57,
+                "the settled offscreen card is a baseline while the sweep itself creates no completions");
+
+        var first = sample(false,Map.of(A,z(47,null)));
+        stable(watch,day,first,1);
+        check(day.metrics(START+M,false).completed() == 10,
+                "the first ten-parcel drop is recorded from the offscreen sweep baseline");
+        var restored = DeliveryProgress.Day.read(day.date,day.json());
+        watch = new DeliveryProgress.Watch();
+        var second = sample(false,Map.of(A,z(38,null)));
+        stable(watch,restored,second,3);
+        stable(watch,restored,first,4);
+        stable(watch,restored,second,5);
+        check(restored.metrics(START+5*M,false).completed() == 19 && restored.comparedZone(A).remaining() == 38,
+                "another nine parcels after restart raise the ledger to nineteen once, including after a stale redraw");
+    }
+
+    private static void displayedProgressUsesRecordedCompletions() {
+        String d = "d".repeat(64), e = "e".repeat(64), f = "f".repeat(64);
+        var opening = Map.of(A,z(57,null),B,z(52,null),C,z(8,null),d,z(80,null),e,z(63,null),f,z(67,null));
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,sample(false,opening),0);
+        day.rememberNames(Map.of(A,"가상 구역"));
+        stable(watch,day,sample(false,Map.of(A,z(25,null))),1);
+        var later = sample(false,Map.of(A,z(5,null)));
+        long now = START+2*M;
+        watch.observe(day,later,now,now,false);
+        watch.observe(day,later,now+500,now+500,false);
+        var counted = DeliveryManualZoneScan.refreshKnown(new DeliveryZoneSweep.Result(opening,false),later.zones()).zones();
+        var panel = DeliveryProgressText.overview(day,counted,false,false,later.zones(),true,A,now+500);
+        check(panel.panel().headline().equals("32 / 327건 완료") && panel.panel().percent().equals("~9.7%")
+                && panel.panel().detail().contains("남은 275건")
+                && panel.panel().detail().contains("잔여 감소 52건 · 완료 기록 32건")
+                && panel.rows().get(0).progressStatus().contains("32 / 57건 완료 · 잔여 감소 52건")
+                && day.metrics(now+500,false).completed() == 32,
+                "the banner, row and ledger agree on confirmed completions even when the residual fell by fifty-two");
     }
 
     private static void savedTodayCompletionRestoresWithoutAnotherRead() throws Exception {

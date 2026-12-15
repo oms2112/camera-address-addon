@@ -45,9 +45,9 @@ final class DeliveryProgress {
     record SpeedSample(long completed, long workMs) {}
     record Scope(int areaCount, long remaining, Long initial, boolean entire) {}
     record RouteStart(int count,boolean fromSweep,boolean referenceOnly,boolean capturedAfterFirst) {}
-    record RouteProgress(long total,long remaining,boolean entire,boolean referenceOnly,boolean complete) {
-        long completed() { return Math.max(0,total-remaining); }
-        Double fraction() { return total <= 0 || remaining > total ? null : (double)completed()/total; }
+    record RouteProgress(long total,long remaining,long completed,boolean entire,boolean referenceOnly,boolean complete) {
+        long remainingDecrease() { return Math.max(0,total-remaining); }
+        Double fraction() { return total <= 0 || remaining > total || completed > total ? null : (double)completed/total; }
     }
     record SavedCompletion(long count,boolean referenceOnly) {}
     record Additional(int unresolved,int remaining) {
@@ -437,7 +437,9 @@ final class DeliveryProgress {
             for (var entry : result.zones().entrySet())
                 changed |= rememberRouteStart(entry.getKey(),entry.getValue(),true);
             if (result.entire() && result.remaining() > 0) changed |= coverRoute(result.zones().keySet());
-            return changed;
+            // Each sweep entry was read from a settled card. It can establish a missing baseline
+            // before a batch is delivered in a zone that is outside the final viewport.
+            return seedComparison(result.zones()) | changed;
         }
 
         RouteProgress routeProgress(Map<String,Zone> scopedCounts) {
@@ -462,8 +464,10 @@ final class DeliveryProgress {
                 allDirectlyZero &= zone.remaining() == 0 && compared != null && compared.remaining() == 0;
             }
             boolean initialAgrees = entire && initialDeparture != null && initialDeparture.longValue() == total;
-            if (countsMissing) return new RouteProgress(0,remaining,false,true,false);
-            return new RouteProgress(total,remaining,entire,late || reference && !initialAgrees,
+            long completed = changes.stream().filter(change -> keys.contains(change.key()))
+                    .mapToLong(Change::count).sum();
+            if (countsMissing) return new RouteProgress(0,remaining,completed,false,true,false);
+            return new RouteProgress(total,remaining,completed,entire,late || reference && !initialAgrees,
                     entire && total > 0 && allDirectlyZero && hasFirstDelivery());
         }
 
@@ -484,8 +488,7 @@ final class DeliveryProgress {
         private SavedCompletion originalCompletion() {
             if (changes.isEmpty()) return null;
             var route = routeProgress(Map.of());
-            if (route.complete()) return new SavedCompletion(discardedLast.isEmpty() ? route.total()+additionalCompleted
-                    : changes.stream().mapToLong(Change::count).sum(),route.referenceOnly());
+            if (route.complete()) return new SavedCompletion(changes.stream().mapToLong(Change::count).sum(),route.referenceOnly());
             if (hasOriginalRemaining()) return null;
             Integer initial = departure().count();
             boolean exactEligible = !partial && !beganAfterDeletion && initial != null && initial > 0;
@@ -565,6 +568,11 @@ final class DeliveryProgress {
         }
 
         Map<String,String> zoneNames() { return Collections.unmodifiableMap(zoneNames); }
+        Map<String,Long> completedByZone() {
+            var counts = new LinkedHashMap<String,Long>();
+            for (var change : changes) counts.merge(change.key(),(long)change.count(),Long::sum);
+            return counts;
+        }
         boolean driverConfirmed(String key) { return driverClosed.contains(key); }
         long driverConfirmedCount() { return driverClosed.size(); }
         long lastDriverConfirmation() {

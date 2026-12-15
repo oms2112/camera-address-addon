@@ -26,7 +26,8 @@ final class DeliveryProgressText {
     }
 
     record ZoneRow(String key,String name,int remaining,boolean selected,boolean lastKnown,boolean canConfirm,
-                   boolean driverConfirmed,boolean reviewDeferred,Integer routeTotal,boolean routeDone,int additionalReview) {
+                   boolean driverConfirmed,boolean reviewDeferred,Integer routeTotal,long completed,
+                   boolean routeDone,int additionalReview) {
         String status() {
             if (driverConfirmed) return "완료 · 기사 확인";
             return (lastKnown ? "마지막 확인 " : "남은 ") + orders(remaining)
@@ -34,10 +35,12 @@ final class DeliveryProgressText {
         }
         String progressStatus() {
             if (additionalReview > 0) return status() + " · 배송/취소 확인 필요";
-            if (routeTotal == null || remaining > routeTotal) return status();
-            String progress = completionCount(routeTotal-remaining,routeTotal);
+            if (routeTotal == null || remaining > routeTotal || completed > routeTotal)
+                return completed > 0 ? orders(completed) + " 완료 기록 · " + status() : status();
+            String progress = completionCount(completed,routeTotal);
             if (driverConfirmed) return progress + " · 기사 확인";
             if (lastKnown && !routeDone) progress += " · 마지막 확인";
+            if (routeTotal-remaining != completed) progress += " · 잔여 감소 " + orders(routeTotal-remaining);
             return reviewDeferred ? progress + "\n구역 판독 대기" : progress;
         }
     }
@@ -65,6 +68,7 @@ final class DeliveryProgressText {
         order.addAll(counted.keySet());
         order.addAll(day.zoneNames().keySet());
         var rows = new ArrayList<ZoneRow>();
+        var completedByZone = day.completedByZone();
         for (String key : order) {
             if (day.discardedLast(key)) continue;
             var name = day.zoneNames().get(key);
@@ -78,7 +82,7 @@ final class DeliveryProgressText {
                     !visible || !readable || observed.get(key).remaining() != zone.remaining(),
                     !snapshotOnly && readable && !visible && day.canConfirmLast(key),day.driverConfirmed(key),
                     !snapshotOnly && !readable && !visible && day.canConfirmLast(key),initial == null ? null : initial.count(),
-                    zone.remaining() == 0 && compared != null && compared.remaining() == 0,0));
+                    completedByZone.getOrDefault(key,0L),zone.remaining() == 0 && compared != null && compared.remaining() == 0,0));
         }
         Long countedRemaining = counted.isEmpty() ? day.lastBannerRemaining()
                 : Long.valueOf(counted.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum());
@@ -120,7 +124,7 @@ final class DeliveryProgressText {
             boolean visible = card != null && card.remaining() == load.remaining();
             int review = readable && (card == null || visible) ? load.toReview(card == null) : 0;
             rows.add(new ZoneRow(key,day.zoneNames().getOrDefault(key,"추가 구역"),load.remaining(),
-                    readable && visible && key.equals(selected),!readable || !visible,review > 0,false,false,null,false,review));
+                    readable && visible && key.equals(selected),!readable || !visible,review > 0,false,false,null,0,false,review));
         }
         String amount = "남은 " + orders(day.additionalRemaining());
         String scope = (rows.stream().anyMatch(ZoneRow::lastKnown) ? "마지막 확인 · " : "") + "확인한 추가 구역 기준";
@@ -159,9 +163,12 @@ final class DeliveryProgressText {
         String scope = !latest ? "마지막 확인" : "";
         if (!progress.entire()) scope += (scope.isEmpty() ? "" : " · ") + "확인한 구역 기준";
         if (progress.referenceOnly()) scope += (scope.isEmpty() ? "" : " · ") + "최초 확인 기준";
-        String headline = progress.total() == 0 ? amount : completionCount(progress.completed(),progress.total());
+        String headline = progress.total() == 0 ? amount : progress.completed() > progress.total()
+                ? orders(progress.completed()) + " 완료 기록" : completionCount(progress.completed(),progress.total());
         String remaining = progress.total() == 0 ? amount : "남은 " + orders(progress.remaining());
         if (!etaLine.isEmpty()) remaining += " · " + etaLine;
+        if (progress.total() > 0 && progress.remainingDecrease() != progress.completed())
+            remaining += "\n잔여 감소 " + orders(progress.remainingDecrease()) + " · 완료 기록 " + orders(progress.completed());
         return new Panel(panelPercent(progress),panelFraction(progress),headline,
                 day.paused() ? "일시정지 · " + speed : speed,remaining,scope,false);
     }
