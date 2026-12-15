@@ -14,6 +14,8 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -269,17 +271,19 @@ public final class OnlineAdminActivity extends Activity {
         var scroll = new ScrollView(this);
         scroll.addView(content);
         var popup = new AlertDialog.Builder(this).setTitle(member.optString("alias")).setView(scroll)
-                .setNegativeButton("닫기",null).show();
+                .setNegativeButton("닫기",null).create();
         Runnable history = () -> { popup.dismiss(); history(id); };
         Runnable reissue = () -> { popup.dismiss(); confirmChange(member,"reissue","",System.currentTimeMillis()+5*DAY); };
         if (member.optString("state").equals("deleted")) {
             actionRow(content,"5일 체험 재발급",true,view -> reissue.run(),"변경 이력",false,view -> history.run());
+            popup.show();
             return;
         }
 
         var days = field(content,"연장·차감 일수",InputType.TYPE_CLASS_NUMBER);
         days.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
         days.setText("30");
+        days.setSelectAllOnFocus(true);
         actionRow(content,"+5일",false,view -> days.setText("5"),"+30일",false,view -> days.setText("30"));
         actionRow(content,"+90일",false,view -> days.setText("90"),"+365일",false,view -> days.setText("365"));
         actionRow(content,"기간 연장",true,view -> periodDays(popup,member,days,true),
@@ -297,6 +301,13 @@ public final class OnlineAdminActivity extends Activity {
         actionRow(content,"5일 체험 재발급",false,view -> reissue.run(),
                 "사용자 삭제",false,view -> { popup.dismiss(); confirmChange(member,"delete","",currentExpiry); });
         button(content,"변경 이력",false,view -> history.run());
+
+        // AlertDialog checks for text editors when it first installs the custom view.
+        scroll.setFocusableInTouchMode(true);
+        scroll.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        popup.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        popup.show();
     }
 
     private void periodDays(AlertDialog popup,JSONObject member,EditText field,boolean extend) {
