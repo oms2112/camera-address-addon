@@ -37,7 +37,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Separate administrator APK. Only the public project URL is retained between sessions. */
+/** Separate administrator APK. Authentication and refreshes share one worker across screen recreation. */
 public final class OnlineAdminActivity extends Activity {
     private static final int BACKGROUND = 0xfff7f8fa, BORDER = 0xffe5e7eb, INK = 0xff152634;
     private static final int MUTED = 0xff5d6877, RED = 0xffc8202c, GREEN = 0xff15803d, WHITE = Color.WHITE;
@@ -45,7 +45,7 @@ public final class OnlineAdminActivity extends Activity {
     private static final int PAGE = 30;
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy. M. d. HH:mm",Locale.KOREAN)
             .withZone(ZoneId.of("Asia/Seoul"));
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private final Map<Change,String> pending = new HashMap<>();
     private record Change(long id,String operation,String value) {}
     private LinearLayout layout, overview;
@@ -53,6 +53,7 @@ public final class OnlineAdminActivity extends Activity {
     private EditText query;
     private Button previous, next;
     private AdminClient client;
+    private AdminSessionStore sessions;
     private String origin, searchQuery = "";
     private int offset;
     private boolean busy;
@@ -64,7 +65,13 @@ public final class OnlineAdminActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
                 | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         origin = getPreferences(MODE_PRIVATE).getString("projectOrigin",BuildConfig.ADMIN_ORIGIN);
-        loginScreen("");
+        sessions = new AdminSessionStore(this);
+        if (sessions.hasSession() && BuildConfig.ADMIN_ORIGIN.equals(origin)
+                && !BuildConfig.ADMIN_PUBLISHABLE_KEY.isEmpty()) {
+            restoreScreen();
+        } else {
+            loginScreen("");
+        }
     }
 
     private void page() {
@@ -98,25 +105,52 @@ public final class OnlineAdminActivity extends Activity {
             String secret = password.getText().toString();
             if (target == null) { project.setError("https://프로젝트.supabase.co 형태로 입력해 주세요."); return; }
             if (account.isEmpty() || secret.isEmpty()) { message("관리자 이메일과 비밀번호를 입력해 주세요."); return; }
-            run(view,"로그인 중",() -> new AdminClient(target,"").login(account,secret),token -> {
+            var session = new AdminClient(target,sessions);
+            run(view,"로그인 중",() -> session.login(account,secret),data -> {
                 password.setText("");
                 origin = target;
                 getPreferences(MODE_PRIVATE).edit().putString("projectOrigin",target).apply();
-                client = new AdminClient(origin,token);
-                dashboard();
+                client = session;
+                dashboard(data);
             });
         });
         button(layout,"오프라인 코드 발급",false,view -> startActivity(new Intent(this,IssuerActivity.class)));
         message(info);
     }
 
-    private void dashboard() {
+    private void restoreScreen() {
+        page();
+        var card = card(layout);
+        heading(card,"관리자 로그인 확인",18);
+        Button retry = button(card,"다시 연결",true,this::restore);
+        button(card,"로그아웃",false,view -> logout(view,new AdminClient(origin,sessions)));
+        button(layout,"오프라인 코드 발급",false,view -> startActivity(new Intent(this,IssuerActivity.class)));
+        restore(retry);
+    }
+
+    private void restore(View control) {
+        var session = new AdminClient(origin,sessions);
+        run(control,"로그인 상태 확인 중",session::restore,data -> {
+            if (data == null) loginScreen("저장된 로그인 정보를 확인할 수 없어요. 다시 로그인해 주세요.");
+            else {
+                client = session;
+                dashboard(data);
+            }
+        });
+    }
+
+    private void logout(View control,AdminClient session) {
+        run(control,"로그아웃 중",() -> {
+            session.logout();
+            return null;
+        },ignored -> loginScreen(""));
+    }
+
+    private void dashboard(JSONObject initial) {
         offset = 0;
         searchQuery = "";
         page();
-        button(layout,"로그아웃",false,view -> {
-            if (!busy) loginScreen("");
-        });
+        button(layout,"로그아웃",false,view -> logout(view,client));
         var search = card(layout);
         query = field(search,"이름 또는 사용자 번호",InputType.TYPE_CLASS_TEXT);
         query.setFilters(new InputFilter[]{new InputFilter.LengthFilter(60)});
@@ -135,7 +169,7 @@ public final class OnlineAdminActivity extends Activity {
         navigation.addView(next,new LinearLayout.LayoutParams(0,-2,1));
         previous.setVisibility(View.GONE);
         next.setVisibility(View.GONE);
-        load(null,0,"");
+        renderOverview(initial,0,"");
     }
 
     private void load(View control,int requestedOffset,String after) {
@@ -143,23 +177,26 @@ public final class OnlineAdminActivity extends Activity {
         var session = client;
         String filter = searchQuery;
         run(control,"사용자 목록 확인 중",() -> (JSONObject)session.send("overview",
-                new JSONObject().put("query",filter).put("offset",requestedOffset)),data -> {
-            offset = requestedOffset;
-            overview.removeAllViews();
-            var totals = card(overview);
-            statPair(totals,"전체 사용자",data.optLong("total"),"이용 중",data.optLong("active"));
-            statPair(totals,"만료",data.optLong("expired"),"정지",data.optLong("paused"));
-            var rows = data.optJSONArray("rows");
-            int count = rows == null ? 0 : rows.length();
-            for (int i=0;i<count;i++) {
-                JSONObject member = rows.optJSONObject(i);
-                if (member != null) member(member);
-            }
-            if (count == 0) text(overview,"검색 결과가 없어요.",15,MUTED);
-            previous.setVisibility(offset > 0 ? View.VISIBLE : View.GONE);
-            next.setVisibility(count == PAGE ? View.VISIBLE : View.GONE);
-            message(after);
-        });
+                new JSONObject().put("query",filter).put("offset",requestedOffset)),
+                data -> renderOverview(data,requestedOffset,after));
+    }
+
+    private void renderOverview(JSONObject data,int requestedOffset,String after) {
+        offset = requestedOffset;
+        overview.removeAllViews();
+        var totals = card(overview);
+        statPair(totals,"전체 사용자",data.optLong("total"),"이용 중",data.optLong("active"));
+        statPair(totals,"만료",data.optLong("expired"),"정지",data.optLong("paused"));
+        var rows = data.optJSONArray("rows");
+        int count = rows == null ? 0 : rows.length();
+        for (int i=0;i<count;i++) {
+            JSONObject member = rows.optJSONObject(i);
+            if (member != null) member(member);
+        }
+        if (count == 0) text(overview,"검색 결과가 없어요.",15,MUTED);
+        previous.setVisibility(offset > 0 ? View.VISIBLE : View.GONE);
+        next.setVisibility(count == PAGE ? View.VISIBLE : View.GONE);
+        message(after);
     }
 
     private void member(JSONObject member) {
@@ -284,11 +321,11 @@ public final class OnlineAdminActivity extends Activity {
     }
 
     private <T> void run(View control,String waiting,Callable<T> task,Consumer<T> success) {
-        if (busy || worker.isShutdown()) return;
+        if (busy) return;
         busy = true;
         if (control != null) control.setEnabled(false);
         message(waiting);
-        worker.execute(() -> {
+        WORKER.execute(() -> {
             try {
                 T result = task.call();
                 runOnUiThread(() -> {
@@ -296,13 +333,12 @@ public final class OnlineAdminActivity extends Activity {
                     message("");
                     success.accept(result);
                 });
-            } catch (AdminClient.Failure failure) {
+            } catch (AdminClient.LoginRequired failure) {
                 runOnUiThread(() -> {
-                    if (!done(control)) return;
-                    if (client != null && (failure.status == 401 || failure.status == 403))
-                        loginScreen("관리자 로그인 세션을 다시 확인해 주세요.");
-                    else message(failure.getMessage());
+                    if (done(control)) loginScreen(failure.getMessage());
                 });
+            } catch (AdminClient.Failure | AdminClient.StorageFailure failure) {
+                runOnUiThread(() -> { if (done(control)) message(failure.getMessage()); });
             } catch (IOException | JSONException failure) {
                 runOnUiThread(() -> { if (done(control)) message("서버에 연결하지 못했어요. 다시 시도해 주세요."); });
             } catch (Exception failure) {
@@ -441,8 +477,4 @@ public final class OnlineAdminActivity extends Activity {
     }
     private int dp(int value) { return Math.round(value*getResources().getDisplayMetrics().density); }
 
-    @Override protected void onDestroy() {
-        worker.shutdownNow();
-        super.onDestroy();
-    }
 }

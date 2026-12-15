@@ -101,6 +101,8 @@ Supabase 테스트 프로젝트에 적용하는 순서
 
 관리자는 별도 **롯데택배 플러스 관리자** APK로도 로그인할 수 있습니다. 관리자 화면에서 프로젝트 HTTPS 주소와 Supabase Auth 관리자 이메일로 로그인한 뒤 이름·사용자 번호 검색, 기간 연장, 정지·재개, 별명 변경, 기기 변경과 이력을 확인합니다. 이전의 오프라인 발급 내역은 앱 안의 **오프라인 코드 발급**에서 계속 볼 수 있습니다. 관리자 APK는 일반 동료에게 배포하는 파일과 별도입니다.
 
+관리자 APK에서 로그인을 유지하려면 빌드할 때 `-PtrialSupabaseOrigin=https://프로젝트.supabase.co`와 해당 프로젝트의 `-PadminSupabasePublishableKey=sb_publishable_…`를 지정합니다. 앱은 기본 프로젝트의 갱신 토큰을 Android Keystore로 암호화해 저장하고, 재실행 시 서버에서 관리자 권한을 확인합니다.
+
 PC 검사에는 `supabase/tests/licensing.test.mjs`와 `TrialGrantFixture.java`를 사용합니다. PostgreSQL 호환 테스트 실행기의 고정 버전은 PGlite 0.4.0이며 npm 패키지의 `package/`를 `build/trial-postgres/`에 풀면 Node 테스트를 실행할 수 있습니다. 이 검증은 실제 Supabase 프로젝트나 갤럭시를 변경하지 않습니다.
 
 배포 APK는 프로젝트의 release 빌드로 만들며 기존 설치 위에 업데이트할 수 있도록 이전 APK와 동일한 서명 키를 사용합니다.

@@ -3,6 +3,10 @@ def adminOrigin = providers.gradleProperty('trialSupabaseOrigin').orElse('').get
 if (adminOrigin && !(adminOrigin ==~ /https:\/\/[a-z0-9-]+\.supabase\.co/)) {
     throw new GradleException('trialSupabaseOrigin must be the HTTPS Supabase project address')
 }
+def adminPublishableKey = providers.gradleProperty('adminSupabasePublishableKey').orElse('').get()
+if (adminPublishableKey && (!adminOrigin || !(adminPublishableKey ==~ /sb_publishable_[A-Za-z0-9_-]+/))) {
+    throw new GradleException('Set the Supabase project origin and its public key for administrator session restore')
+}
 android {
     buildFeatures { buildConfig = true }
     namespace 'org.delivery.licenseadmin'
@@ -12,9 +16,10 @@ android {
         applicationId 'org.delivery.licenseadmin'
         minSdk 26
         targetSdk 34
-        versionCode 4
-        versionName '1.3'
+        versionCode 5
+        versionName '1.4'
         buildConfigField 'String', 'ADMIN_ORIGIN', '"' + adminOrigin + '"'
+        buildConfigField 'String', 'ADMIN_PUBLISHABLE_KEY', '"' + adminPublishableKey + '"'
     }
     buildTypes {
         release { signingConfig signingConfigs.debug }
