@@ -247,14 +247,19 @@ final class DeliveryProgressController {
     void onServerToast(AccessibilityEvent event) {
         CharSequence source = event.getClassName();
         long eventTime = event.getEventTime();
-        if (!deliveryPage || awaitingDefaultFilter || sweep != null || manualScan != null || eventTime <= lastServerToastEvent
+        if (eventTime <= lastServerToastEvent
                 || SystemClock.uptimeMillis()-eventTime > 3_000 || source == null || !"android.widget.Toast".contentEquals(source)) return;
         var notice = DeliveryProgress.ServerDeliveryWatch.notice(event.getText());
         if (notice == null) return;
         lastServerToastEvent = eventTime;
-        serverWatch.received(notice,SystemClock.elapsedRealtime());
-        completionDiagnostic(notice == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED
-                ? "스마일마스터 스캔정보 취소 알림 수신" : "스마일마스터 서버 전송 성공 알림 수신");
+        String diagnostic = notice == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED
+                ? "스마일마스터 스캔정보 취소 알림 수신" : "스마일마스터 서버 전송 성공 알림 수신";
+        if (!deliveryPage || awaitingDefaultFilter || sweep != null || manualScan != null) {
+            completionDiagnostic(diagnostic + " · 배달완료 화면 또는 필터 상태 미확인");
+            return;
+        }
+        boolean linked = serverWatch.received(notice,SystemClock.elapsedRealtime());
+        completionDiagnostic(diagnostic + (linked ? " · 이전 카드 판독에 연결" : " · 이전 카드 판독에 연결 못함"));
         service.requestDeliveryRead();
     }
 

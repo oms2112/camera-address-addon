@@ -76,7 +76,7 @@ final class DeliveryProgress {
     static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
     static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
 
-    /** Pairs an explicit result with an isolated change to the selected zone. */
+    /** Pairs an explicit result with an isolated change to one identified zone. */
     static final class ServerDeliveryWatch {
         private static final long WINDOW_MS = 8_000;
         static final long RESULT_SETTLE_MS = 1_200;
@@ -94,7 +94,7 @@ final class DeliveryProgress {
         private record Transition(String key,int before,int remaining) {}
         private Frame pending, before;
         private long pendingAt, beforeAt, toastAt;
-        private String toastKey;
+        private Frame toastBaseline;
         private Notice toast;
         private Transition change;
 
@@ -126,7 +126,7 @@ final class DeliveryProgress {
         }
 
         void clearNotice() {
-            toastKey = null;
+            toastBaseline = null;
             toast = null;
         }
 
@@ -136,12 +136,13 @@ final class DeliveryProgress {
             clearNotice();
         }
 
-        void received(Notice notice,long uptime) {
+        boolean received(Notice notice,long uptime) {
             if (notice == Notice.SENT && change != null && toast == Notice.SCAN_CANCELLED
-                    && change.key().equals(toastKey) && toastAt >= pendingAt-3_000 && uptime-toastAt <= WINDOW_MS) return;
-            toastKey = before == null || uptime-beforeAt > WINDOW_MS ? null : before.selected();
+                    && toastBaseline != null && toastAt >= pendingAt-3_000 && uptime-toastAt <= WINDOW_MS) return false;
+            toastBaseline = before == null || uptime-beforeAt > WINDOW_MS ? null : before;
             toast = notice;
             toastAt = uptime;
+            return toastBaseline != null;
         }
 
         Result observe(Frame frame,long uptime) {
@@ -159,7 +160,7 @@ final class DeliveryProgress {
             long age = uptime-pendingAt;
             if (age < STABILITY_MS) return null;
             if (change != null) {
-                if (change.key().equals(toastKey) && (toast == Notice.SCAN_CANCELLED
+                if (Objects.equals(before,toastBaseline) && (toast == Notice.SCAN_CANCELLED
                         || toast == Notice.SENT && change.remaining() == 0)
                         && (toastAt >= pendingAt || pendingAt-toastAt <= (toast == Notice.SCAN_CANCELLED ? 3_000 : WINDOW_MS))) {
                     return new Result(change.key(),change.before(),change.remaining(),toast);
@@ -169,7 +170,9 @@ final class DeliveryProgress {
             }
             if (before != null && !before.equals(frame)) clearNotice();
             Zone selected = frame.selected() == null ? null : frame.cards().get(frame.selected());
-            before = selected != null && selected.remaining() > 0 ? frame : null;
+            boolean usableBaseline = selected != null && selected.remaining() > 0
+                    || frame.completeRow() && !frame.positive().isEmpty();
+            before = usableBaseline ? frame : null;
             beforeAt = uptime;
             return null;
         }
@@ -183,6 +186,17 @@ final class DeliveryProgress {
             if (before == null) return null;
             String key = before.selected();
             var others = before.positive();
+            if (!others.containsKey(key)) {
+                if (!before.completeRow() || !frame.completeRow()) return null;
+                key = null;
+                for (var entry : others.entrySet()) {
+                    var next = frame.cards().get(entry.getKey());
+                    if (next != null && next.remaining() >= entry.getValue().remaining()) continue;
+                    if (key != null) return null;
+                    key = entry.getKey();
+                }
+                if (key == null) return null;
+            }
             Zone previous = others.remove(key);
             var nextOthers = frame.positive();
             Zone next = nextOthers.remove(key);
@@ -191,7 +205,9 @@ final class DeliveryProgress {
                 return before.unclipped() && frame.completeRow() && !frame.cards().containsKey(key)
                         ? new Transition(key,previous.remaining(),0) : null;
             }
-            return key.equals(frame.selected()) && next.remaining() < previous.remaining()
+            boolean sameZone = key.equals(frame.selected())
+                    || frame.selected() == null && before.completeRow() && frame.completeRow();
+            return sameZone && next.remaining() < previous.remaining()
                     ? new Transition(key,previous.remaining(),next.remaining()) : null;
         }
     }

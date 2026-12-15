@@ -53,6 +53,7 @@ public final class DeliveryProgressFixtures {
         driverCanConfirmSeveralParcelsFromTheLastHouse();
         serverToastClosesOnlyTheSelectedDisappearingZone();
         scanCancelledToastChangesOnlyRemaining();
+        serverResultsCanUseACompleteRowWithoutSelection();
         durableSameZoneCompletionAcrossScreenVisits();
         visibleActionForTheLastOfSixteen();
         recordedThroughInterruptedProvider();
@@ -1544,6 +1545,56 @@ public final class DeliveryProgressFixtures {
                 && completed.metrics(START+4*M,false).equals(original) && completed.lastBannerRemaining() == 0
                 && DeliveryProgressText.hideCompletedBanner(true,completed,START+4*M),
                 "cancelling the final temporary scan restores the saved completion and banner preference");
+    }
+
+    private static void serverResultsCanUseACompleteRowWithoutSelection() {
+        var sent = DeliveryProgress.ServerDeliveryWatch.Notice.SENT;
+        var cancelled = DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED;
+        var before = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(2,null),B,z(10,null)),null,true);
+        var missing = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(10,null)),null,true);
+        var retained = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(1,null),B,z(10,null)),null,true);
+        var watcher = new DeliveryProgress.ServerDeliveryWatch();
+        watcher.observe(before,0);
+        watcher.observe(before,400);
+        check(watcher.received(sent,500),"a verified whole card row can anchor a receipt without a selected flag");
+        watcher.observe(missing,600);
+        check(new DeliveryProgress.ServerDeliveryWatch.Result(A,2,0,sent).equals(watcher.observe(missing,1_000)),
+                "a transmission receipt and one vanished card identify the final delivery even without a selected flag");
+
+        watcher.reset();
+        watcher.observe(before,0);
+        watcher.observe(before,400);
+        watcher.observe(retained,600);
+        check(watcher.observe(retained,1_000) == null && watcher.settling(1_000),
+                "a retained card holds its new count briefly for the cancellation toast");
+        watcher.received(cancelled,1_050);
+        check(new DeliveryProgress.ServerDeliveryWatch.Result(A,2,1,cancelled).equals(watcher.observe(retained,1_100)),
+                "the matching cancellation reduces only the confirmed zone without depending on selection");
+
+        var twoChanges = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(9,null)),null,true);
+        var newZone = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(10,null),C,z(2,null)),null,true);
+        var partial = new DeliveryProgress.ServerDeliveryWatch.Frame(missing.cards(),null,false);
+        for (var next : List.of(twoChanges,newZone,partial,before)) {
+            watcher.reset();
+            watcher.observe(before,0);
+            watcher.observe(before,400);
+            watcher.received(sent,500);
+            watcher.observe(next,600);
+            check(watcher.observe(next,1_000) == null,
+                    "without selection, changed neighbors, clipping or unchanged cards do not identify a completed zone");
+        }
+        watcher.reset();
+        var partialBefore = new DeliveryProgress.ServerDeliveryWatch.Frame(before.cards(),null,false);
+        watcher.observe(partialBefore,0);
+        watcher.observe(partialBefore,400);
+        check(!watcher.received(cancelled,500),"an incomplete starting row without selection cannot anchor the cancellation");
+        watcher.observe(missing,600);
+        check(watcher.observe(missing,1_000) == null,"a complete end row cannot compensate for the missing baseline");
+        watcher.reset();
+        watcher.observe(before,0);
+        watcher.observe(before,400);
+        watcher.observe(missing,600);
+        check(watcher.observe(missing,1_000) == null,"a disappearance still requires an explicit result");
     }
 
     private static void recordedThroughInterruptedProvider() throws Exception {
