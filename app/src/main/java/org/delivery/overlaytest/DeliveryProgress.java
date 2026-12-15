@@ -932,6 +932,37 @@ final class DeliveryProgress {
 
         DeliveryZoneSweep.Result sweepSnapshot() { return sweepSnapshot; }
         boolean manualSweepSnapshot() { return manualSweepSnapshot; }
+
+        boolean confirmManualCoverage(DeliveryZoneSweep.Result reviewed,Map<String,String> names,long now) {
+            if (!date(now).equals(date) || reviewed.zones().isEmpty() || followupMode()
+                    || reviewed.zones().keySet().stream().anyMatch(key -> !key.matches(KEY))
+                    || zones.entrySet().stream().anyMatch(entry -> entry.getValue().remaining() > 0
+                    && !reviewed.zones().containsKey(entry.getKey()))) return false;
+
+            var counts = new LinkedHashMap<>(reviewed.zones());
+            boolean hasRecordedEmptyZone = false;
+            // Already closed cards can disappear from the source list while the driver is browsing.
+            for (String key : routeStarts.keySet()) {
+                Zone zone = zones.get(key), compared = comparedZones.get(key);
+                if (zone != null && zone.remaining() == 0 && compared != null && compared.remaining() == 0) {
+                    counts.putIfAbsent(key,zone);
+                    hasRecordedEmptyZone = true;
+                }
+            }
+            // A generic empty screen cannot create a completed route without prior work.
+            if (counts.size() > 100 || reviewed.remaining() == 0 && (!hasFirstDelivery() || !hasRecordedEmptyZone)) return false;
+            var full = new DeliveryZoneSweep.Result(counts,true);
+            offerInitialSweep(full,now);
+            refreshRemaining(full.zones());
+            rememberNames(names);
+            rememberSweepStarts(full);
+            coveredRoute.retainAll(routeStarts.keySet());
+            coverRoute(full.zones().keySet());
+            setSweepSnapshot(full,true);
+            if (routeProgress(Map.of()).complete()) finished = true;
+            return true;
+        }
+
         boolean acceptSweepSnapshot(DeliveryZoneSweep.Result result,boolean manual) {
             // A repeat scan can refresh previously verified coverage even if it cannot prove both edges again.
             if (sweepSnapshot != null && !result.entire()) {

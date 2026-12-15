@@ -27,6 +27,7 @@ public final class DeliveryProgressFixtures {
         freshWindowStagesDistinguishFilterFromProvider();
         passiveAfterSweepComparison();
         manualBrowseKeepsOnlyVerifiedZones();
+        driverCanConfirmEntireManualBrowse();
         namedCardDiagnosticUsesOnlyAcceptedUpperCards();
         firstCompletionReachesTodayAndCalendar();
         consecutiveDeliveriesAndVanishingLastCard();
@@ -372,6 +373,77 @@ public final class DeliveryProgressFixtures {
         deliveryDay.refreshRemaining(manual.result().zones());
         check(deliveryDay.metrics(START+4*M,true).equals(metrics) && deliveryDay.paused(),
                 "manual totals update remaining only, without adding deliveries or resuming a pause");
+    }
+
+    private static void driverCanConfirmEntireManualBrowse() throws Exception {
+        var manual = new DeliveryManualZoneScan();
+        var a = new DeliveryZoneSweep.Entry(A,z(4,null),-1);
+        var b = new DeliveryZoneSweep.Entry(B,z(11,null),-1);
+        var c = new DeliveryZoneSweep.Entry(C,z(25,null),-1);
+        var left = sweepFrame(false,false,-1,a,b);
+        var right = sweepFrame(false,false,-1,b,c);
+        manual.observe(left,0);
+        manual.observe(left,400);
+        manual.observe(right,500);
+        manual.observe(right,900);
+        var reviewed = manual.result();
+        check(!reviewed.entire() && reviewed.zones().size() == 3 && reviewed.remaining() == 40
+                && DeliveryProgressText.manualBrowsing(reviewed).compact().equals("3개 구역 · 남은 40건"),
+                "the manual menu displays the stable counts even without card positions or end metadata");
+        var day = day();
+        day.refreshRemaining(reviewed.zones());
+        day.rememberSweepStarts(reviewed);
+        day.setSweepSnapshot(reviewed,true);
+        check(!day.sweepSnapshot().entire() && !day.routeProgress(Map.of()).entire(),
+                "saving a manual browse without the driver's whole-route choice still preserves partial scope");
+        check(day.confirmManualCoverage(reviewed,Map.of(A,"가상 A",B,"가상 B",C,"가상 C"),START),
+                "the driver's explicit confirmation can establish the whole route independently of index metadata");
+        var stored = DeliveryProgress.Day.read(day.date,day.json());
+        check(stored.sweepSnapshot().entire() && stored.manualSweepSnapshot() && stored.routeProgress(Map.of()).entire()
+                && stored.sweepSnapshot().remaining() == 40 && stored.metrics(START+M,false).completed() == 0
+                && stored.departure().count() == null && stored.initialOffer().count() == 40,
+                "the confirmed scope survives restart without recording deliveries or taking the choice to set departure from the driver");
+
+        var incomplete = day();
+        incomplete.refreshRemaining(reviewed.zones());
+        incomplete.rememberSweepStarts(reviewed);
+        var leftOnly = new DeliveryZoneSweep.Result(Map.of(A,z(4,null),B,z(11,null)),false);
+        check(!incomplete.confirmManualCoverage(leftOnly,Map.of(),START) && !incomplete.routeProgress(Map.of()).entire(),
+                "an earlier positive card missing from the browse is not silently removed by confirmation");
+        var genericZero = new DeliveryZoneSweep.Result(Map.of(C,z(0,null)),false);
+        var empty = day();
+        check(!empty.confirmManualCoverage(genericZero,Map.of(C,"기타"),START)
+                && empty.savedCompletion(START) == null,
+                "a user confirmation of a generic placeholder without a route cannot create deliveries or a completed day");
+
+        var closing = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,closing,sample(false,Map.of(A,z(13,null),B,z(314,null))),0);
+        closing.rememberNames(Map.of(A,"가상 A",B,"가상 B"));
+        check(closing.confirmLast(A,START+M) && closing.confirmLast(B,START+2*M)
+                && closing.savedCompletion(START+2*M) == null,
+                "known zones can all be closed while the whole route is still unverified");
+        var before = closing.metrics(START+3*M,false);
+        check(closing.confirmManualCoverage(genericZero,Map.of(C,"기타"),START+3*M),
+                "the driver's manual confirmation may establish coverage of an already recorded route after its closed cards disappear");
+        var ended = DeliveryProgress.Day.read(closing.date,closing.json());
+        check(ended.savedCompletion(START+3*M).count() == 327
+                && DeliveryProgressText.hideCompletedBanner(true,ended,START+3*M)
+                && ended.metrics(START+3*M,false).equals(before),
+                "whole route completion respects the banner switch without adding deliveries or altering confirmation times");
+
+        var unconfirmed = day();
+        watch = new DeliveryProgress.Watch();
+        stable(watch,unconfirmed,sample(false,Map.of(A,z(3,null),B,z(1,null))),0);
+        unconfirmed.rememberNames(Map.of(A,"가상 A",B,"가상 B"));
+        unconfirmed.confirmLast(A,START+M);
+        var zero = sample(false,Map.of(B,z(0,null)));
+        watch.observe(unconfirmed,zero,START+2*M,0,false);
+        watch.observe(unconfirmed,zero,START+2*M,400,false);
+        check(unconfirmed.confirmManualCoverage(new DeliveryZoneSweep.Result(zero.zones(),false),Map.of(),START+3*M)
+                && unconfirmed.savedCompletion(START+3*M) == null
+                && unconfirmed.metrics(START+3*M,false).completed() == 3,
+                "a scope confirmation never converts a zero without independent completion evidence into a delivered parcel");
     }
 
     private static void namedCardDiagnosticUsesOnlyAcceptedUpperCards() {

@@ -58,7 +58,7 @@ final class DeliveryProgressController {
     private DeliveryManualZoneScan manualScan;
     private LocalDate manualDay;
     private long manualStartUntil;
-    private boolean manualEndRequested;
+    private boolean manualEndRequested, manualEntireRequested;
     private final Runnable manualTimeout = this::finishManualScan;
     private DeliveryZoneSweep.Frame pendingFrame;
     private DeliverySwipeProbe.Snapshot pendingGeometry;
@@ -165,15 +165,17 @@ final class DeliveryProgressController {
 
     void cancelRequestedRefresh() { requestedUntil = manualStartUntil = 0; }
 
-    private void manualAction() {
+    private void manualAction(boolean confirmEntire) {
         if (!deliveryPage || sweep != null) return;
         serverWatch.reset();
 
 
         if (manualScan != null) {
+            if (manualEndRequested) return;
             manualEndRequested = true;
+            manualEntireRequested = confirmEntire;
             service.cancelDeliveryTimeout(manualTimeout);
-            service.postDeliveryTimeout(manualTimeout,950);
+            service.postDeliveryTimeout(manualTimeout,1_500);
         } else {
             requestedUntil = 0;
             manualStartUntil = SystemClock.elapsedRealtime()+3_000;
@@ -182,28 +184,50 @@ final class DeliveryProgressController {
     }
 
     private void finishManualScan() {
+        finishManualScan(false);
+    }
+
+    private void finishManualScan(boolean settled) {
         if (manualScan == null) return;
         var result = manualScan.result();
         var sourceDay = manualDay;
+        boolean requestedEntire = manualEntireRequested;
         manualScan = null;
         manualDay = null;
         manualEndRequested = false;
+        manualEntireRequested = false;
         manualStartUntil = 0;
         service.cancelDeliveryTimeout(manualTimeout);
         banner.setManualBrowsing(false);
         watch.suspend();
         if (!result.zones().isEmpty() && sourceDay != null) {
-            var day = store.today(System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            var day = store.today(now);
             if (sourceDay.equals(day.date)) {
-                lastRefresh = result;
-                lastRefreshManual = true;
-                if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
-                    finishedManualDiagnostic = result;
-                    finishedManualLabels = Map.copyOf(manualLabels);
-                }
                 var names = new LinkedHashMap<String,String>();
                 manualLabels.forEach((key,label) -> names.put(key,label.name()));
-                saveSweep(day,result,true,names,System.currentTimeMillis());
+                boolean confirmed = requestedEntire && settled && deliveryPage && !awaitingDefaultFilter
+                        && store.confirmManualCoverage(day,result,names,now);
+                if (confirmed) {
+                    var saved = store.today(now);
+                    lastRefresh = saved.currentSweep(saved.sweepSnapshot());
+                    completionDiagnostic("기사 확인 · 전체 구역 확정 · 배송 완료 건수 변경 없음");
+                } else {
+                    lastRefresh = result;
+                    saveSweep(day,result,true,names,now);
+                }
+                lastRefreshManual = true;
+                if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+                    finishedManualDiagnostic = confirmed ? lastRefresh : result;
+                    var labels = new LinkedHashMap<>(finishedManualLabels);
+                    labels.putAll(manualLabels);
+                    labels.keySet().retainAll(finishedManualDiagnostic.zones().keySet());
+                    finishedManualLabels = Map.copyOf(labels);
+                }
+                if (requestedEntire && !confirmed && !result.entire() && deliveryPage) {
+                    completionDiagnostic("기사 확인 · 전체 확정 보류 · 읽은 구역 저장");
+                    Toast.makeText(service,"전체 구역을 확정하지 못해 읽은 구역만 저장했어요.",Toast.LENGTH_SHORT).show();
+                }
             }
         }
         manualLabels.clear();
@@ -373,6 +397,7 @@ final class DeliveryProgressController {
         manualDay = null;
         manualLabels.clear();
         manualEndRequested = false;
+        manualEntireRequested = false;
         service.cancelDeliveryTimeout(manualTimeout);
         banner.setManualBrowsing(false);
         lastRefresh = null;
@@ -669,6 +694,7 @@ final class DeliveryProgressController {
                     manualLabels.clear();
                     manualDay = today;
                     manualEndRequested = false;
+                    manualEntireRequested = false;
                     manualPrepareUntil = manualCaptureUntil = 0;
                     watch.suspend();
                     completionDiagnostic("수동 훑기 시작 · 완료 비교 기준 해제");
@@ -683,12 +709,13 @@ final class DeliveryProgressController {
                     labels.forEach((key,label) -> {
                         if (result.zones().containsKey(key)) manualLabels.put(key,label);
                     });
-                if (manualEndRequested && settled) {
-                    finishManualScan();
-                    seedFinishedViewport(day,sample);
-                    var kept = day.currentSweep(lastRefresh == null ? result : lastRefresh);
+                if (manualEndRequested && settled && !DeliveryProgressReader.reloadVisible(tree,viewport)) {
+                    finishManualScan(true);
+                    var saved = store.today(now);
+                    seedFinishedViewport(saved,sample);
+                    var kept = saved.currentSweep(lastRefresh == null ? result : lastRefresh);
                     boolean current = sample.zones().entrySet().containsAll(kept.zones().entrySet());
-                    showTracked(DeliveryProgressText.manualFinished(kept,day,now,current),day,reading,viewport,
+                    showTracked(DeliveryProgressText.manualFinished(kept,saved,now,current),saved,reading,viewport,
                             kept.zones(),kept.entire(),current,keys,false,null,now);
                 } else banner.show(DeliveryProgressText.manualBrowsing(result),viewport,reading.headerBottom(),reading.controlsTop());
                 return;

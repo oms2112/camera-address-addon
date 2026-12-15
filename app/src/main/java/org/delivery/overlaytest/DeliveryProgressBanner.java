@@ -21,6 +21,7 @@ import android.widget.TextView;
 import java.time.LocalDate;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** Non-modal companion overlay. The initial anchor protects the source controls; saved anchors use the screen. */
 final class DeliveryProgressBanner {
@@ -31,7 +32,8 @@ final class DeliveryProgressBanner {
     private final WindowManager manager;
     private final android.content.SharedPreferences placementPrefs;
     private final android.content.SharedPreferences settings;
-    private final Runnable refreshAction, cancelAction, diagnosticAction, detailedDiagnosticAction, manualDiagnosticAction, manualAction;
+    private final Runnable refreshAction, cancelAction, diagnosticAction, detailedDiagnosticAction, manualDiagnosticAction;
+    private final Consumer<Boolean> manualAction;
     interface ReviewAction { void resolve(LocalDate date,String key,int amount,boolean additional,boolean delivered); }
     private final ReviewAction reviewAction;
     private final BooleanSupplier hideCompleted;
@@ -59,7 +61,7 @@ final class DeliveryProgressBanner {
     private boolean installed, outside, expandable, refreshing, manualBrowsing, menuOpened, bodyOverflow;
 
     DeliveryProgressBanner(Context context,Runnable refreshAction,Runnable cancelAction,Runnable diagnosticAction,
-                           Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Runnable manualAction,
+                           Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Consumer<Boolean> manualAction,
                            ReviewAction reviewAction,BooleanSupplier hideCompleted) {
         this.context = context;
         this.refreshAction = refreshAction;
@@ -329,14 +331,17 @@ final class DeliveryProgressBanner {
             addAction(all+"오스캔·취소 · 기록 안 함",() -> resolveReview(false));
             addAction("닫기",this::returnToZoneList);
         } else if (!outside && menuOpened) {
-            if (manualBrowsing) addAction("수동 훑기 끝내기",manualAction);
+            if (manualBrowsing) {
+                addAction("전체 구역 확인 · 끝내기",() -> manualAction.accept(true));
+                addAction("읽은 구역만 저장",() -> manualAction.accept(false));
+            }
             else if (refreshing) addAction("갱신 취소",cancelAction);
             else {
                 var refresh = addAction("갱신",() -> { menuOpened=false; rendered=null; refreshAction.run(); apply(); });
                 if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) refresh.setOnLongClickListener(v -> {
                     detailedDiagnosticAction.run(); return true;
                 });
-                addAction("수동으로 구역 훑기",manualAction);
+                addAction("수동으로 구역 훑기",() -> manualAction.accept(false));
             }
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 var copy = addAction("카드 진단 복사",diagnosticAction);

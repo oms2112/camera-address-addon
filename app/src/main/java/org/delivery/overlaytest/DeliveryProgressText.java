@@ -244,7 +244,8 @@ final class DeliveryProgressText {
     static Banner manualBrowsing(DeliveryZoneSweep.Result result) {
         String progress = result.zones().isEmpty() ? "구역 읽기 대기"
                 : "확인한 구역 기준 · " + result.zones().size() + "구역 · 남은 " + orders(result.remaining());
-        String compact = result.zones().isEmpty() ? "수동 훑기 · 읽기 대기" : "훑기 · " + orders(result.remaining());
+        String compact = result.zones().isEmpty() ? "수동 훑기 · 읽기 대기"
+                : result.zones().size() + "개 구역 · 남은 " + orders(result.remaining());
         return new Banner(State.WAITING,compact,List.of(progress,"위의 카드 줄을 손으로 밀고, 숫자가 바뀔 때까지 잠깐 멈춰 주세요."),
                 null,"","","",null,false);
     }

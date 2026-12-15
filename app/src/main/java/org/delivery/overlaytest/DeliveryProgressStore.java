@@ -98,6 +98,18 @@ final class DeliveryProgressStore {
         return false;
     }
 
+    boolean confirmManualCoverage(DeliveryProgress.Day day,DeliveryZoneSweep.Result reviewed,
+                                  java.util.Map<String,String> names,long now) {
+        try {
+            if (today(now) != day) return false;
+            var candidate = DeliveryProgress.Day.read(day.date,day.json());
+            if (!candidate.confirmManualCoverage(reviewed,names,now)) return false;
+            writeDay(candidate);
+            if (!saveError) { current = candidate; return true; }
+        } catch (Exception failed) { saveError = true; }
+        return false;
+    }
+
     boolean resolveAdditional(LocalDate date,String key,int count,boolean missing,boolean delivered,long now) {
         var day = today(now);
         if (!day.date.equals(date)) return false;
