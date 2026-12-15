@@ -27,12 +27,13 @@ final class DeliveryProgressText {
     }
 
     record ZoneRow(String key,String name,int remaining,boolean selected,boolean lastKnown,boolean canConfirm,
-                   boolean driverConfirmed,boolean reviewDeferred,Integer routeTotal,long completed,
+                   boolean driverConfirmed,boolean serverConfirmed,boolean reviewDeferred,Integer routeTotal,long completed,
                    boolean routeDone,int additionalReview) {
         int reviewCount() { return additionalReview > 0 ? additionalReview : remaining; }
 
         String status() {
             if (driverConfirmed) return "완료 · 기사 확인";
+            if (serverConfirmed) return "완료 · 서버 전송 확인";
             return (lastKnown ? "마지막 확인 " : "남은 ") + orders(remaining)
                     + (reviewDeferred ? "\n구역 판독 대기" : "");
         }
@@ -42,6 +43,7 @@ final class DeliveryProgressText {
                 return completed > 0 ? orders(completed) + " 완료 기록 · " + status() : status();
             String progress = completionCount(completed,routeTotal);
             if (driverConfirmed) return progress + " · 기사 확인";
+            if (serverConfirmed) return progress + " · 서버 전송 확인";
             if (lastKnown && !routeDone) progress += " · 마지막 확인";
             if (routeTotal-remaining != completed) progress += " · 잔여 감소 " + orders(routeTotal-remaining);
             return reviewDeferred ? progress + "\n구역 판독 대기" : progress;
@@ -90,7 +92,7 @@ final class DeliveryProgressText {
             var compared = day.comparedZone(key);
             rows.add(new ZoneRow(key,name,zone.remaining(),key.equals(selected) && readable && visible,
                     !visible || !readable || observed.get(key).remaining() != zone.remaining(),
-                    !snapshotOnly && readable && missingForReview,day.driverConfirmed(key),
+                    !snapshotOnly && readable && missingForReview,day.driverConfirmed(key),day.serverConfirmed(key),
                     !snapshotOnly && !readable && missingForReview,initial == null ? null : initial.count(),
                     completedByZone.getOrDefault(key,0L),zone.remaining() == 0 && compared != null && compared.remaining() == 0,0));
         }
@@ -134,7 +136,7 @@ final class DeliveryProgressText {
             boolean visible = card != null && card.remaining() == load.remaining();
             int review = readable && !clippedKeys.contains(key) && (card == null || visible) ? load.toReview(card == null) : 0;
             rows.add(new ZoneRow(key,day.zoneNames().getOrDefault(key,"추가 구역"),load.remaining(),
-                    readable && visible && key.equals(selected),!readable || !visible,review > 0,false,false,null,0,false,review));
+                    readable && visible && key.equals(selected),!readable || !visible,review > 0,false,false,false,null,0,false,review));
         }
         String amount = "남은 " + orders(day.additionalRemaining());
         String scope = (rows.stream().anyMatch(ZoneRow::lastKnown) ? "마지막 확인 · " : "") + "확인한 추가 구역 기준";

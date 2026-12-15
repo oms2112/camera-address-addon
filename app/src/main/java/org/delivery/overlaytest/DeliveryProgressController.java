@@ -31,6 +31,8 @@ final class DeliveryProgressController {
     private final DeliveryProgressBanner banner;
     private final DeliveryProgressStore store;
     private final DeliveryProgress.Watch watch = new DeliveryProgress.Watch();
+    private final DeliveryProgress.ServerDeliveryWatch serverWatch = new DeliveryProgress.ServerDeliveryWatch();
+    private long lastServerToastEvent = -1;
     private boolean awaitingDefaultFilter;
     private long filterChangedAt = -1;
     private boolean pendingLedgerSave;
@@ -149,6 +151,7 @@ final class DeliveryProgressController {
 
     void requestRefresh() {
         if (sweep != null || manualScan != null || manualStartUntil != 0) return;
+        serverWatch.reset();
 
 
         requestedUntil = SystemClock.elapsedRealtime() + 5_000;
@@ -159,6 +162,7 @@ final class DeliveryProgressController {
 
     private void manualAction() {
         if (!deliveryPage || sweep != null) return;
+        serverWatch.reset();
 
 
         if (manualScan != null) {
@@ -206,10 +210,20 @@ final class DeliveryProgressController {
     }
 
     void onDeliveryClick(AccessibilityEvent event) {
+        if (event.getWindowId() == currentWindow
+                && (event.getText().stream().anyMatch(DeliveryProgress.ServerDeliveryWatch::navigationOrCancellation)
+                    || DeliveryProgress.ServerDeliveryWatch.navigationOrCancellation(event.getContentDescription())))
+            serverWatch.reset();
         if (event.getWindowId() == currentWindow && isDeliveryFilterEvent(event)) {
             awaitingDefaultFilter = true;
             filterChangedAt = SystemClock.elapsedRealtime();
             watch.interruptLastCard(true);
+            serverWatch.reset();
+        }
+        if (ordinaryCardBand != null && event.getWindowId() == currentWindow) {
+            var bounds = eventSourceBounds(event);
+            if (DeliverySwipeProbe.source(ordinaryCardBand,bounds,bounds != null) == DeliverySwipeProbe.Source.STRIP)
+                serverWatch.reset();
         }
         manualStartUntil = 0;
         finishManualScan();
@@ -222,7 +236,20 @@ final class DeliveryProgressController {
             awaitingDefaultFilter = true;
             filterChangedAt = SystemClock.elapsedRealtime();
             watch.interruptLastCard(true);
+            serverWatch.reset();
         }
+    }
+
+    void onServerToast(AccessibilityEvent event) {
+        CharSequence source = event.getClassName();
+        long eventTime = event.getEventTime();
+        if (!deliveryPage || awaitingDefaultFilter || sweep != null || manualScan != null || eventTime <= lastServerToastEvent
+                || SystemClock.uptimeMillis()-eventTime > 3_000 || source == null || !"android.widget.Toast".contentEquals(source)
+                || !DeliveryProgress.ServerDeliveryWatch.successMessage(event.getText())) return;
+        lastServerToastEvent = eventTime;
+        serverWatch.received(SystemClock.elapsedRealtime());
+        completionDiagnostic("스마일마스터 서버 전송 성공 알림 수신");
+        service.requestDeliveryRead();
     }
 
     private boolean isDeliveryFilterEvent(AccessibilityEvent event) {
@@ -374,6 +401,7 @@ final class DeliveryProgressController {
     void updateBannerAppearance() { banner.updateAppearance(); }
 
     private void clearVisit() {
+        serverWatch.reset();
         lastReviewAllowed = false;
         lastVisibleZoneKeys = java.util.Set.of();
         if (watch.hasBaseline()) completionDiagnostic("배달완료 화면 밖 · 수량 판독만 중지 · 저장된 구역 기준 유지");
@@ -736,6 +764,19 @@ final class DeliveryProgressController {
                 store.save(day);
                 pendingLedgerSave = store.saveError();
             }
+            if (!followup && compareSameZone && reading.clippedCards().isEmpty()
+                    && DeliveryProgressReader.defaultFilterVisible(tree,viewport,reading,band)) {
+                var frame = new DeliveryProgress.ServerDeliveryWatch.Frame(keys,selections == 1 ? selectedKey : null,
+                        DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading));
+                var completion = serverWatch.observe(frame,uptime);
+                if (completion != null && store.confirmServerFinal(day,completion,now)) {
+                    var saved = store.today(now);
+                    lastRefresh = saved.currentSweep(saved.sweepSnapshot());
+                    completionDiagnostic("서버 전송 및 구역 카드 사라짐 확인 · 완료 +" + DeliveryProgressText.orders(completion.count()));
+                    service.requestDeliveryRead();
+                    return;
+                }
+            } else serverWatch.reset();
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 if (result.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DISAPPEARED_UNVERIFIED)
                     completionDiagnostic("카드 사라짐 · 해당 구역 직접 판독 없음 · 완료 제외");
@@ -1215,6 +1256,7 @@ final class DeliveryProgressController {
             if ((delta != -1 && delta != 0)
                     || DeliverySwipeProbe.source(ordinaryCardBand,bounds,bounds != null) == DeliverySwipeProbe.Source.STRIP) {
                 watch.interruptLastCard(true);
+                serverWatch.reset();
             }
         }
         if (sweep == null && passiveComparison != null && event.getWindowId() == currentWindow)

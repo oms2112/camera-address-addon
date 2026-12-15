@@ -51,6 +51,7 @@ public final class DeliveryProgressFixtures {
         ongoingCardDecreasesSurviveChangingViewport();
         driverConfirmsDisappearingLastZoneOnce();
         driverCanConfirmSeveralParcelsFromTheLastHouse();
+        serverToastClosesOnlyTheSelectedDisappearingZone();
         durableSameZoneCompletionAcrossScreenVisits();
         visibleActionForTheLastOfSixteen();
         recordedThroughInterruptedProvider();
@@ -1394,6 +1395,67 @@ public final class DeliveryProgressFixtures {
                     && restored.driverConfirmedCount() == last && restored.metrics(START+5*M,false).completed() == 80,
                     "the last group is not counted twice when the app restarts or an old card reappears");
         }
+    }
+
+    private static void serverToastClosesOnlyTheSelectedDisappearingZone() throws Exception {
+        String receipt = "송장번호와 사진을 서버로 전송했습니다.";
+        check(DeliveryProgress.ServerDeliveryWatch.successMessage(List.of(receipt))
+                && DeliveryProgress.ServerDeliveryWatch.successMessage(List.of("송장번호와 사진을\n서버로 전송했습니다."))
+                && !DeliveryProgress.ServerDeliveryWatch.successMessage(List.of("전송 실패", "전송 완료", "안내: " + receipt)),
+                "only the observed server receipt is accepted, including display line breaks");
+        check(DeliveryProgress.ServerDeliveryWatch.navigationOrCancellation("스캔 취소")
+                && !DeliveryProgress.ServerDeliveryWatch.navigationOrCancellation(receipt),
+                "an explicit cancellation clears the armed receipt without matching success text");
+        var before = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(2,80),B,z(63,63),C,z(67,67)),A,false);
+        var after = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(63,63),C,z(67,67)),B,true);
+        var clipped = new DeliveryProgress.ServerDeliveryWatch.Frame(after.cards(),B,false);
+        var displaced = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(63,63),C,z(67,67),"d".repeat(64),z(9,9)),B,true);
+        var watcher = new DeliveryProgress.ServerDeliveryWatch();
+        watcher.observe(before,0);
+        watcher.observe(before,400);
+        watcher.received(500);
+        check(watcher.observe(after,700) == null && watcher.observe(after,1_100).equals(new DeliveryProgress.ServerDeliveryWatch.Final(A,2)),
+                "server success plus one stable selected-card disappearance records both parcels");
+        watcher.received(1_200);
+        check(watcher.observe(after,1_300) == null && watcher.observe(after,1_700) == null,
+                "a repeated toast does not close the next selected card");
+
+        watcher.reset();
+        watcher.observe(before,0);
+        watcher.observe(before,400);
+        watcher.observe(after,500);
+        check(watcher.observe(after,900) == null,"disappearance alone is consistent with cancellation");
+        watcher.received(950);
+        check(watcher.observe(after,1_000).equals(new DeliveryProgress.ServerDeliveryWatch.Final(A,2)),
+                "a receipt may arrive shortly after the confirmed card disappearance");
+        for (var view : List.of(clipped,displaced)) {
+            watcher.reset();
+            watcher.observe(before,0);
+            watcher.observe(before,400);
+            watcher.received(500);
+            watcher.observe(view,700);
+            check(watcher.observe(view,1_100) == null,"a clipped strip or new neighboring card rules out automatic completion");
+        }
+        watcher.reset();
+        watcher.observe(before,0);
+        watcher.observe(before,400);
+        watcher.received(500);
+        watcher.reset();
+        watcher.observe(after,700);
+        check(watcher.observe(after,1_100) == null,"a navigation interruption clears the receipt and baseline");
+
+        var day = day();
+        var direct = new DeliveryProgress.Watch();
+        stable(direct,day,sample(true,Map.of(A,z(80,80),B,z(63,63),C,z(67,67))),0);
+        stable(direct,day,sample(true,before.cards()),1);
+        day.rememberNames(Map.of(A,"가상 전송 구역"));
+        check(!day.confirmServerFinal(A,1,START+2*M) && day.confirmServerFinal(A,2,START+2*M),
+                "persistence reconfirms the exact last count before recording the server event");
+        day = DeliveryProgress.Day.read(day.date,day.json());
+        stable(direct,day,sample(true,before.cards()),3);
+        check(day.serverConfirmed(A) && day.driverConfirmedCount() == 0 && day.metrics(START+3*M,false).completed() == 80
+                && day.zone(A).remaining() == 0 && !day.confirmServerFinal(A,2,START+4*M),
+                "the server completion survives restart and is counted exactly once despite a stale card navigation");
     }
 
     private static void recordedThroughInterruptedProvider() throws Exception {

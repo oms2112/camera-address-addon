@@ -259,7 +259,8 @@ public final class DeliveryService extends AccessibilityService {
         info.eventTypes = enabled ? AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 | AccessibilityEvent.TYPE_WINDOWS_CHANGED | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                 | AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_VIEW_SCROLLED
-                | (DeliveryProgressStore.bannerEnabled(settings) ? AccessibilityEvent.TYPE_VIEW_SELECTED : 0) : 0;
+                | (DeliveryProgressStore.bannerEnabled(settings)
+                        ? AccessibilityEvent.TYPE_VIEW_SELECTED | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED : 0) : 0;
         setServiceInfo(info);
     }
 
@@ -293,6 +294,11 @@ public final class DeliveryService extends AccessibilityService {
         int type = event.getEventType();
         boolean malpsEvent = owner != null && MALPS.contentEquals(owner);
         boolean cameraEvent = owner != null && SAMSUNG_CAMERA.contentEquals(owner);
+        if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            if (enabled && malpsEvent && deliveryProgress != null && DeliveryProgressStore.bannerEnabled(settings)
+                    && !PickupFlow.active() && !PickupBatchFlow.active()) deliveryProgress.onServerToast(event);
+            return;
+        }
         if (enabled && deliveryProgress != null && type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             checkDeliveryWindowCoverage();
         }

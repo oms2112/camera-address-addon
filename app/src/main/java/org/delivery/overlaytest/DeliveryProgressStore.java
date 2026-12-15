@@ -73,6 +73,16 @@ final class DeliveryProgressStore {
         return false;
     }
 
+    boolean confirmServerFinal(DeliveryProgress.Day day,DeliveryProgress.ServerDeliveryWatch.Final completion,long now) {
+        try {
+            var candidate = DeliveryProgress.Day.read(day.date,day.json());
+            if (today(now) != day || !candidate.confirmServerFinal(completion.key(),completion.count(),now)) return false;
+            writeDay(candidate);
+            if (!saveError) { current = candidate; return true; }
+        } catch (Exception failed) { saveError = true; }
+        return false;
+    }
+
     boolean resolveAdditional(LocalDate date,String key,int count,boolean missing,boolean delivered,long now) {
         var day = today(now);
         if (!day.date.equals(date)) return false;

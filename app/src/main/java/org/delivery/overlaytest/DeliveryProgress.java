@@ -34,7 +34,12 @@ final class DeliveryProgress {
             if (zones.size() > 100) throw new IllegalArgumentException("Too many delivery zones");
         }
     }
-    record Change(long at, String key, int count, boolean working, int measuredInterval, boolean driverConfirmed) {}
+    record Change(long at, String key, int count, boolean working, int measuredInterval,
+                  boolean driverConfirmed,boolean serverConfirmed) {
+        Change(long at,String key,int count,boolean working,int measuredInterval,boolean driverConfirmed) {
+            this(at,key,count,working,measuredInterval,driverConfirmed,false);
+        }
+    }
     record Break(long from, long to) {}
     record Metrics(long first, long last, long completed, long workingCompleted, long workMs, long breakMs) {
         double rate() { return workMs == 0 ? 0 : workingCompleted * (double) HOUR / workMs; }
@@ -70,6 +75,99 @@ final class DeliveryProgress {
 
     static LocalDate date(long now) { return Instant.ofEpochMilli(now).atZone(ZONE).toLocalDate(); }
     static LocalDate firstOfWeek(LocalDate day) { return day.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)); }
+
+    /** Correlates a server success toast with one disappearing selected zone in the same card row. */
+    static final class ServerDeliveryWatch {
+        private static final long WINDOW_MS = 8_000;
+        record Frame(Map<String,Zone> cards,String selected,boolean completeRow) {
+            Frame { cards = Map.copyOf(cards); }
+            Map<String,Zone> positive() {
+                var result = new LinkedHashMap<String,Zone>();
+                cards.forEach((key,zone) -> { if (zone.remaining() > 0) result.put(key,zone); });
+                return result;
+            }
+        }
+        record Final(String key,int count) {}
+        private Frame pending, before, disappearance;
+        private long pendingAt, beforeAt, disappearedAt, toastAt;
+        private String toastKey;
+        private Final last;
+
+        static boolean successMessage(List<CharSequence> texts) {
+            for (CharSequence text : texts) {
+                if (text == null) continue;
+                String value = text.toString().replaceAll("[\\s\\p{Z}]+", "");
+                if (value.equals("송장번호와사진을서버로전송했습니다.") || value.equals("송장번호와사진을서버로전송했습니다")) return true;
+            }
+            return false;
+        }
+
+        static boolean navigationOrCancellation(CharSequence label) {
+            if (label == null) return false;
+            return switch (label.toString().replaceAll("[\\s\\p{Z}]+", "")) {
+                case "취소", "삭제", "삭제하기", "삭제확인", "스캔취소", "배송취소", "완료취소", "뒤로", "뒤로가기" -> true;
+                default -> false;
+            };
+        }
+
+        void reset() {
+            pending = before = disappearance = null;
+            last = null;
+            toastKey = null;
+        }
+
+        void received(long uptime) {
+            expire(uptime);
+            toastKey = last != null ? last.key() : before == null ? null : before.selected();
+            toastAt = uptime;
+        }
+
+        Final observe(Frame frame,long uptime) {
+            expire(uptime);
+            if (!frame.equals(pending)) {
+                pending = frame;
+                pendingAt = uptime;
+                return null;
+            }
+            if (uptime-pendingAt < STABILITY_MS) return null;
+            if (disappearance != null && !frame.equals(disappearance)) {
+                last = null;
+                disappearance = null;
+                toastKey = null;
+            }
+            if (before != null && frame.completeRow() && !frame.cards().containsKey(before.selected())) {
+                var others = before.positive();
+                var removed = others.remove(before.selected());
+                if (removed != null && others.equals(frame.positive())) {
+                    last = new Final(before.selected(),removed.remaining());
+                    disappearance = frame;
+                    disappearedAt = uptime;
+                    before = null;
+                }
+            }
+            if (last != null) {
+                if (!last.key().equals(toastKey)) return null;
+                Final result = last;
+                reset();
+                return result;
+            }
+            if (before != null && (!Objects.equals(before.selected(),frame.selected())
+                    || !before.positive().equals(frame.positive()))) toastKey = null;
+            Zone selected = frame.selected() == null ? null : frame.cards().get(frame.selected());
+            before = selected != null && selected.remaining() > 0 ? frame : null;
+            beforeAt = uptime;
+            return null;
+        }
+
+        private void expire(long uptime) {
+            if (before != null && uptime-beforeAt > WINDOW_MS) before = null;
+            if (toastKey != null && uptime-toastAt > WINDOW_MS) toastKey = null;
+            if (last != null && uptime-disappearedAt > WINDOW_MS) {
+                last = null;
+                disappearance = null;
+            }
+        }
+    }
 
     /** Visible frames establish a stable count. The durable comparison ledger lives in Day. */
     static final class Watch {
@@ -199,6 +297,7 @@ final class DeliveryProgress {
         private final List<Break> breaks = new ArrayList<>();
         private final Map<String,String> zoneNames = new LinkedHashMap<>();
         private final Set<String> driverClosed = new HashSet<>();
+        private final Set<String> serverClosed = new HashSet<>();
         private final Set<String> discardedLast = new HashSet<>();
         private final Map<String,Additional> additional = new LinkedHashMap<>();
         private int additionalCompleted;
@@ -361,7 +460,7 @@ final class DeliveryProgress {
                 if (initial != null && initial < incoming.remaining()) initial = null;
                 Zone current = new Zone(incoming.remaining(), initial);
                 boolean recorded = false;
-                if (compare && !driverClosed.contains(key)) {
+                if (compare && !closedZone(key)) {
                     Zone compared = comparedZones.get(key);
                     if (compared == null && current.remaining() > 0 && comparedZones.size() < 100) {
                         comparedZones.put(key,current);
@@ -412,7 +511,7 @@ final class DeliveryProgress {
         RouteStart routeStart(String key) { return routeStarts.get(key); }
 
         private boolean rememberRouteStart(String key,Zone zone,boolean sweep) {
-            if (zone.remaining() <= 0 || !key.matches(KEY) || driverClosed.contains(key) || discardedLast.contains(key)) return false;
+            if (zone.remaining() <= 0 || !key.matches(KEY) || closedZone(key) || discardedLast.contains(key)) return false;
             RouteStart prior = routeStarts.get(key);
             if (prior != null && (prior.fromSweep()
                     || !sweep && zone.remaining() <= prior.count()
@@ -560,7 +659,7 @@ final class DeliveryProgress {
             for (var entry : visible.entrySet()) {
                 String key = entry.getKey();
                 Zone zone = entry.getValue();
-                if (!zones.containsKey(key) || zone.remaining() == 0 || driverClosed.contains(key) || discardedLast.contains(key)
+                if (!zones.containsKey(key) || zone.remaining() == 0 || closedZone(key) || discardedLast.contains(key)
                         || comparedZones.size() >= 100) continue;
                 if (comparedZones.putIfAbsent(key,zone) == null) changed = true;
             }
@@ -574,6 +673,8 @@ final class DeliveryProgress {
             return counts;
         }
         boolean driverConfirmed(String key) { return driverClosed.contains(key); }
+        boolean serverConfirmed(String key) { return serverClosed.contains(key); }
+        private boolean closedZone(String key) { return driverClosed.contains(key) || serverClosed.contains(key); }
         long driverConfirmedCount() {
             return changes.stream().filter(Change::driverConfirmed).mapToLong(Change::count).sum();
         }
@@ -594,7 +695,7 @@ final class DeliveryProgress {
         boolean canConfirmLast(String key) {
             Zone zone = zones.get(key);
             return additional.isEmpty() && zoneNames.containsKey(key) && zone != null && zone.remaining() > 0
-                    && !driverClosed.contains(key) && !discardedLast.contains(key);
+                    && !closedZone(key) && !discardedLast.contains(key);
         }
 
         boolean discardLast(String key,long now) {
@@ -625,6 +726,14 @@ final class DeliveryProgress {
         }
 
         boolean confirmLast(String key,long now) {
+            return recordFinal(key,now,false);
+        }
+
+        boolean confirmServerFinal(String key,int count,long now) {
+            return canConfirmLast(key) && zones.get(key).remaining() == count && recordFinal(key,now,true);
+        }
+
+        private boolean recordFinal(String key,long now,boolean server) {
             if (!date(now).equals(date) || !canConfirmLast(key)
                     || !changes.isEmpty() && now < changes.get(changes.size()-1).at()) return false;
             var old = zones.get(key);
@@ -632,7 +741,7 @@ final class DeliveryProgress {
             rememberRouteStart(key,old,false);
             var zero = new Zone(0,old.initial());
             zones.put(key,zero);
-            driverClosed.add(key);
+            (server ? serverClosed : driverClosed).add(key);
             comparedZones.put(key,zero);
             forgetLastVisibleCount(key,count);
             boolean counted = sweepSnapshot != null && sweepSnapshot.zones().containsKey(key);
@@ -641,7 +750,7 @@ final class DeliveryProgress {
             if (!hasFirstDelivery() || !fullScope) partial = true;
             started = true;
             if (fullScope && zones.values().stream().allMatch(zone -> zone.remaining() == 0)) finished = true;
-            changes.add(new Change(now,key,count,!paused(),++measuredInterval,true));
+            changes.add(new Change(now,key,count,!paused(),++measuredInterval,!server,server));
             if (routeProgress(Map.of()).complete()) finished = true;
             return true;
         }
@@ -652,11 +761,11 @@ final class DeliveryProgress {
         }
 
         Zone applyDriverConfirmation(String key,Zone incoming) {
-            return driverClosed.contains(key) ? zones.get(key) : incoming;
+            return closedZone(key) ? zones.get(key) : incoming;
         }
 
         private Sample applyDriverConfirmations(Sample raw) {
-            if (driverClosed.isEmpty() || raw.zones().keySet().stream().noneMatch(driverClosed::contains)) return raw;
+            if (driverClosed.isEmpty() && serverClosed.isEmpty() || raw.zones().keySet().stream().noneMatch(this::closedZone)) return raw;
             var adjusted = new LinkedHashMap<String,Zone>();
             raw.zones().forEach((key,value) -> adjusted.put(key,applyDriverConfirmation(key,value)));
             return new Sample(adjusted,raw.allZones(),raw.explicitZero());
@@ -677,7 +786,7 @@ final class DeliveryProgress {
         }
         boolean setSweepSnapshot(DeliveryZoneSweep.Result result,boolean manual) {
             if (result == null || result.zones().isEmpty()) return false;
-            if (!driverClosed.isEmpty()) {
+            if (!driverClosed.isEmpty() || !serverClosed.isEmpty()) {
                 var normalized = new LinkedHashMap<String,Zone>();
                 result.zones().forEach((key,zone) -> normalized.put(key,applyDriverConfirmation(key,zone)));
                 result = new DeliveryZoneSweep.Result(normalized,result.entire());
@@ -812,8 +921,9 @@ final class DeliveryProgress {
             var done = new JSONArray();
             for (Change c : changes) {
                 var row = new JSONArray().put(c.at()).put(c.key()).put(c.count()).put(c.working());
-                if (c.measuredInterval() > 0 || c.driverConfirmed()) row.put(c.measuredInterval());
-                if (c.driverConfirmed()) row.put(true);
+                if (c.measuredInterval() > 0 || c.driverConfirmed() || c.serverConfirmed()) row.put(c.measuredInterval());
+                if (c.driverConfirmed() || c.serverConfirmed()) row.put(c.driverConfirmed());
+                if (c.serverConfirmed()) row.put(true);
                 done.put(row);
             }
             var rest = new JSONArray();
@@ -904,14 +1014,16 @@ final class DeliveryProgress {
                 if (interval < 0 || interval > 1_000_000_000 || interval < day.measuredInterval) validIntervals = false;
                 day.measuredInterval = interval;
                 boolean driver = c.optBoolean(5,false);
-                day.changes.add(new Change(at, key, n, c.getBoolean(3), interval,driver));
+                boolean server = c.optBoolean(6,false);
+                day.changes.add(new Change(at, key, n, c.getBoolean(3), interval,driver,server));
                 if (driver) day.driverClosed.add(key);
+                if (server) day.serverClosed.add(key);
                 previous = at;
             }
             if (!validIntervals) {
                 // Missing or invalid optional provenance must never discard an existing delivery record.
                 day.measuredInterval = 0;
-                day.changes.replaceAll(c -> new Change(c.at(), c.key(), c.count(), c.working(), 0,c.driverConfirmed()));
+                day.changes.replaceAll(c -> new Change(c.at(),c.key(),c.count(),c.working(),0,c.driverConfirmed(),c.serverConfirmed()));
             }
             if (compared == null) {
                 // Upgrade only keys with a previous journal entry. An old sweep-only count is

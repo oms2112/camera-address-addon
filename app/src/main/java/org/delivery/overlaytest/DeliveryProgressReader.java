@@ -92,6 +92,7 @@ final class DeliveryProgressReader {
             + "|일반정렬[▼▽▾]?|20[0-9]{2}[./-][0-9]{1,2}[./-][0-9]{1,2})$");
     private static final Pattern ZERO = Pattern.compile("^(?:금일|당일)\\h*전체\\h*배송\\h*완료\\h*[·,/ ]+남은\\h*0\\h*건$");
     private static final Pattern LOADING = Pattern.compile("^(?:로딩(?:\\h*중)?|불러오는\\h*중|조회\\h*중)(?:입니다)?[. …]*$");
+    private static final Pattern EMPTY_DELIVERIES = Pattern.compile("^조회된\\h*결과가\\h*없습니다[.]?$");
     // A scan or per-press success count is not a day-to-date count of actual transmissions.
     private static final Pattern DEPARTED = Pattern.compile("^(?:금일|당일)\\h*(?:실제\\h*전송된\\h*배송출발\\h*누계"
             + "|배송출발\\h*전송(?:\\h*(?:완료|성공))?\\h*누계)\\h*[:：]?\\h*" + QTY + "$");
@@ -106,6 +107,17 @@ final class DeliveryProgressReader {
 
     static boolean reloadVisible(Node root, Box viewport) {
         return containsAbove(root,LOADING,viewport.top()+viewport.height()/2);
+    }
+
+    static boolean wholeCardRowVisible(Node root,Box viewport,Reading reading) {
+        if (reading.headerBottom() < 0 || !reading.clippedCards().isEmpty()) return false;
+        if (reading.allZones()) return true;
+        var cards = reading.cards();
+        if (cards.isEmpty()) return containsAbove(root,EMPTY_DELIVERIES,viewport.bottom());
+        var first = cards.get(0).box();
+        var last = cards.get(cards.size()-1).box();
+        if (cards.size() > 1 && !DeliveryProgressPlacement.rowHasNoHole(cards)) return false;
+        return first.left()-viewport.left() <= first.width()/3 && viewport.right()-last.right() >= last.width()/2;
     }
 
     static Reading read(Node root, Box viewport, Trace trace) {
