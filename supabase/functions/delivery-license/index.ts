@@ -1,10 +1,15 @@
 import { handler } from "./handler.mjs";
 
 const base = Deno.env.get("SUPABASE_URL") ?? "";
-const anon = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const publishable = projectKey("SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_ANON_KEY");
+const service = projectKey("SUPABASE_SECRET_KEYS", "SUPABASE_SERVICE_ROLE_KEY");
 const adminOrigin = Deno.env.get("DELIVERY_LICENSE_ADMIN_ORIGIN") ?? "";
 let signing: Promise<CryptoKey> | undefined;
+
+function projectKey(current: string, legacy: string): string {
+  const configured = JSON.parse(Deno.env.get(current) ?? "{}") as Record<string, string>;
+  return configured.default || Deno.env.get(legacy) || "";
+}
 
 function signingKey() {
   if (!signing) {
@@ -28,10 +33,11 @@ async function call(path: string, key: string, body?: object, authorization?: st
   return response.status === 204 ? null : await response.json();
 }
 
-const database = (path: string, body?: object) => call("/rest/v1/" + path, service, body, "Bearer " + service);
+const database = (path: string, body?: object) => call("/rest/v1/" + path, service, body,
+  service.startsWith("sb_secret_") ? undefined : "Bearer " + service);
 async function session(path: string, body?: object, authorization?: string) {
   try {
-    return await call(path, anon, body, authorization);
+    return await call(path, publishable, body, authorization);
   } catch (failure) {
     const status = (failure as { status?: number }).status;
     if (status === 400 || status === 401 || status === 403) return null;
