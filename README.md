@@ -94,12 +94,12 @@ Supabase 모드에서는 신규 사용자가 이름이나 별명을 입력하면
 
 Supabase 테스트 프로젝트에 적용하는 순서
 
-1. \`supabase/migrations/202612150001_delivery_licenses.sql\`을 테스트 프로젝트에 적용하고 Supabase Auth에서만 사용할 관리자 계정을 만든 뒤, 그 계정의 사용자 UUID를 \`public.delivery_license_admins\`에 추가합니다.
-2. RSA 서명키의 PKCS#8 DER을 Base64로 인코딩해 Edge Function 비밀 설정 \`DELIVERY_LICENSE_SIGNING_PKCS8\`에 넣습니다. APK에는 동일 키의 공개키 SPKI DER을 Base64로 넣습니다. 비공개키와 Supabase 관리자 키는 앱, 관리자 HTML, 저장소에 넣지 않습니다.
-3. 관리 페이지 \`supabase/admin/\`를 HTTPS 정적 호스팅에 올리고 해당 사이트의 오리진을 비밀 설정 \`DELIVERY_LICENSE_ADMIN_ORIGIN\`에 설정합니다. PC 내부 검증은 관리자 페이지 폴더를 루프백으로만 호스팅하고 동일한 오리진을 설정합니다. Edge Function \`delivery-license\`는 \`supabase/config.toml\`의 설정으로 배포합니다. 관리자 작업은 함수가 관리자 로그인과 허용 목록을 각각 확인합니다.
-4. 스테이징 빌드에 \`-PtrialSupabaseOrigin=https://프로젝트.supabase.co\`, \`-PtrialPublicKey=공개키-base64\`를 함께 지정합니다. 두 값이 없는 APK는 기존 사용 코드 화면을 그대로 사용합니다.
+1. `supabase/migrations/202612150001_delivery_licenses.sql`을 테스트 프로젝트에 적용하고 Supabase Auth에서만 사용할 관리자 계정을 만든 뒤, 그 계정의 사용자 UUID를 `public.delivery_license_admins`에 추가합니다.
+2. RSA 서명키의 PKCS#8 DER을 Base64로 인코딩해 Edge Function 비밀 설정 `DELIVERY_LICENSE_SIGNING_PKCS8`에 넣습니다. APK에는 동일 키의 공개키 SPKI DER을 Base64로 넣습니다. 비공개키와 Supabase 관리자 키는 앱, 관리자 HTML, 저장소에 넣지 않습니다.
+3. 관리 페이지 `supabase/admin/`를 HTTPS 정적 호스팅에 올리고 해당 사이트의 오리진을 비밀 설정 `DELIVERY_LICENSE_ADMIN_ORIGIN`에 설정합니다. PC 내부 검증은 관리자 페이지 폴더를 루프백으로만 호스팅하고 동일한 오리진을 설정합니다. Edge Function `delivery-license`는 `supabase/config.toml`의 설정으로 배포합니다. 관리자 작업은 함수가 관리자 로그인과 허용 목록을 각각 확인합니다.
+4. 스테이징 빌드에 `-PtrialSupabaseOrigin=https://프로젝트.supabase.co`, `-PtrialPublicKey=공개키-base64`를 함께 지정합니다. 프로젝트가 연결되지 않았거나 기존 코드가 있는 테스트 기기는 스테이징 메인의 **5일 체험 미리보기**에서 등록 화면을 확인할 수 있습니다. 미리보기에서 서버 요청과 이용권 변경은 발생하지 않습니다.
 
-PC 검사에는 \`supabase/tests/licensing.test.mjs\`와 \`TrialGrantFixture.java\`를 사용합니다. PostgreSQL 호환 테스트 실행기의 고정 버전은 PGlite 0.4.0이며 npm 패키지의 \`package/\`를 \`build/trial-postgres/\`에 풀면 Node 테스트를 실행할 수 있습니다. 이 검증은 실제 Supabase 프로젝트나 갤럭시를 변경하지 않습니다.
+PC 검사에는 `supabase/tests/licensing.test.mjs`와 `TrialGrantFixture.java`를 사용합니다. PostgreSQL 호환 테스트 실행기의 고정 버전은 PGlite 0.4.0이며 npm 패키지의 `package/`를 `build/trial-postgres/`에 풀면 Node 테스트를 실행할 수 있습니다. 이 검증은 실제 Supabase 프로젝트나 갤럭시를 변경하지 않습니다.
 
 배포 APK는 프로젝트의 release 빌드로 만들며 기존 설치 위에 업데이트할 수 있도록 이전 APK와 동일한 서명 키를 사용합니다.
 

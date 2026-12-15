@@ -160,8 +160,9 @@ public final class MainActivity extends Activity {
         trialAction.setAllCaps(false);
         ui.action(trialAction,Color.WHITE,ui.accent,true);
         trialAction.setOnClickListener(view -> {
-            if (TrialAccess.selected(this)) refreshTrial(view);
-            else showTrial();
+            if (TrialAccess.configured() && TrialAccess.selected(this)) refreshTrial(view);
+            else if (mayStartTrial()) showTrial(false);
+            else if (mayPreviewTrial()) showTrial(true);
         });
         place(panel,trialAction,4);
 
@@ -662,20 +663,36 @@ public final class MainActivity extends Activity {
                 && !OnlineLicense.selected(this) && !settings.contains(Activation.CODE);
     }
 
-    private void showTrial() {
+    private boolean mayPreviewTrial() {
+        return "parser-staging".equals(BuildConfig.PARSER_RULES_REF)
+                && !mayStartTrial() && !(TrialAccess.configured() && TrialAccess.selected(this));
+    }
+
+    private void showTrial(boolean preview) {
         trialPromptShown = true;
         var alias = new android.widget.EditText(this);
         alias.setSingleLine(true);
-        alias.setHint("이름 또는 별명");
+        alias.setHint(preview ? "테스트 별명" : "이름 또는 별명");
         alias.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(60)});
-        var dialog = new AlertDialog.Builder(this).setTitle("무료 체험 5일")
-                .setMessage("이름 또는 별명만 입력하면 바로 시작할 수 있어요.")
+        var dialog = new AlertDialog.Builder(this).setTitle(preview ? "무료 체험 5일 · 미리보기" : "무료 체험 5일")
+                .setMessage(preview ? "별명을 입력하면 체험 시작 화면을 볼 수 있어요. 현재 이용 기간은 그대로 유지됩니다."
+                        : "이름 또는 별명만 입력하면 바로 시작할 수 있어요.")
                 .setView(ui.dialogField(alias)).setNegativeButton("나중에",null)
                 .setNeutralButton("사용 코드 등록",(window,which) -> showActivation())
                 .setPositiveButton("5일 무료 체험 시작",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String name = alias.getText().toString().strip();
             if (name.isEmpty()) { alias.setError("이름 또는 별명을 입력해 주세요."); return; }
+            if (preview) {
+                dialog.dismiss();
+                long sampleExpiry = System.currentTimeMillis()+5*org.delivery.license.LicenseCode.DAY_MS;
+                var format = java.text.DateFormat.getDateTimeInstance(
+                        java.text.DateFormat.MEDIUM,java.text.DateFormat.SHORT);
+                new AlertDialog.Builder(this).setTitle("체험 시작 · 미리보기")
+                        .setMessage(name + " 님\n남은 기간 5일\n만료 " + format.format(new java.util.Date(sampleExpiry)))
+                        .setPositiveButton("닫기",null).show();
+                return;
+            }
             view.setEnabled(false);
             TrialAccess.start(this,name,error -> {
                 if (isFinishing() || isDestroyed() || !dialog.isShowing()) return;
@@ -742,8 +759,10 @@ public final class MainActivity extends Activity {
         long remaining = expiry - Activation.now(this);
         boolean trial = TrialAccess.selected(this);
         boolean onlineCode = trial || OnlineLicense.selected(this);
-        trialAction.setVisibility(TrialAccess.configured() && (trial || mayStartTrial()) ? View.VISIBLE : View.GONE);
-        trialAction.setText(trial ? "이용 갱신" : "5일 무료 체험");
+        boolean liveTrial = TrialAccess.configured() && trial;
+        boolean previewTrial = mayPreviewTrial();
+        trialAction.setVisibility(liveTrial || mayStartTrial() || previewTrial ? View.VISIBLE : View.GONE);
+        trialAction.setText(previewTrial ? "5일 체험 미리보기" : liveTrial ? "이용 갱신" : "5일 무료 체험");
         String licenseText = trial ? TrialAccess.status(this) : onlineCode ? OnlineLicense.status(this)
                 : expiry == 0 ? "사용 코드 등록 필요" : "사용 기간 만료";
         if (licensed) {
@@ -857,7 +876,7 @@ public final class MainActivity extends Activity {
         MaintenanceJob.syncBackup(this);
         handler.post(refresh);
         githubUpdates.resume();
-        if (!trialPromptShown && mayStartTrial()) showTrial();
+        if (!trialPromptShown && mayStartTrial()) showTrial(false);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
