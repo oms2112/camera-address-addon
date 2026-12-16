@@ -1414,6 +1414,16 @@ public final class DeliveryProgressFixtures {
         var defaultDot = DeliveryProgressPlacement.place(first,60,60,null,null);
         check(defaultDot.top() > 235 && defaultDot.bottom() < 714 && first.equals(gap),
                 "a never-moved banner still starts below the filter and above the app footer");
+        var opening = DeliveryProgressPlacement.movementBounds(screen,null,false,false,false);
+        var outside = DeliveryProgressPlacement.movementBounds(screen,gap,false,true,false);
+        check(opening.equals(screen)
+                        && DeliveryProgressPlacement.anchored(outside,gap,60,60,null,null).equals(defaultDot),
+                "an unrecognized delivery layout keeps a safe overlay, and a known default keeps its anchor outside");
+        var savedDuringOpening = DeliveryProgressPlacement.movementBounds(screen,null,true,false,false);
+        check(DeliveryProgressPlacement.anchored(savedDuringOpening,null,60,60,180,30)
+                        .equals(DeliveryProgressPlacement.anchored(moved,gap,60,60,180,30))
+                        && DeliveryProgressPlacement.movementBounds(screen,null,true,false,true) == null,
+                "a saved user anchor survives a missing delivery layout while scanning still requires a safe gap");
         var top = DeliveryProgressPlacement.place(moved,60,60,-25,-120);
         var bottom = DeliveryProgressPlacement.place(away,60,60,350,820);
         check(top.top() == screen.top() && top.top() < gap.top()

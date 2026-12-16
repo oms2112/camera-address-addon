@@ -143,7 +143,7 @@ final class DeliveryProgressPlacement {
                                                       DeliveryProgressReader.Box initialGap,
                                                       boolean userPosition,boolean outside,boolean scanning) {
         if (scanning && !outside) return initialGap;
-        return userPosition || outside ? screenSafe : initialGap;
+        return userPosition || outside || initialGap == null ? screenSafe : initialGap;
     }
 
     /** Use the delivery gap as the initial anchor, not as a limit on dragging or expansion. */

@@ -48,7 +48,7 @@ final class DeliveryProgressBanner {
     private Track track;
     private GradientDrawable background;
     private WindowManager.LayoutParams params;
-    private DeliveryProgressReader.Box safe, screenSafe, initialGap, position;
+    private DeliveryProgressReader.Box safe, screenSafe, defaultViewport, defaultGap, scanGap, position;
     private DeliveryProgressText.Banner data;
     private DeliveryProgressText.Overview overview;
     private DeliveryProgressText.ZoneRow confirming;
@@ -100,11 +100,21 @@ final class DeliveryProgressBanner {
     void show(DeliveryProgressText.Banner data,DeliveryProgressReader.Box viewport,int headerBottom,int controlsTop,
               DeliveryProgressText.Overview overview) {
         screenSafe = DeliveryProgressPlacement.screenBounds(viewport,dp(4));
-        initialGap = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(4));
+        if (!viewport.equals(defaultViewport)) {
+            defaultViewport = viewport;
+            defaultGap = null;
+        }
+        boolean scanning = refreshing || manualBrowsing;
+        boolean needsDefault = defaultGap == null && x == null && y == null;
+        if (scanning || needsDefault) {
+            var gap = DeliveryProgressPlacement.bannerBounds(viewport,headerBottom,controlsTop,dp(4));
+            if (scanning) scanGap = gap;
+            if (needsDefault && fitsCompact(gap)) defaultGap = gap;
+        }
         if (expansion.showDelivery()) collapse();
         outside = false;
         safe = permittedBounds();
-        if (safe == null || safe.height() < dp(48) || safe.width() < dp(48)) { hide(); return; }
+        if (!fitsCompact(safe)) { hide(); return; }
         this.data = data;
         this.overview = overview;
         if (confirming != null && (overview == null || !overview.date().equals(confirmationDate)
@@ -120,9 +130,8 @@ final class DeliveryProgressBanner {
         if (expansion.showOutside(windowId)) collapse();
         outside = true;
         screenSafe = DeliveryProgressPlacement.screenBounds(viewport,dp(4));
-        initialGap = null;
         safe = permittedBounds();
-        if (safe == null || safe.height() < dp(48) || safe.width() < dp(48)) { hide(); return; }
+        if (!fitsCompact(safe)) { hide(); return; }
         data = DeliveryProgressText.outside(remaining);
         overview = snapshot;
         apply();
@@ -138,7 +147,7 @@ final class DeliveryProgressBanner {
 
     void hide() {
         placement("숨김 · 표시 영역 미확인");
-        safe = screenSafe = initialGap = position = null;
+        safe = screenSafe = scanGap = position = null;
         data = null;
         overview = null;
         clearConfirmation();
@@ -500,7 +509,7 @@ final class DeliveryProgressBanner {
             if (!bodyOverflow && bodyScroll.getScrollY() != 0) bodyScroll.scrollTo(0,0);
             height=Math.min(safe.height(),head+layout.bodyHeight());
         }
-        var target=DeliveryProgressPlacement.place(safe,width,height,x,y);
+        var target=DeliveryProgressPlacement.anchored(safe,defaultGap,width,height,x,y);
         if (target == null) { hide(); return; }
         placement("표시 · " + (expanded && done ? "배송 완료" : outside ? expanded ? "외부 마지막 확인" : "외부 원형"
                 : expanded ? "펼침" : "접힘")
@@ -551,8 +560,13 @@ final class DeliveryProgressBanner {
     }
     private int diameter() { return Math.min(dp(60),Math.min(safe.width(),safe.height())); }
     private DeliveryProgressReader.Box permittedBounds() {
-        return DeliveryProgressPlacement.movementBounds(screenSafe,initialGap,x != null && y != null,outside,
-                manualBrowsing || refreshing);
+        boolean scanning = manualBrowsing || refreshing;
+        var gap = scanning && !outside ? scanGap : defaultGap;
+        return DeliveryProgressPlacement.movementBounds(screenSafe,gap,x != null && y != null,outside,scanning);
+    }
+
+    private boolean fitsCompact(DeliveryProgressReader.Box bounds) {
+        return bounds != null && bounds.height() >= dp(48) && bounds.width() >= dp(48);
     }
     private int backgroundColor() {
         return DeliveryProgressText.bannerBackground(settings.getInt(DeliveryProgressStore.BACKGROUND_TRANSPARENCY,
