@@ -205,6 +205,13 @@ public final class MainActivity extends Activity {
         hideCompleted.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(DeliveryProgressStore.HIDE_COMPLETED_BANNER, checked).apply());
         place(progressOptions, hideCompleted, 2);
+        Switch deliveryOnly = new Switch(this);
+        deliveryOnly.setText("배달완료 화면에서만 배너 표시");
+        ui.toggle(deliveryOnly);
+        deliveryOnly.setChecked(DeliveryProgressStore.deliveryScreenOnly(settings));
+        deliveryOnly.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(DeliveryProgressStore.DELIVERY_SCREEN_ONLY, checked).apply());
+        place(progressOptions, deliveryOnly, 2);
         addDeliveryTransparency(progressOptions);
         divider(features);
         LinearLayout cameraOptions = collapsibleSection(features, "카메라와 주소 안내", "카메라 열기 · 동 확인 · 주소 음성",

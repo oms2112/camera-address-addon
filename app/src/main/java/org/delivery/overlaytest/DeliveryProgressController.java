@@ -562,6 +562,10 @@ final class DeliveryProgressController {
 
     private void showOutside(int windowId) {
         if (administratorForeground) return;
+        if (DeliveryProgressStore.deliveryScreenOnly(AddonState.preferences(service))) {
+            banner.leaveScreen();
+            return;
+        }
         long now = System.currentTimeMillis();
         var day = store.today(now);
         banner.showOutside(day.lastBannerRemaining(),DeliveryProgressText.lastConfirmedOverview(day,now),viewport(),windowId);
@@ -575,7 +579,10 @@ final class DeliveryProgressController {
 
     boolean isAdministratorForeground() { return administratorForeground; }
 
-    void updateBannerAppearance() { banner.updateAppearance(); }
+    void updateBannerAppearance() {
+        if (banner.isOutside() && DeliveryProgressStore.deliveryScreenOnly(AddonState.preferences(service))) banner.leaveScreen();
+        else banner.updateAppearance();
+    }
 
     private void clearVisit() {
         if (!serverWatchFollowup) resetServerWatch();

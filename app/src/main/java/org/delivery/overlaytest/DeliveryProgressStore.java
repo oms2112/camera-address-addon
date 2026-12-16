@@ -25,6 +25,11 @@ final class DeliveryProgressStore {
     static boolean hideCompletedBanner(android.content.SharedPreferences settings) {
         return settings.getBoolean(HIDE_COMPLETED_BANNER, false);
     }
+    static final String DELIVERY_SCREEN_ONLY = "deliveryBannerDeliveryScreenOnly";
+    /** Show the banner only on the driver app's 배달완료 screen, not as the small badge on its other screens. */
+    static boolean deliveryScreenOnly(android.content.SharedPreferences settings) {
+        return settings.getBoolean(DELIVERY_SCREEN_ONLY, false);
+    }
     private static DeliveryProgressStore instance;
     private final File directory;
     private byte[] key;

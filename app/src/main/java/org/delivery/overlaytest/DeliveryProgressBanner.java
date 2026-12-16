@@ -93,6 +93,8 @@ final class DeliveryProgressBanner {
 
     void updateAppearance() { apply(); }
 
+    boolean isOutside() { return outside && window != null; }
+
     void show(DeliveryProgressText.Banner data,DeliveryProgressReader.Box viewport,int headerBottom,int controlsTop) {
         show(data,viewport,headerBottom,controlsTop,null);
     }
