@@ -49,6 +49,7 @@ public final class DeliveryProgressFixtures {
         completionBannerPreferenceDoesNotChangeTheJournal();
         followupScanCancellationDoesNotInventDelivery();
         followupReceiptsResolveOnlyTheirOwnZone();
+        followupScanKeepsOneParcelWhenTheZoneChanges();
         missingMultiParcelScanCanBeCancelled();
         oldPendingLastCardCanBeDiscardedWithoutACompletion();
         confirmedExtraDeliveryKeepsOriginalDeparture();
@@ -1180,6 +1181,59 @@ public final class DeliveryProgressFixtures {
                         && reopened.savedCompletion(START+5*M).count() == 147
                         && DeliveryProgressText.hideCompletedBanner(true,reopened,START+5*M),
                 "completion and its banner preference restore without changing the original departure count");
+    }
+
+    private static void followupScanKeepsOneParcelWhenTheZoneChanges() throws Exception {
+        var watch = new DeliveryProgress.FollowupScanWatch();
+        var day = day();
+        day.setManualDeparture(146);
+        var direct = new DeliveryProgress.Watch();
+        stable(direct,day,route(146,146),0);
+        stable(direct,day,route(0,146),1);
+        var baseline = day.metrics(START+M,false);
+        var temporary = Map.of(B,z(1,null));
+        var assigned = Map.of(C,z(1,null));
+        var both = Map.of(B,z(1,null),C,z(1,null));
+        check(DeliveryProgress.FollowupScanWatch.scanSucceeded(List.of("스캔 성공."))
+                        && !DeliveryProgress.FollowupScanWatch.scanSucceeded(List.of("스캔정보가 취소되었습니다.")),
+                "only the scan-success message starts the reassignment window");
+        watch.observe(Map.of(),null,Set.of(),100);
+        watch.observe(temporary,B,Set.of(),400);
+        watch.scanned(500);
+        day.observeAdditional(temporary,false);
+        day.rememberNames(Map.of(B,"기타"));
+        check(watch.observe(both,B,Set.of(B),700).waiting() && day.additionalRemaining() == 1,
+                "an overlapping newly assigned card during one scan does not add another parcel immediately");
+        check(watch.observe(assigned,null,Set.of(B),900).waiting(),"a replacement must settle before moving the entry");
+        var assignment = watch.observe(assigned,null,Set.of(B),1_300).assignment();
+        check(assignment != null && day.reassignAdditionalScan(assignment,"가상 C")
+                        && !day.reassignAdditionalScan(assignment,"가상 C"),
+                "the replacement moves the tracked parcel without creating a second entry");
+        var saved = DeliveryProgress.Day.read(day.date,day.json());
+        check(saved.additional().keySet().equals(Set.of(C)) && saved.additionalRemaining() == 1
+                        && saved.metrics(START+2*M,false).equals(baseline),
+                "reopening preserves only the assigned parcel and the delivery history");
+        check(saved.cancelScans(C,1,0,START+3*M) && saved.additionalRemaining() == 0
+                        && saved.savedCompletion(START+3*M).count() == 146
+                        && saved.metrics(START+3*M,false).equals(baseline),"the confirmed cancel leaves no temporary row behind");
+
+        watch.observe(Map.of(),null,Set.of(),5_000);
+        watch.scanned(5_100);
+        watch.observe(temporary,B,Set.of(),5_300);
+        check(watch.observe(both,B,Set.of(B),5_600).waiting()
+                        && !watch.observe(both,B,Set.of(B),9_200).waiting(),
+                "two cards that persist beyond the reassignment window remain independent");
+        watch.observe(Map.of(),null,Set.of(B),10_000);
+        watch.scanned(10_100);
+        watch.observe(temporary,B,Set.of(B),10_200);
+        check(watch.observe(assigned,null,Set.of(B),10_600).assignment() == null,
+                "an older unresolved extra is never transferred to a new scan");
+        watch.observe(Map.of(),null,Set.of(),11_000);
+        watch.scanned(11_100);
+        watch.observe(temporary,B,Set.of(),11_200);
+        watch.scanned(11_400);
+        check(!watch.observe(both,B,Set.of(B),11_600).waiting(),
+                "separate scan confirmations must be allowed to contribute independent counts");
     }
 
     private static void missingMultiParcelScanCanBeCancelled() throws Exception {

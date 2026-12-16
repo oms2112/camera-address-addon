@@ -101,6 +101,18 @@ final class DeliveryProgressStore {
         return false;
     }
 
+    boolean reassignAdditionalScan(DeliveryProgress.Day day,DeliveryProgress.FollowupScanWatch.Assignment assignment,
+                                  String name,long now) {
+        try {
+            if (today(now) != day) return false;
+            var candidate = DeliveryProgress.Day.read(day.date,day.json());
+            if (!candidate.reassignAdditionalScan(assignment,name)) return false;
+            writeDay(candidate);
+            if (!saveError) { current = candidate; return true; }
+        } catch (Exception failed) { saveError = true; }
+        return false;
+    }
+
     boolean confirmManualCoverage(DeliveryProgress.Day day,DeliveryZoneSweep.Result reviewed,
                                   java.util.Map<String,String> names,long now) {
         try {

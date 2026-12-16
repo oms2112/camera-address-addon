@@ -94,6 +94,78 @@ final class DeliveryProgress {
         }
     }
 
+    /** Identifies a single new scan whose temporary "기타" card is replaced by its assigned zone. */
+    static final class FollowupScanWatch {
+        private static final long WINDOW_MS = 4_000;
+        private static final long TOAST_GRACE_MS = 1_200;
+        record Assignment(String temporary,String assigned) {}
+        record Read(boolean waiting,Assignment assignment) {
+            private static final Read NONE = new Read(false,null);
+            private static final Read WAITING = new Read(true,null);
+        }
+        private long emptyAt = -1, scannedAt = -1, temporaryAt, assignedAt;
+        private String temporary, assigned;
+
+        static boolean scanSucceeded(List<CharSequence> texts) {
+            return texts.stream().filter(Objects::nonNull).map(CharSequence::toString)
+                    .map(value -> value.replaceAll("[\\s\\p{Z}]+",""))
+                    .anyMatch(value -> value.equals("스캔성공") || value.equals("스캔성공."));
+        }
+
+        void scanned(long uptime) {
+            if (scannedAt >= 0 || emptyAt < 0 || uptime-emptyAt > WINDOW_MS
+                    || temporary != null && uptime-temporaryAt > TOAST_GRACE_MS) {
+                reset();
+                return;
+            }
+            scannedAt = uptime;
+        }
+
+        Read observe(Map<String,Zone> cards,String other,Set<String> pending,long uptime) {
+            if (cards.isEmpty()) {
+                if (temporary != null || scannedAt >= 0 && uptime-scannedAt > WINDOW_MS) reset();
+                emptyAt = uptime;
+                return Read.NONE;
+            }
+            if (emptyAt < 0 || uptime-(scannedAt >= 0 ? scannedAt : emptyAt) > WINDOW_MS) return ignore();
+            if (temporary != null && scannedAt < 0 && uptime-temporaryAt > TOAST_GRACE_MS) return ignore();
+            if (other != null) {
+                if (cards.get(other).remaining() != 1) return ignore();
+                if (temporary == null && cards.size() == 1 && !pending.contains(other)) {
+                    temporary = other;
+                    temporaryAt = uptime;
+                }
+                if (!other.equals(temporary)) return ignore();
+                assigned = null;
+                if (cards.size() == 1) return Read.NONE;
+                if (cards.size() == 2 && cards.entrySet().stream().anyMatch(entry -> !other.equals(entry.getKey())
+                        && entry.getValue().remaining() == 1 && !pending.contains(entry.getKey()))) return Read.WAITING;
+                return ignore();
+            }
+            if (temporary == null || cards.size() != 1) return ignore();
+            var card = cards.entrySet().iterator().next();
+            if (card.getValue().remaining() != 1 || pending.contains(card.getKey())) return ignore();
+            if (!card.getKey().equals(assigned)) {
+                assigned = card.getKey();
+                assignedAt = uptime;
+            }
+            if (scannedAt < 0 || uptime-assignedAt < STABILITY_MS) return Read.WAITING;
+            var assignment = new Assignment(temporary,assigned);
+            reset();
+            return new Read(false,assignment);
+        }
+
+        private Read ignore() {
+            reset();
+            return Read.NONE;
+        }
+
+        void reset() {
+            emptyAt = scannedAt = -1;
+            temporary = assigned = null;
+        }
+    }
+
     /** Pairs an explicit result with an isolated change to one identified zone. */
     static final class ServerDeliveryWatch {
         private static final long WINDOW_MS = 8_000;
@@ -892,6 +964,20 @@ final class DeliveryProgress {
         boolean followupMode() { return !additional.isEmpty() || originalCompletion() != null; }
         Map<String,Additional> additional() { return Collections.unmodifiableMap(additional); }
         long additionalRemaining() { return additional.values().stream().mapToLong(Additional::remaining).sum(); }
+
+        boolean reassignAdditionalScan(FollowupScanWatch.Assignment assignment,String name) {
+            String temporary = assignment.temporary(), assigned = assignment.assigned();
+            var load = additional.get(temporary);
+            if (load == null || load.unresolved() != 1 || load.remaining() != 1
+                    || !"기타".equals(zoneNames.get(temporary)) || additional.containsKey(assigned)
+                    || !assigned.matches(KEY) || name == null || name.isBlank() || name.length() > 52 || "기타".equals(name))
+                return false;
+            additional.remove(temporary);
+            if (!zones.containsKey(temporary)) zoneNames.remove(temporary);
+            additional.put(assigned,load);
+            zoneNames.put(assigned,name);
+            return true;
+        }
 
         /** A post-close count change has no delivery/cancellation provenance. Keep it out of the journal. */
         boolean observeAdditional(Map<String,Zone> observed,boolean positiveOnly) {

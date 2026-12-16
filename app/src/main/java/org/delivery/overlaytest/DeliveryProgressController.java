@@ -40,6 +40,7 @@ final class DeliveryProgressController {
     private final DeliveryProgress.PhotoCompletionWatch photoCompletion = new DeliveryProgress.PhotoCompletionWatch();
     private final Runnable serverResultRead = this::resampleServerResult;
     private final DeliveryProgress.AddedParcelWatch addedParcelWatch = new DeliveryProgress.AddedParcelWatch();
+    private final DeliveryProgress.FollowupScanWatch followupScanWatch = new DeliveryProgress.FollowupScanWatch();
     private long lastServerToastEvent = -1;
     private boolean awaitingDefaultFilter;
     private long filterChangedAt = -1;
@@ -189,6 +190,7 @@ final class DeliveryProgressController {
         if (sweep != null || manualScan != null || manualStartUntil != 0) return;
         manualVerifiedAbsent.clear();
         clearPhotoCompletion("수동 갱신 시작");
+        followupScanWatch.reset();
         resetServerWatch();
 
 
@@ -202,6 +204,7 @@ final class DeliveryProgressController {
         if (!deliveryPage || sweep != null) return;
         resetServerWatch();
         clearPhotoCompletion("수동 훑기 조작");
+        followupScanWatch.reset();
 
 
         if (manualScan != null) {
@@ -295,6 +298,7 @@ final class DeliveryProgressController {
             lastReviewAllowed = false;
             manualVerifiedAbsent.clear();
             clearPhotoCompletion("필터 조작");
+            followupScanWatch.reset();
             awaitingDefaultFilter = true;
             filterChangedAt = SystemClock.elapsedRealtime();
             watch.interruptLastCard(true);
@@ -305,6 +309,7 @@ final class DeliveryProgressController {
             if (DeliverySwipeProbe.source(ordinaryCardBand,bounds,bounds != null) == DeliverySwipeProbe.Source.STRIP) {
                 resetServerWatch();
                 clearPhotoCompletion("구역 카드 선택");
+                followupScanWatch.reset();
             }
         }
         manualStartUntil = 0;
@@ -318,6 +323,7 @@ final class DeliveryProgressController {
             lastReviewAllowed = false;
             manualVerifiedAbsent.clear();
             clearPhotoCompletion("필터 선택");
+            followupScanWatch.reset();
             awaitingDefaultFilter = true;
             filterChangedAt = SystemClock.elapsedRealtime();
             watch.interruptLastCard(true);
@@ -331,8 +337,18 @@ final class DeliveryProgressController {
         if (eventTime <= lastServerToastEvent
                 || SystemClock.uptimeMillis()-eventTime > 3_000 || source == null || !"android.widget.Toast".contentEquals(source)) return;
         var notice = DeliveryProgress.ServerDeliveryWatch.notice(event.getText());
-        if (notice == null) return;
+        if (notice == null) {
+            long now = System.currentTimeMillis();
+            if (!DeliveryProgress.FollowupScanWatch.scanSucceeded(event.getText())
+                    || !DeliveryProgress.date(now).equals(date) || awaitingDefaultFilter
+                    || sweep != null || manualScan != null || !store.today(now).followupMode()) return;
+            lastServerToastEvent = eventTime;
+            followupScanWatch.scanned(SystemClock.elapsedRealtime());
+            service.requestDeliveryRead();
+            return;
+        }
         lastServerToastEvent = eventTime;
+        followupScanWatch.reset();
         String diagnostic = notice == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED
                 ? "스마일마스터 스캔정보 취소 알림 수신" : "스마일마스터 서버 전송 성공 알림 수신";
         if (DeliveryProgress.date(System.currentTimeMillis()).equals(date)
@@ -362,6 +378,7 @@ final class DeliveryProgressController {
     void onPhotoSignScreen() {
         if (awaitingDefaultFilter || sweep != null || manualScan != null
                 || !DeliveryProgress.date(System.currentTimeMillis()).equals(date)) return;
+        followupScanWatch.reset();
         long uptime = SystemClock.elapsedRealtime();
         if (photoCompletion.photoOpened(uptime)) {
             completionDiagnostic("사진/서명 열림 · 이전 구역 판독 유지");
@@ -379,6 +396,7 @@ final class DeliveryProgressController {
     void stopResultTracking(String reason) {
         resetServerWatch();
         clearPhotoCompletion(reason);
+        followupScanWatch.reset();
     }
 
     private void resetServerWatch() {
@@ -491,6 +509,7 @@ final class DeliveryProgressController {
 
         clearVisit();
         resetServerWatch();
+        followupScanWatch.reset();
         photoCompletion.reset();
         currentWindow = -1;
         sampledAt = -1;
@@ -650,6 +669,7 @@ final class DeliveryProgressController {
             currentWindow = root.getWindowId();
             if (!today.equals(date)) {
                 resetServerWatch();
+                followupScanWatch.reset();
                 photoCompletion.reset();
                 awaitingDefaultFilter = false;
                 pendingLedgerSave = false;
@@ -933,6 +953,8 @@ final class DeliveryProgressController {
                     && reading.clippedCards().isEmpty();
             boolean completeRow = followup && currentCards.isEmpty() ? emptyFollowup
                     : !reader.missingNodes && (knownWholeRow || DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading));
+            if (followup && defaultFilter && completeRow
+                    && reconcileFollowupScan(day,currentCards,names,now,uptime)) return;
             if (compareSameZone && defaultFilter && (!reader.missingNodes || knownFourCards) && (!followup || completeRow)) {
                 if (serverWatchFollowup != followup) resetServerWatch();
                 serverWatchFollowup = followup;
@@ -1104,6 +1126,23 @@ final class DeliveryProgressController {
                 && lastZone != null && lastZone.remaining() == keys.get(last).remaining();
         return new DeliveryProgress.ServerDeliveryWatch.RowFront(order,first.column() == 0,lastAlreadyKnown,
                 day.positiveKeysFromEntireSweep());
+    }
+
+    private boolean reconcileFollowupScan(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> cards,
+                                          Map<String,String> names,long now,long uptime) {
+        if (!names.keySet().containsAll(cards.keySet())) return false;
+        String other = cards.keySet().stream().filter(key -> "기타".equals(names.get(key))).findFirst().orElse(null);
+        var reading = followupScanWatch.observe(cards,other,day.additional().keySet(),uptime);
+        if (reading.waiting()) return true;
+        var assignment = reading.assignment();
+        if (assignment == null || !day.additional().containsKey(assignment.temporary())) return false;
+        if (!store.reassignAdditionalScan(day,assignment,names.get(assignment.assigned()),now))
+            return store.saveError();
+        resetServerWatch();
+        watch.suspend();
+        completionDiagnostic("추가 스캔 구역 배정 확인 · 기타 1건을 새 구역으로 이동 · 완료 기록 유지");
+        service.requestDeliveryRead();
+        return true;
     }
 
     private boolean observeMissedParcel(DeliveryProgress.Day day,DeliveryProgressReader.Reading reading,
@@ -1539,7 +1578,10 @@ final class DeliveryProgressController {
                 lastReviewAllowed = false;
                 watch.interruptLastCard(true);
                 if (!serverWatchFollowup || fromStrip) resetServerWatch();
-                if (fromStrip) clearPhotoCompletion("구역 카드 줄 스크롤 확인");
+                if (fromStrip) {
+                    clearPhotoCompletion("구역 카드 줄 스크롤 확인");
+                    followupScanWatch.reset();
+                }
                 service.cancelDeliveryTimeout(serverResultRead);
                 addedParcelWatch.reset();
             }
