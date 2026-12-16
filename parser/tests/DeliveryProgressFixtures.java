@@ -1851,6 +1851,34 @@ public final class DeliveryProgressFixtures {
         check(completed == 95,"the 12:28 completed total was " + completed);
         check(remaining == 50,"the 12:28 remaining total was " + remaining);
         check(!resumed.confirmServerFinal(d,1,START+8*M),"the 12:28 success is recorded once");
+
+        var lastTwoCards = new ServerDeliveryWatch.Frame(Map.of(e,z(1,null),f,z(26,null)),e,true);
+        var finalSurvivor = new ServerDeliveryWatch.Frame(Map.of(f,z(26,null)),f,true);
+        photo.reset();
+        photo.remember(lastTwoCards,2_000);
+        check(photo.photoOpened(3_000),"the 13:23 replay pins the card before the camera opens");
+        check(photo.observe(lastTwoCards,6_800) == null && !photo.photoOpened(7_500)
+                        && photo.active(7_500),
+                "a transient delivery-list read before the photo dialog returns cannot erase the pre-photo card");
+        check(photo.received(ServerDeliveryWatch.Notice.SENT,9_000),"the return still links the verified receipt");
+        photo.observe(finalSurvivor,9_500);
+        photo.observe(finalSurvivor,10_000);
+        var lastTwoResult = photo.observe(finalSurvivor,10_500);
+        check(new ServerDeliveryWatch.Result(e,1,0,ServerDeliveryWatch.Notice.SENT).equals(lastTwoResult),
+                "the 13:23 replay confirms one disappearance and keeps the other zone at 26");
+        resumed.rememberNames(Map.of(e,"가상 구역 E"));
+        var oneLeft = Map.of(e,z(1,null));
+        stable(watch,resumed,sample(false,oneLeft),9);
+        resumed.setSweepSnapshot(DeliveryManualZoneScan.refreshKnown(resumed.sweepSnapshot(),oneLeft),true);
+        check(resumed.metrics(START+9*M,false).completed() == 118 && resumed.sweepSnapshot().remaining() == 27,
+                "the 13:23 replay starts at 118 completed and 27 remaining");
+        check(resumed.confirmServerFinal(lastTwoResult.key(),lastTwoResult.before(),START+10*M)
+                        && resumed.metrics(START+10*M,false).completed() == 119
+                        && resumed.sweepSnapshot().remaining() == 26,
+                "the 13:23 replay saves 119 completed and 26 remaining");
+        var afterRestart = DeliveryProgress.Day.read(resumed.date,resumed.json());
+        check(!afterRestart.confirmServerFinal(e,1,START+11*M),"the 13:23 receipt cannot be counted again after reload");
+
         photo.reset();
         check(!photo.received(ServerDeliveryWatch.Notice.SENT,8_000),"unrelated successful notices do not arm the photo path");
         photo.remember(before,9_000);

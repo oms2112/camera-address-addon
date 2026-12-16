@@ -183,7 +183,7 @@ final class DeliveryProgressController {
     void requestRefresh() {
         if (sweep != null || manualScan != null || manualStartUntil != 0) return;
         manualVerifiedAbsent.clear();
-        photoCompletion.reset();
+        clearPhotoCompletion("수동 갱신 시작");
         serverWatch.reset();
 
 
@@ -196,7 +196,7 @@ final class DeliveryProgressController {
     private void manualAction(boolean confirmEntire) {
         if (!deliveryPage || sweep != null) return;
         serverWatch.reset();
-        photoCompletion.reset();
+        clearPhotoCompletion("수동 훑기 조작");
 
 
         if (manualScan != null) {
@@ -278,18 +278,18 @@ final class DeliveryProgressController {
             if (event.getText().stream().anyMatch(DeliveryProgress.ServerDeliveryWatch::backControl)
                     || DeliveryProgress.ServerDeliveryWatch.backControl(event.getContentDescription())) {
                 serverWatch.reset();
-                photoCompletion.reset();
+                clearPhotoCompletion("뒤로가기 조작");
             }
             else if (event.getText().stream().anyMatch(DeliveryProgress.ServerDeliveryWatch::cancellationControl)
                     || DeliveryProgress.ServerDeliveryWatch.cancellationControl(event.getContentDescription())) {
                 serverWatch.clearNotice();
-                photoCompletion.reset();
+                clearPhotoCompletion("취소 또는 삭제 조작");
             }
         }
         if (event.getWindowId() == currentWindow && isDeliveryFilterEvent(event)) {
             lastReviewAllowed = false;
             manualVerifiedAbsent.clear();
-            photoCompletion.reset();
+            clearPhotoCompletion("필터 조작");
             awaitingDefaultFilter = true;
             filterChangedAt = SystemClock.elapsedRealtime();
             watch.interruptLastCard(true);
@@ -299,7 +299,7 @@ final class DeliveryProgressController {
             var bounds = eventSourceBounds(event);
             if (DeliverySwipeProbe.source(ordinaryCardBand,bounds,bounds != null) == DeliverySwipeProbe.Source.STRIP) {
                 serverWatch.reset();
-                photoCompletion.reset();
+                clearPhotoCompletion("구역 카드 선택");
             }
         }
         manualStartUntil = 0;
@@ -312,7 +312,7 @@ final class DeliveryProgressController {
         if (event.getWindowId() == currentWindow && isDeliveryFilterEvent(event)) {
             lastReviewAllowed = false;
             manualVerifiedAbsent.clear();
-            photoCompletion.reset();
+            clearPhotoCompletion("필터 선택");
             awaitingDefaultFilter = true;
             filterChangedAt = SystemClock.elapsedRealtime();
             watch.interruptLastCard(true);
@@ -363,7 +363,11 @@ final class DeliveryProgressController {
         }
     }
 
-    void clearPhotoCompletion() { photoCompletion.reset(); }
+    void clearPhotoCompletion(String reason) {
+        if (photoCompletion.active(SystemClock.elapsedRealtime()))
+            completionDiagnostic("사진/서명 연결 해제 · " + reason);
+        photoCompletion.reset();
+    }
 
     private void scheduleServerRead(long delay) {
         service.cancelDeliveryTimeout(serverResultRead);
@@ -724,7 +728,7 @@ final class DeliveryProgressController {
             var filter = DeliveryProgressReader.deliveryFilter(tree,viewport,reading,band);
             boolean defaultFilter = filter != null && filter.all();
             if (!defaultFilter) manualVerifiedAbsent.clear();
-            if (filter != null && !filter.all()) photoCompletion.reset();
+            if (filter != null && !filter.all()) clearPhotoCompletion("전체 외 필터 확인");
             var rawCardKeys = new LinkedHashMap<DeliveryProgressReader.Card,String>();
             reading.cards().forEach(card -> rawCardKeys.put(card,store.token(today,card.name(),card.schedule())));
             var scannedKeys = new java.util.HashSet<>(rawCardKeys.values());
@@ -1503,12 +1507,13 @@ final class DeliveryProgressController {
         if (sweep == null && manualScan == null && event.getWindowId() == currentWindow && ordinaryCardBand != null) {
             int delta = Build.VERSION.SDK_INT >= 28 ? event.getScrollDeltaX() : -1;
             var bounds = eventSourceBounds(event);
-            if ((delta != -1 && delta != 0)
-                    || DeliverySwipeProbe.source(ordinaryCardBand,bounds,bounds != null) == DeliverySwipeProbe.Source.STRIP) {
+            boolean fromStrip = DeliverySwipeProbe.source(ordinaryCardBand,bounds,bounds != null)
+                    == DeliverySwipeProbe.Source.STRIP;
+            if ((delta != -1 && delta != 0) || fromStrip) {
                 lastReviewAllowed = false;
                 watch.interruptLastCard(true);
                 serverWatch.reset();
-                photoCompletion.reset();
+                if (fromStrip) clearPhotoCompletion("구역 카드 줄 스크롤 확인");
                 service.cancelDeliveryTimeout(serverResultRead);
                 addedParcelWatch.reset();
             }

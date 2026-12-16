@@ -316,8 +316,18 @@ final class DeliveryProgress {
         }
 
         boolean photoOpened(long uptime) {
-            if (active(uptime) && (returnedAt < 0 || receiptAt >= 0)) return false;
+            boolean ongoing = active(uptime);
             var baseline = uptime-candidateAt <= ENTER_MS ? candidate : null;
+            if (ongoing) {
+                if (returnedAt < 0 || receiptAt >= 0) return false;
+                // The old delivery layout can briefly appear beneath the photo dialog.
+                // A single return frame has no settled replacement for the pinned row.
+                if (baseline == null) {
+                    returnedAt = -1;
+                    returning = null;
+                    return false;
+                }
+            }
             reset();
             if (baseline == null) return false;
             beforePhoto = baseline;

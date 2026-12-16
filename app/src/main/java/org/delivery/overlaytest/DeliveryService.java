@@ -256,7 +256,7 @@ public final class DeliveryService extends AccessibilityService {
         lastIssue = null;
         lastPhotoScreenAt = -1;
         handler.removeCallbacks(refresh);
-        clearSession();
+        endSession("서비스 사용 상태 변경");
         syncEventSubscriptions();
         syncStandbyBanner();
         if (enabled) {
@@ -290,7 +290,7 @@ public final class DeliveryService extends AccessibilityService {
 
     private void pauseForScreenLock() {
         handler.removeCallbacks(refresh);
-        clearSession();
+        endSession("화면 잠금");
         lastPhotoScreenAt = -1;
         recoveringScreen = true;
         removeStandbyBanner();
@@ -333,7 +333,6 @@ public final class DeliveryService extends AccessibilityService {
                         && !getPackageName().contentEquals(owner) && !isTemporarySystemWindow(owner)
                         && event.getWindowId() >= 0 && event.getContentChangeTypes() == 0) {
                     deliveryProgress.cancelRequestedRefresh();
-                    deliveryProgress.clearPhotoCompletion();
                     leaveDeliveryProgress(event.getWindowId());
                 } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                     checkDeliveryWindowCoverage();
@@ -350,13 +349,13 @@ public final class DeliveryService extends AccessibilityService {
             catch (RuntimeException unavailable) { /* Continue without claiming a scroll edge. */ }
         }
         if (PickupFlow.active()) {
-            if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion();
+            if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion("택배 접수로 이동");
             leaveDeliveryProgress();
             PickupFlow.onEvent(event);
             return;
         }
         if (PickupBatchFlow.active()) {
-            if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion();
+            if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion("다건 접수로 이동");
             leaveDeliveryProgress();
             PickupBatchFlow.onEvent(event);
             return;
@@ -490,6 +489,10 @@ public final class DeliveryService extends AccessibilityService {
                     && now - photoSignAt <= TRANSITION_MS) {
                 // Android can briefly put a system window between the two apps.
             } else {
+                if (deliveryProgress != null && owner != null && !isTemporarySystemWindow(owner)
+                        && isApplicationWindow(root)) {
+                    deliveryProgress.clearPhotoCompletion("다른 앱의 화면 확인");
+                }
                 clearSession();
             }
         } catch (RuntimeException readError) {
@@ -589,7 +592,8 @@ public final class DeliveryService extends AccessibilityService {
             try {
                 if (deliveryProgress == null) deliveryProgress = new DeliveryProgressController(this);
                 if (screen.photoSignTitle) deliveryProgress.onPhotoSignScreen();
-                else if (screen.scanListTitle && !screen.incomplete) deliveryProgress.clearPhotoCompletion();
+                else if (screen.scanListTitle && !screen.incomplete)
+                    deliveryProgress.clearPhotoCompletion("집배달예정 화면 확인");
                 deliveryProgress.observe(root,screen.photoSignTitle || !screen.deliveryListTitle && !screen.incomplete);
             } catch (RuntimeException unavailable) { leaveDeliveryProgress(); }
         } else leaveDeliveryProgress();
@@ -1315,7 +1319,7 @@ public final class DeliveryService extends AccessibilityService {
     void dismissAllBanners() {
         dismissedUntilDeliveryList = true;
         lastPhotoScreenAt = -1;
-        clearSession();
+        endSession("배너 닫기 또는 접수 시작");
     }
 
     private void hideOverlay() {
@@ -1359,8 +1363,12 @@ public final class DeliveryService extends AccessibilityService {
         hideOverlay();
     }
 
+    private void endSession(String reason) {
+        if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion(reason);
+        clearSession();
+    }
+
     private void clearSession() {
-        if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion();
         leaveDeliveryProgress();
         resetScanList();
         handler.removeCallbacks(contentRefresh);
@@ -1413,7 +1421,7 @@ public final class DeliveryService extends AccessibilityService {
         if (settings != null) settings.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         settings = null;
         enabled = false;
-        clearSession();
+        endSession("접근성 서비스 연결 종료");
         removeStandbyBanner();
         syncForeground(false);
         if (current == this) current = null;
