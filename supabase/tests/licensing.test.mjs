@@ -18,6 +18,7 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     const old = (await db.query("select expires_at from public.delivery_license_accounts where alias='기존 기사'")).rows[0];
     await db.exec(await readFile(new URL("../migrations/202612160001_delivery_license_management.sql", import.meta.url), "utf8"));
     await db.exec(await readFile(new URL("../migrations/202612160002_delivery_home_profile.sql", import.meta.url), "utf8"));
+    await db.exec(await readFile(new URL("../migrations/202612160003_delivery_number_suffix.sql", import.meta.url), "utf8"));
     const migrated = (await db.query("select * from public.delivery_license_accounts where alias='기존 기사'")).rows[0];
     assert.deepEqual(migrated.expires_at,old.expires_at);
     assert.deepEqual(migrated.first_trial_at,migrated.registered_at);
@@ -186,6 +187,23 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     const offlineAfterProvision=Buffer.concat([proof,sign("sha256",proof,offline.privateKey)]).toString("base64url");
     assert.equal((await post("migrate",{device:provisioned,alias:"지정 적용",offline_code:offlineAfterProvision,use_assigned:true})).status,200);
     assert.equal((await readGrant(provisioned)).expiry,fixed);
+
+    await db.query("update public.delivery_license_accounts set alias='관리자' where id=$1", [id]);
+    await db.exec(`insert into public.delivery_license_accounts (id, alias, expires_at, paused)
+      overriding system value values
+        (12, '김관석', now() + interval '5 days', false),
+        (102, '운영관', now() + interval '5 days', true),
+        (120, '비교 02', now() + interval '5 days', false)`);
+    const search = async (query, filter = "all") => {
+      const response = await post("overview", { query, filter }, auth);
+      assert.equal(response.status, 200);
+      return (await response.json()).rows;
+    };
+    assert.deepEqual((await search("관")).map(row => row.alias), ["운영관", "김관석", "관리자"]);
+    assert.deepEqual((await search("관", "paused")).map(row => row.alias), ["운영관"]);
+    assert.deepEqual((await search("2")).map(row => row.label_id), ["LP-00102", "LP-00012", "LP-00002"]);
+    assert.deepEqual((await search("02")).map(row => row.label_id), ["LP-00102", "LP-00002"]);
+    assert.deepEqual((await search("lp-00012")).map(row => row.label_id), ["LP-00012"]);
   } finally {
     await db.close();
   }
