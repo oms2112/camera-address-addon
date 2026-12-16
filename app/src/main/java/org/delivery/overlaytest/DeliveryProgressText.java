@@ -28,8 +28,9 @@ final class DeliveryProgressText {
 
     record ZoneRow(String key,String name,int remaining,boolean selected,boolean lastKnown,boolean canConfirm,
                    boolean driverConfirmed,boolean serverConfirmed,boolean reviewDeferred,Integer routeTotal,long completed,
-                   boolean routeDone,int additionalReview) {
+                   boolean routeDone,int additionalReview,boolean singleParcelReview) {
         int reviewCount() { return additionalReview > 0 ? additionalReview : remaining; }
+        boolean hasReviewAction() { return canConfirm || singleParcelReview; }
 
         String status() {
             if (driverConfirmed) return "완료 · 기사 확인";
@@ -52,32 +53,38 @@ final class DeliveryProgressText {
     record Panel(String percent,Double fraction,String headline,String speed,String detail,String scope,boolean complete) {}
     record Overview(LocalDate date,String amount,String coverage,String stats,String eta,List<ZoneRow> rows,Panel panel) {}
 
+    record ReviewScope(boolean wholeRow,Set<String> confirmedAbsent) {
+        static final ReviewScope NONE = new ReviewScope(false,Set.of());
+        boolean confirmsAbsence(String key) { return wholeRow || confirmedAbsent.contains(key); }
+    }
+
     static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
                              boolean entire,boolean current,Map<String,DeliveryProgress.Zone> observed,
                              boolean readable,String selected,long now) {
-        return overview(day,counted,entire,current,observed,readable,selected,Set.of(),now);
+        return overview(day,counted,entire,current,observed,readable,selected,Set.of(),ReviewScope.NONE,now);
     }
 
     static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
                              boolean entire,boolean current,Map<String,DeliveryProgress.Zone> observed,
-                             boolean readable,String selected,Set<String> clippedKeys,long now) {
-        return overview(day,counted,entire,current,observed,readable,selected,clippedKeys,now,false);
+                             boolean readable,String selected,Set<String> clippedKeys,ReviewScope reviewScope,long now) {
+        return overview(day,counted,entire,current,observed,readable,selected,clippedKeys,reviewScope,now,false);
     }
 
     static Overview lastConfirmedOverview(DeliveryProgress.Day day,long now) {
-        if (!day.additional().isEmpty()) return additionalOverview(day,Map.of(),false,null,Set.of(),now);
+        if (!day.additional().isEmpty()) return additionalOverview(day,Map.of(),false,null,Set.of(),ReviewScope.NONE,now);
         var counted = day.lastBannerZones();
         var sweep = day.sweepSnapshot();
-        return overview(day,counted,sweep != null && sweep.entire(),false,counted,true,null,Set.of(),now,true);
+        return overview(day,counted,sweep != null && sweep.entire(),false,counted,true,null,Set.of(),ReviewScope.NONE,now,true);
     }
 
     private static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
                                      boolean entire,boolean current,Map<String,DeliveryProgress.Zone> observed,
-                                     boolean readable,String selected,Set<String> clippedKeys,long now,boolean snapshotOnly) {
-        if (!day.additional().isEmpty()) return additionalOverview(day,observed,readable,selected,clippedKeys,now);
-        var order = new LinkedHashSet<>(observed.keySet());
-        order.addAll(counted.keySet());
+                                     boolean readable,String selected,Set<String> clippedKeys,ReviewScope reviewScope,
+                                     long now,boolean snapshotOnly) {
+        if (!day.additional().isEmpty()) return additionalOverview(day,observed,readable,selected,clippedKeys,reviewScope,now);
+        var order = new LinkedHashSet<>(counted.keySet());
         order.addAll(day.zoneNames().keySet());
+        order.addAll(observed.keySet());
         var rows = new ArrayList<ZoneRow>();
         var completedByZone = day.completedByZone();
         for (String key : order) {
@@ -87,14 +94,21 @@ final class DeliveryProgressText {
             if (name == null || zone == null) continue;
             if (zone.remaining() == 0 && name.strip().equals("기타")) continue;
             boolean visible = observed.containsKey(key);
-            boolean missingForReview = !visible && !clippedKeys.contains(key) && day.canConfirmLast(key);
+            boolean missing = !visible && !clippedKeys.contains(key) && day.canConfirmLast(key);
+            boolean missingForReview = missing && reviewScope.confirmsAbsence(key);
             var initial = day.routeStart(key);
             var compared = day.comparedZone(key);
+            long completed = completedByZone.getOrDefault(key,0L);
+            // A driver can explicitly verify the last parcel of a zone already worked on,
+            // even when the remaining card strip is wider than the screen.
+            boolean singleParcelReview = !snapshotOnly && readable && missing && !missingForReview
+                    && zone.remaining() == 1 && compared != null && compared.remaining() == 1
+                    && completed > 0 && initial != null && initial.count() == completed + 1;
             rows.add(new ZoneRow(key,name,zone.remaining(),key.equals(selected) && readable && visible,
                     !visible || !readable || observed.get(key).remaining() != zone.remaining(),
                     !snapshotOnly && readable && missingForReview,day.driverConfirmed(key),day.serverConfirmed(key),
                     !snapshotOnly && !readable && missingForReview,initial == null ? null : initial.count(),
-                    completedByZone.getOrDefault(key,0L),zone.remaining() == 0 && compared != null && compared.remaining() == 0,0));
+                    completed,zone.remaining() == 0 && compared != null && compared.remaining() == 0,0,singleParcelReview));
         }
         Long countedRemaining = counted.isEmpty() ? day.lastBannerRemaining()
                 : Long.valueOf(counted.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum());
@@ -127,16 +141,18 @@ final class DeliveryProgressText {
     }
 
     private static Overview additionalOverview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> observed,
-                                                boolean readable,String selected,Set<String> clippedKeys,long now) {
+                                                boolean readable,String selected,Set<String> clippedKeys,
+                                                ReviewScope reviewScope,long now) {
         var rows = new ArrayList<ZoneRow>();
         for (var entry : day.additional().entrySet()) {
             String key = entry.getKey();
             var load = entry.getValue();
             var card = observed.get(key);
             boolean visible = card != null && card.remaining() == load.remaining();
-            int review = readable && !clippedKeys.contains(key) && (card == null || visible) ? load.toReview(card == null) : 0;
+            boolean missing = card == null && reviewScope.confirmsAbsence(key);
+            int review = readable && !clippedKeys.contains(key) && (missing || visible) ? load.toReview(missing) : 0;
             rows.add(new ZoneRow(key,day.zoneNames().getOrDefault(key,"추가 구역"),load.remaining(),
-                    readable && visible && key.equals(selected),!readable || !visible,review > 0,false,false,false,null,0,false,review));
+                    readable && visible && key.equals(selected),!readable || !visible,review > 0,false,false,false,null,0,false,review,false));
         }
         String amount = "남은 " + orders(day.additionalRemaining());
         String scope = (rows.stream().anyMatch(ZoneRow::lastKnown) ? "마지막 확인 · " : "") + "확인한 추가 구역 기준";

@@ -19,21 +19,9 @@ final class OfflineAddressDb {
             "gyeongnam", "daegu", "busan", "ulsan", "jeju"};
     private static final String VERSION = "202611";
     private static final long MAX_DB_BYTES = 400_000_000;
-    private static final Pattern BUILDING = Pattern.compile(
-            "(?<![가-힣A-Za-z0-9])([가-힣A-Za-z0-9·]+?(대로|번길|로|길|동|리|가))\\s*"
-                    + "((?:산|지하)\\s*)?[0-9]{1,6}+(?:\\s*-\\s*[0-9]{1,6}+)?+"
-                    + "(?![0-9-]|\\s*번길|\\s*[동층호](?=\\s|[0-9]|$))");
     private static final Pattern AREA = Pattern.compile("(?:[가-힣]+[시도군구읍면]\\s+)+$");
-    private static final Pattern DISPLAY_PREFIX = Pattern.compile(
-            "^(?:[가-힣]+(?:특별자치시|특별자치도|특별시|광역시)|경기도|강원도|충청북도|충청남도"
-                    + "|전라북도|전라남도|경상북도|경상남도|제주도)\\s+(?:[가-힣]+[시군구]\\s+)*");
 
-    record AddressPair(String road, String parcel) {
-        String bannerText() {
-            return "도로명  " + DISPLAY_PREFIX.matcher(road).replaceFirst("")
-                    + "\n지번  " + DISPLAY_PREFIX.matcher(parcel).replaceFirst("");
-        }
-    }
+    record AddressPair(String road, String parcel) {}
 
     static boolean ready(Context context, int region) {
         return region >= 0 && region < IDS.length && file(context, region).isFile();
@@ -81,7 +69,7 @@ final class OfflineAddressDb {
         if (!ready(context, region)) return null;
         try (var db = SQLiteDatabase.openDatabase(file(context, region).toString(), null,
                 SQLiteDatabase.OPEN_READONLY)) {
-            var token = BUILDING.matcher(raw);
+            var token = PostalAddressDisplay.BUILDING.matcher(raw);
             AddressPair resolved = null;
             while (token.find()) {
                 String key = compact(token.group());

@@ -1,8 +1,13 @@
 package org.delivery.overlaytest;
 
 record Address(String building, String unit, Source source, String displayAddress, boolean registered,
-               String businessName) {
+               String businessName, String lookupAddress) {
     enum Source { ADDRESS, FULL_ADDRESS, RECIPIENT, CHECK }
+    Address(String building, String unit, Source source, String displayAddress, boolean registered,
+            String businessName) {
+        this(building, unit, source, displayAddress, registered, businessName,
+                source == Source.FULL_ADDRESS && displayAddress.isEmpty() ? unit : displayAddress);
+    }
 
     Address(String building, String unit, Source source, String displayAddress) {
         this(building, unit, source, displayAddress, false, "");
@@ -13,7 +18,15 @@ record Address(String building, String unit, Source source, String displayAddres
     }
 
     Address withBusiness(String name) {
-        return name == null ? this : new Address(building, unit, source, displayAddress, registered, name);
+        return name == null ? this : new Address(building, unit, source, displayAddress, registered, name, lookupAddress);
+    }
+
+    Address withLookupAddress(String raw) {
+        return raw == null ? this : new Address(building, unit, source, displayAddress, registered, businessName, raw);
+    }
+
+    Address withDetail(String detail) {
+        return new Address(building, detail, source, detail, registered, businessName, lookupAddress);
     }
 
     String bannerUnit() {

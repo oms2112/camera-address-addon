@@ -157,6 +157,16 @@ final class DeliveryProgressPlacement {
         return Math.max(0,Math.min(contentHeight,bodyHeight-fixedHeight-margin));
     }
 
+    record ExpandedBody(int bodyHeight,int listHeight,boolean scrollBody) {}
+
+    static ExpandedBody expandedBody(int available,int summaryHeight,int rowHeight,int minimumListHeight) {
+        int viewport = listViewport(available,summaryHeight,0,rowHeight);
+        // With large fonts or a short window, keep all content reachable by scrolling the body.
+        boolean scrollBody = summaryHeight > available || viewport < Math.min(minimumListHeight,rowHeight);
+        int listHeight = scrollBody ? rowHeight : viewport;
+        return new ExpandedBody(Math.min(available,summaryHeight+listHeight),listHeight,scrollBody);
+    }
+
     enum ZoneRowLayout { INLINE, ACTION_BELOW, STACKED }
 
     static ZoneRowLayout zoneRowLayout(int available,int nameWidth,int statusWidth,int actionWidth,int gap) {

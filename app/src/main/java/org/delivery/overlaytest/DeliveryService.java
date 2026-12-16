@@ -35,7 +35,9 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public final class DeliveryService extends AccessibilityService {
     static final String MALPS = "com.ldcc.lemp.smapp";
@@ -149,6 +151,7 @@ public final class DeliveryService extends AccessibilityService {
     private ScanList.Snapshot voiceScan;
     private LinearLayout scanBannerWindow;
     private List<Address> cameraAddresses = Collections.emptyList();
+    private Map<Address, PostalAddressDisplay.CameraLine> cameraPostalLines = Collections.emptyMap();
     private long displayedAt;
     private int cameraWindowId = -1;
     private long deferScreenQueryUntil;
@@ -330,6 +333,7 @@ public final class DeliveryService extends AccessibilityService {
                         && !getPackageName().contentEquals(owner) && !isTemporarySystemWindow(owner)
                         && event.getWindowId() >= 0 && event.getContentChangeTypes() == 0) {
                     deliveryProgress.cancelRequestedRefresh();
+                    deliveryProgress.clearPhotoCompletion();
                     leaveDeliveryProgress(event.getWindowId());
                 } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                     checkDeliveryWindowCoverage();
@@ -346,11 +350,13 @@ public final class DeliveryService extends AccessibilityService {
             catch (RuntimeException unavailable) { /* Continue without claiming a scroll edge. */ }
         }
         if (PickupFlow.active()) {
+            if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion();
             leaveDeliveryProgress();
             PickupFlow.onEvent(event);
             return;
         }
         if (PickupBatchFlow.active()) {
+            if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion();
             leaveDeliveryProgress();
             PickupBatchFlow.onEvent(event);
             return;
@@ -369,8 +375,8 @@ public final class DeliveryService extends AccessibilityService {
         long now = SystemClock.elapsedRealtime();
         if (now - photoSignAt > CAMERA_HANDOFF_MS || !Activation.active(this)) return false;
 
-        scanCamera(now, event.getWindowId());
         resetScanList();
+        scanCamera(now, event.getWindowId());
         if (overlay == null) return false;
 
         // Let the newly attached banner draw before querying Samsung Camera for capture review.
@@ -561,6 +567,8 @@ public final class DeliveryService extends AccessibilityService {
                     if (owner != null && MALPS.contentEquals(owner)) {
                         Screen screen = new Screen(root, MALPS, savedPhotoSignKey, aliases);
                         if (!screen.incomplete && screen.photoSignTitle) {
+                            var progress = enabledDeliveryProgress();
+                            if (progress != null) progress.onPhotoSignScreen();
                             readPhotoScreen(screen, root.getWindowId(), now);
                             return;
                         }
@@ -580,7 +588,9 @@ public final class DeliveryService extends AccessibilityService {
         if (settings.getBoolean(DeliveryProgressStore.ENABLED, false) && !PickupBatchFlow.active() && !PickupFlow.active()) {
             try {
                 if (deliveryProgress == null) deliveryProgress = new DeliveryProgressController(this);
-                deliveryProgress.observe(root, !screen.deliveryListTitle && !screen.incomplete);
+                if (screen.photoSignTitle) deliveryProgress.onPhotoSignScreen();
+                else if (screen.scanListTitle && !screen.incomplete) deliveryProgress.clearPhotoCompletion();
+                deliveryProgress.observe(root,screen.photoSignTitle || !screen.deliveryListTitle && !screen.incomplete);
             } catch (RuntimeException unavailable) { leaveDeliveryProgress(); }
         } else leaveDeliveryProgress();
         if (screen.scanListTitle && !screen.photoSignTitle && !screen.incomplete) {
@@ -644,10 +654,10 @@ public final class DeliveryService extends AccessibilityService {
         }
         int region = settings.getInt(OfflineAddressDb.REGION, -1);
         if (!OfflineAddressDb.ready(this, region)) {
-            showScanAddressBanner(snapshot, "촬영 설정에서 주소 DB 지역을 선택해 주세요.");
+            showScanAddressBanner(snapshot, scanFallback(snapshot, "기능 설정에서 주소 DB 지역을 선택해 주세요."));
             return;
         }
-        showScanAddressBanner(snapshot, "도로명·지번 주소 조회 중");
+        showScanAddressBanner(snapshot, "주소 조회 중");
         addressSearch.execute(() -> {
             OfflineAddressDb.AddressPair address = OfflineAddressDb.lookup(this, region, snapshot.address());
             handler.post(() -> {
@@ -667,11 +677,12 @@ public final class DeliveryService extends AccessibilityService {
     private void showScanSearchResult(ScanList.Snapshot snapshot, OfflineAddressDb.AddressPair address,
                                       String source, String noMatch) {
         if (address == null) {
-            showScanAddressBanner(snapshot, noMatch, true);
+            showScanAddressBanner(snapshot, scanFallback(snapshot, noMatch), true);
             return;
         }
         String name = aliases.nameFor(address.road() + "\n" + address.parcel());
-        String text = address.bannerText();
+        var mode = PostalAddressDisplay.read(settings.getString(PostalAddressDisplay.SCAN, ""), PostalAddressDisplay.BOTH);
+        String text = mode.scanText(address.road(), address.parcel());
         if (name != null) {
             String details = aliases.scanUnit(name, source);
             if (details.isEmpty() && !source.equals(snapshot.address())
@@ -681,6 +692,10 @@ public final class DeliveryService extends AccessibilityService {
             text = name + (details.isEmpty() ? "" : "  " + details) + "\n" + text;
         }
         showScanAddressBanner(snapshot, text);
+    }
+
+    private static String scanFallback(ScanList.Snapshot snapshot, String message) {
+        return snapshot.address().isEmpty() ? message : snapshot.address() + "\n" + message;
     }
 
     private void showScanAddressBanner(ScanList.Snapshot snapshot, String addressText, boolean allowVoice) {
@@ -763,7 +778,7 @@ public final class DeliveryService extends AccessibilityService {
     private void startScanSearch(boolean textInput) {
         if (scanBaseline == null || voiceScan != null) return;
         if (!OfflineAddressDb.ready(this, settings.getInt(OfflineAddressDb.REGION, -1))) {
-            showScanAddressBanner(scanBaseline, "촬영 설정에서 주소 DB 지역을 선택해 주세요.");
+            showScanAddressBanner(scanBaseline, scanFallback(scanBaseline, "기능 설정에서 주소 DB 지역을 선택해 주세요."));
             return;
         }
         voiceScan = scanBaseline;
@@ -823,6 +838,7 @@ public final class DeliveryService extends AccessibilityService {
     }
 
     private void resetScanList() {
+        if (scanBaseline != null || voiceScan != null) addressSearch.getQueue().clear();
         addressSpeech.cancelScanCount();
         scanListWindowId = -1;
         scanListScrolled = false;
@@ -830,7 +846,6 @@ public final class DeliveryService extends AccessibilityService {
         scanBaseline = null;
         voiceScan = null;
         scanAwaitingAddress = false;
-        addressSearch.getQueue().clear();
         hideScanAddressBanner();
     }
 
@@ -1004,7 +1019,37 @@ public final class DeliveryService extends AccessibilityService {
             endCamera();
             return;
         }
-        if (overlay == null) showOverlay();
+        if (overlay == null) {
+            showOverlay();
+            if (overlay != null) resolveCameraPostalLines();
+        }
+    }
+
+    private void resolveCameraPostalLines() {
+        String preference = settings.getString(PostalAddressDisplay.CAMERA, "");
+        var mode = PostalAddressDisplay.read(preference, PostalAddressDisplay.ORIGINAL);
+        int region = settings.getInt(OfflineAddressDb.REGION, -1);
+        if (mode == PostalAddressDisplay.ORIGINAL || !OfflineAddressDb.ready(this, region)) return;
+
+        List<Address> session = cameraAddresses;
+        List<Address> addresses = BannerAddresses.unique(session);
+        addressSearch.execute(() -> {
+            Map<Address, PostalAddressDisplay.CameraLine> lines = new HashMap<>();
+            for (Address address : addresses) {
+                if (address.lookupAddress().isEmpty()) continue;
+                var match = OfflineAddressDb.lookup(this, region, address.lookupAddress());
+                if (match == null) continue;
+                var line = mode.cameraLine(address, match.road(), match.parcel());
+                if (line != null) lines.put(address, line);
+            }
+            handler.post(() -> {
+                if (lines.isEmpty() || cameraAddresses != session || !externalCamera || overlay == null
+                        || settings == null || settings.getInt(OfflineAddressDb.REGION, -1) != region
+                        || !settings.getString(PostalAddressDisplay.CAMERA, "").equals(preference)) return;
+                cameraPostalLines = lines;
+                fitCameraBanner(overlay, addresses);
+            });
+        });
     }
 
     private boolean standbyWanted() {
@@ -1068,26 +1113,13 @@ public final class DeliveryService extends AccessibilityService {
         window.setBackgroundColor(Color.TRANSPARENT);
         window.setImportantForAccessibility(TextView.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         TextView banner = new TextView(this);
-        banner.setText(bannerText(addresses));
         banner.setTextColor(Color.WHITE);
         banner.setBackgroundColor(0xBF152430);
         banner.setGravity(Gravity.CENTER);
         banner.setPadding(dp(52), dp(9), dp(52), dp(9));
         banner.setMinHeight(dp(52));
         banner.setImportantForAccessibility(TextView.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        int width = getResources().getDisplayMetrics().widthPixels;
-        int maxHeight = getResources().getDisplayMetrics().heightPixels / 3;
-        for (int size = addresses.size() == 1 ? 32 : 27; size >= 18; size--) {
-            banner.setTextSize(size);
-            banner.measure(TextView.MeasureSpec.makeMeasureSpec(width, TextView.MeasureSpec.EXACTLY),
-                    TextView.MeasureSpec.makeMeasureSpec(0, TextView.MeasureSpec.UNSPECIFIED));
-            if (banner.getMeasuredHeight() <= maxHeight) break;
-        }
-        if (banner.getMeasuredHeight() > maxHeight) {
-            lastIssue = CaptureIssue.SCREEN_SPACE;
-            banner.setTextSize(16);
-            banner.setText("선택 주소가 화면에 다 들어가지 않습니다.\n선택 건수를 줄여 다시 열어 주세요.");
-        }
+        fitCameraBanner(banner, addresses);
         window.addView(banner, new android.widget.FrameLayout.LayoutParams(-1, -2));
         addCloseButton(window);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
@@ -1119,6 +1151,21 @@ public final class DeliveryService extends AccessibilityService {
             overlayFailed = true;
             lastIssue = CaptureIssue.OVERLAY;
         }
+    }
+
+    private void fitCameraBanner(TextView banner, List<Address> addresses) {
+        banner.setText(bannerText(addresses));
+        int width = getResources().getDisplayMetrics().widthPixels;
+        int maxHeight = getResources().getDisplayMetrics().heightPixels / 3;
+        for (int size = addresses.size() == 1 ? 32 : 27; size >= 18; size--) {
+            banner.setTextSize(size);
+            banner.measure(TextView.MeasureSpec.makeMeasureSpec(width, TextView.MeasureSpec.EXACTLY),
+                    TextView.MeasureSpec.makeMeasureSpec(0, TextView.MeasureSpec.UNSPECIFIED));
+            if (banner.getMeasuredHeight() <= maxHeight) return;
+        }
+        lastIssue = CaptureIssue.SCREEN_SPACE;
+        banner.setTextSize(16);
+        banner.setText("선택 주소가 화면에 다 들어가지 않습니다.\n선택 건수를 줄여 다시 열어 주세요.");
     }
 
     private void addDongWarning(android.widget.FrameLayout window, WindowManager.LayoutParams params,
@@ -1209,8 +1256,10 @@ public final class DeliveryService extends AccessibilityService {
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 text.append('\n');
             }
+            var postalLine = cameraPostalLines.get(address);
             int unitStart = text.length();
-            text.append(address.bannerUnit());
+            boolean postalOnly = postalLine != null && postalLine.detail().isEmpty();
+            text.append(postalLine == null ? address.bannerUnit() : postalOnly ? postalLine.postal() : postalLine.detail());
             text.setSpan(new StyleSpan(Typeface.BOLD), unitStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             if (fullAddress || address.source() == Address.Source.FULL_ADDRESS) {
                 text.setSpan(new RelativeSizeSpan(0.74f), unitStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1229,6 +1278,13 @@ public final class DeliveryService extends AccessibilityService {
                 text.setSpan(new ForegroundColorSpan(0xFFFFD66E), noticeStart, text.length(),
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 text.setSpan(new StyleSpan(Typeface.BOLD), noticeStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (postalLine != null && !postalOnly) {
+                text.append('\n');
+                int postalStart = text.length();
+                text.append(postalLine.postal());
+                text.setSpan(new RelativeSizeSpan(0.62f), postalStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                text.setSpan(new ForegroundColorSpan(0xFFD5E2E8), postalStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             String memo = DeliveryMemo.find(memos, address);
             if (!memo.isEmpty()) {
@@ -1299,10 +1355,12 @@ public final class DeliveryService extends AccessibilityService {
         cameraWindowId = -1;
         overlayFailed = false;
         cameraAddresses = Collections.emptyList();
+        cameraPostalLines = Collections.emptyMap();
         hideOverlay();
     }
 
     private void clearSession() {
+        if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion();
         leaveDeliveryProgress();
         resetScanList();
         handler.removeCallbacks(contentRefresh);

@@ -99,9 +99,25 @@ final class DeliveryProgress {
         private static final long WINDOW_MS = 8_000;
         static final long RESULT_SETTLE_MS = 1_200;
         enum Notice { SENT, SCAN_CANCELLED }
-        record Frame(Map<String,Zone> cards,String selected,boolean completeRow,boolean unclipped) {
+        record RowFront(List<String> order,boolean indexedLeft,boolean lastAlreadyKnown,Set<String> knownRemaining) {
+            RowFront {
+                order = List.copyOf(order);
+                knownRemaining = Set.copyOf(knownRemaining);
+            }
+            RowFront(List<String> order,boolean indexedLeft,boolean lastAlreadyKnown) {
+                this(order,indexedLeft,lastAlreadyKnown,Set.of());
+            }
+            boolean showsAllExcept(String missing) {
+                return knownRemaining.size() == order.size()+1 && knownRemaining.contains(missing)
+                        && knownRemaining.containsAll(order);
+            }
+            boolean fourOfFiveKnown() {
+                return order.size() == 4 && knownRemaining.size() == 5 && knownRemaining.containsAll(order);
+            }
+        }
+        record Frame(Map<String,Zone> cards,String selected,boolean completeRow,boolean unclipped,RowFront front) {
             Frame { cards = Map.copyOf(cards); }
-            Frame(Map<String,Zone> cards,String selected,boolean completeRow) { this(cards,selected,completeRow,true); }
+            Frame(Map<String,Zone> cards,String selected,boolean completeRow) { this(cards,selected,completeRow,true,null); }
             Map<String,Zone> positive() {
                 var result = new LinkedHashMap<String,Zone>();
                 cards.forEach((key,zone) -> { if (zone.remaining() > 0) result.put(key,zone); });
@@ -109,7 +125,7 @@ final class DeliveryProgress {
             }
         }
         record Result(String key,int before,int remaining,Notice notice) {}
-        private record Transition(String key,int before,int remaining) {}
+        private record Transition(String key,int before,int remaining,boolean frontOnly) {}
         private Frame pending, before;
         private long pendingAt, beforeAt, toastAt;
         private Frame toastBaseline;
@@ -154,6 +170,20 @@ final class DeliveryProgress {
             clearNotice();
         }
 
+        Frame settledFrame(long uptime) {
+            if (pending == null || uptime-pendingAt < STABILITY_MS) return null;
+            var selected = pending.selected() == null ? null : pending.cards().get(pending.selected());
+            return selected != null && selected.remaining() > 0
+                    || pending.completeRow() && !pending.positive().isEmpty() ? pending : null;
+        }
+
+        private void resumeWithReceipt(Frame baseline,long receiptAt) {
+            reset();
+            before = baseline;
+            beforeAt = receiptAt;
+            received(Notice.SENT,receiptAt);
+        }
+
         boolean received(Notice notice,long uptime) {
             if (notice == Notice.SENT && change != null && toast == Notice.SCAN_CANCELLED
                     && toastBaseline != null && toastAt >= pendingAt-3_000 && uptime-toastAt <= WINDOW_MS) return false;
@@ -178,9 +208,7 @@ final class DeliveryProgress {
             long age = uptime-pendingAt;
             if (age < STABILITY_MS) return null;
             if (change != null) {
-                if (Objects.equals(before,toastBaseline) && (toast == Notice.SCAN_CANCELLED
-                        || toast == Notice.SENT && change.remaining() == 0)
-                        && (toastAt >= pendingAt || pendingAt-toastAt <= (toast == Notice.SCAN_CANCELLED ? 3_000 : WINDOW_MS))) {
+                if (noticeMatches() && (!change.frontOnly() || age >= RESULT_SETTLE_MS)) {
                     return new Result(change.key(),change.before(),change.remaining(),toast);
                 }
                 if (change.remaining() == 0 || age < RESULT_SETTLE_MS) return null;
@@ -198,6 +226,27 @@ final class DeliveryProgress {
         boolean settling(long uptime) {
             return change != null && (uptime-pendingAt < STABILITY_MS
                     || change.remaining() > 0 && uptime-pendingAt < RESULT_SETTLE_MS);
+        }
+
+        long rereadDelay(long uptime) {
+            if (!noticeMatches()) return 0;
+            long settle = change.frontOnly() ? RESULT_SETTLE_MS : STABILITY_MS;
+            return Math.max(0,settle-(uptime-pendingAt));
+        }
+
+        String completionStatus() {
+            if (before == null) return "전송 전 카드 미확인";
+            if (change == null || change.remaining() != 0) return "카드 사라짐 연결 대기";
+            if (toast == Notice.SCAN_CANCELLED) return "스캔 취소 안내 확인";
+            if (!noticeMatches()) return "서버 전송 성공 안내 미연결";
+            return "전송과 카드 변화 연결 · 새 판독 대기";
+        }
+
+        private boolean noticeMatches() {
+            return change != null && Objects.equals(before,toastBaseline)
+                    && (toast == Notice.SENT && change.remaining() == 0
+                        || toast == Notice.SCAN_CANCELLED && !change.frontOnly())
+                    && (toastAt >= pendingAt || pendingAt-toastAt <= (toast == Notice.SCAN_CANCELLED ? 3_000 : WINDOW_MS));
         }
 
         private Transition transition(Frame frame) {
@@ -218,15 +267,104 @@ final class DeliveryProgress {
             Zone previous = others.remove(key);
             var nextOthers = frame.positive();
             Zone next = nextOthers.remove(key);
-            if (previous == null || !others.equals(nextOthers)) return null;
-            if (next == null) {
-                return before.unclipped() && frame.completeRow() && !frame.cards().containsKey(key)
-                        ? new Transition(key,previous.remaining(),0) : null;
+            if (previous == null) return null;
+            if (next == null && !frame.cards().containsKey(key)) {
+                if (others.equals(nextOthers) && before.unclipped() && frame.completeRow())
+                    return new Transition(key,previous.remaining(),0,false);
+                if (frontDisappeared(frame,key,others,nextOthers))
+                    return new Transition(key,previous.remaining(),0,true);
+                return null;
             }
+            if (next == null || !others.equals(nextOthers)) return null;
             boolean sameZone = key.equals(frame.selected())
                     || frame.selected() == null && before.completeRow() && frame.completeRow();
             return sameZone && next.remaining() < previous.remaining()
-                    ? new Transition(key,previous.remaining(),next.remaining()) : null;
+                    ? new Transition(key,previous.remaining(),next.remaining(),false) : null;
+        }
+
+        private boolean frontDisappeared(Frame frame,String key,Map<String,Zone> others,Map<String,Zone> nextOthers) {
+            var first = before.front();
+            var next = frame.front();
+            if (first == null || next == null || first.order().size() < 3 || next.order().isEmpty()
+                    || !key.equals(before.selected()) || !key.equals(first.order().get(0))) return false;
+            int size = first.order().size();
+            String nextFirst = next.order().get(0);
+            boolean allOtherCards = frame.unclipped() && next.showsAllExcept(key);
+            // With no indexed left edge, a real hand-off of selection to the successor is required.
+            if (!(next.indexedLeft() && (first.indexedLeft() || allOtherCards)) && !nextFirst.equals(frame.selected())) return false;
+            var survivors = first.order().subList(1,size);
+            if (allOtherCards && survivors.equals(next.order()) && others.equals(nextOthers)) return true;
+            if (next.order().size() != size || !next.lastAlreadyKnown()
+                    || !survivors.equals(next.order().subList(0,size-1))) return false;
+            String entered = next.order().get(size-1);
+            return !before.cards().containsKey(entered) && nextOthers.containsKey(entered)
+                    && nextOthers.size() == others.size()+1 && nextOthers.entrySet().containsAll(others.entrySet());
+        }
+    }
+
+    /** Carries one successful photo/sign submission back to the verified delivery list. */
+    static final class PhotoCompletionWatch {
+        private static final long ENTER_MS = 4_000, PHOTO_MS = 120_000, RETURN_MS = 8_000;
+        private final ServerDeliveryWatch matcher = new ServerDeliveryWatch();
+        private ServerDeliveryWatch.Frame candidate, beforePhoto, returning, checked;
+        private long candidateAt, openedAt, returningAt, returnedAt = -1, receiptAt = -1;
+
+        void remember(ServerDeliveryWatch.Frame frame,long uptime) {
+            if (frame == null || active(uptime) && returnedAt < 0) return;
+            candidate = frame;
+            candidateAt = uptime;
+        }
+
+        boolean photoOpened(long uptime) {
+            if (active(uptime) && (returnedAt < 0 || receiptAt >= 0)) return false;
+            var baseline = uptime-candidateAt <= ENTER_MS ? candidate : null;
+            reset();
+            if (baseline == null) return false;
+            beforePhoto = baseline;
+            openedAt = uptime;
+            return true;
+        }
+
+        boolean active(long uptime) {
+            if (beforePhoto == null) return false;
+            if (uptime-openedAt > PHOTO_MS || returnedAt >= 0 && uptime-returnedAt > RETURN_MS
+                    || receiptAt >= 0 && uptime-receiptAt > RETURN_MS) {
+                reset();
+                return false;
+            }
+            return true;
+        }
+
+        boolean received(ServerDeliveryWatch.Notice notice,long uptime) {
+            if (!active(uptime)) return false;
+            if (notice == ServerDeliveryWatch.Notice.SCAN_CANCELLED) {
+                reset();
+                return false;
+            }
+            if (receiptAt < 0) receiptAt = uptime;
+            return true;
+        }
+
+        ServerDeliveryWatch.Result observe(ServerDeliveryWatch.Frame frame,long uptime) {
+            if (!active(uptime)) return null;
+            if (returnedAt < 0) returnedAt = uptime;
+            if (!frame.equals(returning)) {
+                returning = frame;
+                returningAt = uptime;
+                return null;
+            }
+            if (receiptAt < 0 || uptime-returningAt < STABILITY_MS) return null;
+            if (!frame.equals(checked)) {
+                matcher.resumeWithReceipt(beforePhoto,receiptAt);
+                checked = frame;
+            }
+            return matcher.observe(frame,uptime);
+        }
+
+        void reset() {
+            candidate = beforePhoto = returning = checked = null;
+            returnedAt = receiptAt = -1;
+            matcher.reset();
         }
     }
 
@@ -706,6 +844,18 @@ final class DeliveryProgress {
                     return false;
             }
             return true;
+        }
+
+        Set<String> positiveKeysFromEntireSweep() {
+            if (sweepSnapshot == null || !sweepSnapshot.entire()) return Set.of();
+            var positive = new HashSet<String>();
+            for (var entry : zones.entrySet()) {
+                String key = entry.getKey();
+                if (entry.getValue().remaining() <= 0 || closedZone(key) || discardedLast.contains(key)) continue;
+                if (!sweepSnapshot.zones().containsKey(key)) return Set.of();
+                positive.add(key);
+            }
+            return positive;
         }
 
         /** Read-only projection for startup. A generic empty card can never create an entry. */

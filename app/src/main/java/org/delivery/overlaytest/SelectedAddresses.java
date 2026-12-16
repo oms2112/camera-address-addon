@@ -190,7 +190,7 @@ final class SelectedAddresses {
         String full = fullAddress(raw, explicit);
         Address registered = aliases.parseRegistered(full == null ? raw : full);
         if (registered != null) {
-            output.add(registered.withBusiness(business));
+            output.add(registered.withBusiness(business).withLookupAddress(full));
             return true;
         }
         Address address = OcrAddress.parse(raw);
@@ -198,14 +198,14 @@ final class SelectedAddresses {
         if (address == null) {
             Address joined = aliases.parseJoinedUnit(full == null ? raw : full);
             if (joined != null) {
-                output.add(joined.withBusiness(business));
+                output.add(joined.withBusiness(business).withLookupAddress(full));
                 return true;
             }
         }
         if (address != null) {
             String alias = aliases.nameFor(full == null ? raw : full);
             if (alias != null) {
-                output.add(Address.registered(alias, address.unit()).withBusiness(business));
+                output.add(Address.registered(alias, address.unit()).withBusiness(business).withLookupAddress(full));
             } else {
                 output.add(new Address(address.building(), address.unit(), Address.Source.ADDRESS,
                         full == null ? "" : full).withBusiness(business));

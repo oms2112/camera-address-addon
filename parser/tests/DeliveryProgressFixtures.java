@@ -5,12 +5,15 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import org.delivery.overlaytest.DeliveryProgress.ServerDeliveryWatch;
 import org.json.JSONObject;
 
 public final class DeliveryProgressFixtures {
     private static final String A = "a".repeat(64), B = "b".repeat(64), C = "c".repeat(64);
     private static final long START = Instant.parse("2026-12-13T03:00:00Z").toEpochMilli(), M = 60_000;
     private static final DeliveryProgressReader.Box VIEW = box(0,20,410,800);
+    private static final DeliveryProgressText.ReviewScope FULL_STRIP = new DeliveryProgressText.ReviewScope(true,Set.of());
     private static int checks;
 
     public static void main(String[] args) throws Exception {
@@ -36,6 +39,7 @@ public final class DeliveryProgressFixtures {
         stagedProgressDesignUsesActualZoneStarts();
         completedKnownScopeShowsUnprefixedOneHundred();
         progressSurvivesClippedCardsAndPartialRepeatScans();
+        expandedRowsStayInOrderAcrossCardScrolling();
         expandedBannerEstimatesFinishWithOffscreenCards();
         batchDeliveryFromAnOffscreenSweepZone();
         displayedProgressUsesRecordedCompletions();
@@ -54,8 +58,12 @@ public final class DeliveryProgressFixtures {
         initialLoadAndFirstCompletionAreIndependent();
         ongoingCardDecreasesSurviveChangingViewport();
         driverConfirmsDisappearingLastZoneOnce();
+        lastParcelReviewWithWiderCardStrip();
         driverCanConfirmSeveralParcelsFromTheLastHouse();
         serverToastClosesOnlyTheSelectedDisappearingZone();
+        serverReceiptClosesLeadingCardOnWideStrip();
+        serverReceiptClosesLeadingCardWithFourRemaining();
+        photoScreenReceiptSurvivesDeliveryListReturn();
         scanCancelledToastChangesOnlyRemaining();
         serverResultsCanUseACompleteRowWithoutSelection();
         durableSameZoneCompletionAcrossScreenVisits();
@@ -1128,7 +1136,10 @@ public final class DeliveryProgressFixtures {
         var generic = sample(false,Map.of(C,z(0,null)));
         stable(watch,day,generic,4);
         var reopened = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
-        var missing = DeliveryProgressText.overview(reopened,Map.of(),false,false,generic.zones(),true,null,START+4*M);
+        var unverified = DeliveryProgressText.overview(reopened,Map.of(),false,false,generic.zones(),true,null,START+4*M);
+        check(!unverified.rows().get(0).canConfirm(),"a generic zero and missing extra card need verified row coverage");
+        var missing = DeliveryProgressText.overview(reopened,Map.of(),false,false,generic.zones(),true,null,
+                Set.of(),FULL_STRIP,START+4*M);
         check(missing.panel().headline().equals("처리 확인 대기 · 마지막 확인 2건")
                 && missing.rows().get(0).name().equals("EE") && missing.rows().get(0).additionalReview() == 2
                 && reopened.metrics(START+4*M,false).equals(baseline),
@@ -1160,7 +1171,7 @@ public final class DeliveryProgressFixtures {
         var empty = sample(false,Map.of(C,z(0,null)));
         stable(watch,day,empty,4);
         var before = day.metrics(START+4*M,false);
-        var banner = DeliveryProgressText.overview(day,historic.zones(),true,false,empty.zones(),true,null,START+4*M);
+        var banner = DeliveryProgressText.overview(day,historic.zones(),true,false,empty.zones(),true,null,Set.of(),FULL_STRIP,START+4*M);
         check(banner.panel().percent().equals("66%") && banner.panel().detail().equals("남은 1건")
                 && banner.rows().stream().anyMatch(row -> row.key().equals(B) && row.canConfirm())
                 && before.completed() == 2 && day.savedCompletion(START+4*M) == null,
@@ -1191,7 +1202,7 @@ public final class DeliveryProgressFixtures {
                 "a previously closed zone can be reopened without undoing its driver confirmation");
         var gone = sample(false,Map.of(C,z(0,null)));
         stable(watch,day,gone,4);
-        var review = DeliveryProgressText.overview(day,Map.of(),false,false,gone.zones(),true,null,START+4*M);
+        var review = DeliveryProgressText.overview(day,Map.of(),false,false,gone.zones(),true,null,Set.of(),FULL_STRIP,START+4*M);
         check(review.rows().size() == 1 && review.rows().get(0).additionalReview() == 1
                 && day.metrics(START+4*M,false).equals(baseline), "card loss offers review only, not automatic completion");
         check(day.resolveAdditional(A,1,true,true,START+5*M)
@@ -1459,7 +1470,8 @@ public final class DeliveryProgressFixtures {
         check(!day.acceptSweepSnapshot(new DeliveryZoneSweep.Result(remaining,false),false)
                 && day.sweepSnapshot().remaining() == 28 && day.manualSweepSnapshot(),
                 "a subsequent incomplete scan does not replace the previous wider snapshot");
-        var before = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,false,remaining,true,C,START+M);
+        var before = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,false,remaining,true,C,
+                Set.of(),FULL_STRIP,START+M);
         check(!day.hasFirstDelivery() && before.amount().equals("남은 28건")
                 && before.coverage().equals("마지막 확인 · 확인한 구역 기준")
                 && before.eta().isEmpty() && before.rows().stream().anyMatch(row -> row.key().equals(C) && row.selected())
@@ -1509,6 +1521,47 @@ public final class DeliveryProgressFixtures {
                 "the last directly verified count also drops once when its member is confirmed after restart");
     }
 
+    private static void lastParcelReviewWithWiderCardStrip() throws Exception {
+        String d = "d".repeat(64), e = "e".repeat(64), f = "f".repeat(64);
+        var all = Map.of(A,z(8,null),B,z(30,null),C,z(6,null),d,z(51,null),e,z(24,null),f,z(26,null));
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        day.setManualDeparture(145);
+        stable(watch,day,sample(false,all),0);
+        day.rememberNames(Map.of(A,"가상 구역 A",B,"가상 구역 B",C,"가상 구역 C",d,"가상 구역 D",e,"가상 구역 E",f,"가상 구역 F"));
+        var sweep = new DeliveryZoneSweep.Result(all,true);
+        day.rememberSweepStarts(sweep);
+        day.setSweepSnapshot(sweep,true);
+        stable(watch,day,sample(false,Map.of(A,z(1,null),B,all.get(B),C,all.get(C),d,all.get(d))),1);
+        day.setSweepSnapshot(DeliveryManualZoneScan.refreshKnown(sweep,Map.of(A,z(1,null))),true);
+        var current = day.sweepSnapshot().zones();
+        var left = Map.of(B,all.get(B),C,all.get(C),d,all.get(d),e,all.get(e));
+        var right = Map.of(d,all.get(d),e,all.get(e),f,all.get(f));
+        for (var visible : List.of(left,right)) {
+            var shown = DeliveryProgressText.overview(day,current,true,false,visible,true,null,START+2*M);
+            var offered = shown.rows().stream().filter(DeliveryProgressText.ZoneRow::hasReviewAction).toList();
+            check(shown.panel().headline().equals("7 / 145건 완료") && shown.amount().equals("남은 138건")
+                    && offered.size() == 1 && offered.get(0).key().equals(A) && offered.get(0).singleParcelReview()
+                    && !offered.get(0).canConfirm() && offered.get(0).reviewCount() == 1,
+                    "a wide strip keeps 7/145 and offers only the worked zone's last parcel for explicit confirmation");
+        }
+        var returning = new java.util.HashMap<>(left);
+        returning.put(A,z(1,null));
+        var returned = DeliveryProgressText.overview(day,current,true,false,returning,true,null,START+2*M);
+        var clipped = DeliveryProgressText.overview(day,current,true,false,right,true,null,
+                Set.of(A),DeliveryProgressText.ReviewScope.NONE,START+2*M);
+        check(returned.rows().stream().noneMatch(DeliveryProgressText.ZoneRow::hasReviewAction)
+                && clipped.rows().stream().noneMatch(DeliveryProgressText.ZoneRow::hasReviewAction),
+                "a visible or clipped one-parcel card is still present and cannot be reviewed as vanished");
+        check(day.metrics(START+2*M,false).completed() == 7 && day.confirmLast(A,START+2*M),
+                "browsing changes nothing until the driver confirms the one delivered parcel");
+        var saved = DeliveryProgress.Day.read(day.date,day.json());
+        var after = DeliveryProgressText.overview(saved,saved.sweepSnapshot().zones(),true,false,right,true,null,START+3*M);
+        check(after.panel().headline().equals("8 / 145건 완료") && after.amount().equals("남은 137건")
+                && after.rows().stream().noneMatch(DeliveryProgressText.ZoneRow::hasReviewAction)
+                && !saved.confirmLast(A,START+3*M),"the last confirmation subtracts one remaining, adds one completion and stays idempotent");
+    }
+
     private static void driverCanConfirmSeveralParcelsFromTheLastHouse() throws Exception {
         for (int last : new int[]{2,9,10}) {
             var day = day();
@@ -1521,12 +1574,13 @@ public final class DeliveryProgressFixtures {
             day.setSweepSnapshot(new DeliveryZoneSweep.Result(lastSeen,true),true);
             var otherCards = Map.of(B,z(63,63),C,z(67,67));
             stable(watch,day,sample(false,otherCards),2);
-            var maybeGone = DeliveryProgressText.overview(day,lastSeen,true,false,otherCards,true,B,START+2*M);
+            var maybeGone = DeliveryProgressText.overview(day,lastSeen,true,false,otherCards,true,B,
+                    Set.of(),FULL_STRIP,START+2*M);
             check(maybeGone.rows().stream().anyMatch(row -> row.key().equals(A) && row.canConfirm() && row.reviewCount() == last)
                     && day.metrics(START+2*M,false).completed() == 80-last,
                     "absence offers a review for the full last household count without automatically recording it");
             var clipped = DeliveryProgressText.overview(day,lastSeen,true,false,otherCards,true,B,
-                    java.util.Set.of(A),START+2*M);
+                    Set.of(A),FULL_STRIP,START+2*M);
             check(clipped.rows().stream().noneMatch(row -> row.key().equals(A) && row.canConfirm()),
                     "a known clipped card cannot offer final confirmation");
 
@@ -1608,6 +1662,201 @@ public final class DeliveryProgressFixtures {
         check(day.serverConfirmed(A) && day.driverConfirmedCount() == 0 && day.metrics(START+3*M,false).completed() == 80
                 && day.zone(A).remaining() == 0 && !day.confirmServerFinal(A,2,START+4*M),
                 "the server completion survives restart and is counted exactly once despite a stale card navigation");
+    }
+
+    private static void serverReceiptClosesLeadingCardOnWideStrip() throws Exception {
+        String d = "d".repeat(64), e = "e".repeat(64), f = "f".repeat(64);
+        var beforeCards = Map.of(A,z(1,null),B,z(30,null),C,z(6,null),d,z(51,null));
+        var afterCards = Map.of(B,z(30,null),C,z(6,null),d,z(51,null),e,z(24,null));
+        var before = new ServerDeliveryWatch.Frame(beforeCards,A,false,false,
+                new ServerDeliveryWatch.RowFront(List.of(A,B,C,d),false,true));
+        var after = new ServerDeliveryWatch.Frame(afterCards,B,false,false,
+                new ServerDeliveryWatch.RowFront(List.of(B,C,d,e),false,true));
+        var watch = new ServerDeliveryWatch();
+        watch.observe(before,0);
+        watch.observe(before,400);
+        watch.received(ServerDeliveryWatch.Notice.SENT,500);
+        watch.observe(after,700);
+        check(watch.observe(after,1_100) == null && watch.rereadDelay(1_100) == 800,
+                "a wide-strip completion waits for the settled redraw and schedules a fresh read");
+        var result = watch.observe(after,1_900);
+        check(result.equals(new ServerDeliveryWatch.Result(A,1,0,ServerDeliveryWatch.Notice.SENT)),
+                "the selected leftmost parcel can close after a success notice and the known neighbors shift left in order");
+
+        watch.reset();
+        watch.observe(before,0);
+        watch.observe(before,400);
+        watch.observe(after,700);
+        check(watch.observe(after,1_900) == null && watch.rereadDelay(1_900) == 0,
+                "the same front disappearance without a success notice cannot record delivery");
+        watch.received(ServerDeliveryWatch.Notice.SENT,1_950);
+        check(watch.observe(after,2_000).equals(result),"a late linked server notice can still confirm a stable front removal");
+
+        watch.reset();
+        watch.observe(before,0);
+        watch.observe(before,400);
+        watch.received(ServerDeliveryWatch.Notice.SENT,500);
+        watch.observe(after,700);
+        watch.received(ServerDeliveryWatch.Notice.SCAN_CANCELLED,1_000);
+        check(!watch.received(ServerDeliveryWatch.Notice.SENT,1_200) && watch.observe(after,1_900) == null,
+                "an explicit cancellation cannot be reclassified as a front delivery by a later toast");
+        var wrongSelection = new ServerDeliveryWatch.Frame(afterCards,null,false,false,after.front());
+        var wrongOrder = new ServerDeliveryWatch.Frame(afterCards,B,false,false,
+                new ServerDeliveryWatch.RowFront(List.of(B,d,C,e),false,true));
+        var newNeighbor = new ServerDeliveryWatch.Frame(afterCards,B,false,false,
+                new ServerDeliveryWatch.RowFront(List.of(B,C,d,e),false,false));
+        var changedNeighbor = new ServerDeliveryWatch.Frame(Map.of(B,z(29,null),C,z(6,null),d,z(51,null),e,z(24,null)),
+                B,false,false,after.front());
+        for (var frame : List.of(wrongSelection,wrongOrder,newNeighbor,changedNeighbor)) {
+            watch.reset();
+            watch.observe(before,0);
+            watch.observe(before,400);
+            watch.received(ServerDeliveryWatch.Notice.SENT,500);
+            watch.observe(frame,700);
+            check(watch.observe(frame,1_900) == null,"a shifted viewport without the same known neighbors cannot close a zone");
+        }
+        watch.reset();
+        watch.observe(before,0);
+        watch.observe(before,400);
+        watch.received(ServerDeliveryWatch.Notice.SENT,500);
+        watch.reset(); // An observed strip swipe discards the previous snapshot and receipt.
+        watch.observe(after,700);
+        check(watch.observe(after,1_900) == null,"scrolling never records a front parcel even if a prior toast was armed");
+
+        var all = Map.of(A,z(8,null),B,z(30,null),C,z(6,null),d,z(51,null),e,z(24,null),f,z(26,null));
+        var day = day();
+        var regular = new DeliveryProgress.Watch();
+        stable(regular,day,sample(false,all),0);
+        day.rememberNames(Map.of(A,"가상 선두 구역"));
+        var sweep = new DeliveryZoneSweep.Result(all,true);
+        day.rememberSweepStarts(sweep);
+        day.setSweepSnapshot(sweep,true);
+        stable(regular,day,sample(false,beforeCards),1);
+        day.setSweepSnapshot(DeliveryManualZoneScan.refreshKnown(sweep,beforeCards),true);
+        check(day.metrics(START+2*M,false).completed() == 7 && day.sweepSnapshot().remaining() == 138
+                && day.confirmServerFinal(result.key(),result.before(),START+2*M),"the saved last count must still match before the automatic write");
+        var saved = DeliveryProgress.Day.read(day.date,day.json());
+        check(saved.serverConfirmed(A) && saved.metrics(START+3*M,false).completed() == 8
+                && saved.sweepSnapshot().remaining() == 137 && !saved.confirmLast(A,START+3*M),
+                "the recovered route shows 8 completed and 137 remaining and rejects a second confirmation");
+    }
+
+    private static void serverReceiptClosesLeadingCardWithFourRemaining() {
+        String d = "d".repeat(64), e = "e".repeat(64), f = "f".repeat(64);
+        var remaining = Map.of(C,z(6,null),d,z(51,null),e,z(24,null),f,z(26,null));
+        var five = new java.util.LinkedHashMap<>(remaining);
+        five.put(B,z(1,null));
+        var day = day();
+        day.refreshRemaining(five);
+        check(day.positiveKeysFromEntireSweep().isEmpty(),"five remembered cards alone are not verified full coverage");
+        day.setSweepSnapshot(new DeliveryZoneSweep.Result(five,true),true);
+        var known = day.positiveKeysFromEntireSweep();
+        var four = new ServerDeliveryWatch.RowFront(List.of(C,d,e,f),false,true,known);
+        check(four.fourOfFiveKnown() && four.showsAllExcept(B),"four matching cards can account for every other zone in the saved full route");
+        var beforeFive = new ServerDeliveryWatch.Frame(five,B,false,true,
+                new ServerDeliveryWatch.RowFront(List.of(B,C,d,e,f),false,true,known));
+        var beforeFour = new ServerDeliveryWatch.Frame(Map.of(B,z(1,null),C,z(6,null),d,z(51,null),e,z(24,null)),B,false,false,
+                new ServerDeliveryWatch.RowFront(List.of(B,C,d,e),false,true,known));
+        var after = new ServerDeliveryWatch.Frame(remaining,C,false,true,four);
+        for (var before : List.of(beforeFour,beforeFive)) {
+            var watch = new ServerDeliveryWatch();
+            watch.observe(before,0);
+            watch.observe(before,400);
+            watch.observe(after,700);
+            check(watch.observe(after,1_100) == null && watch.completionStatus().equals("서버 전송 성공 안내 미연결"),
+                    "a filled four-card viewport waits for explicit delivery evidence even when all other zones match");
+            watch.received(ServerDeliveryWatch.Notice.SENT,1_150);
+            check(new ServerDeliveryWatch.Result(B,1,0,ServerDeliveryWatch.Notice.SENT).equals(watch.observe(after,1_900)),
+                    "four surviving cards can close the verified front after a server receipt with no spare right-side gap");
+        }
+        var unseen = new ServerDeliveryWatch.RowFront(List.of(C,d,e,f),false,true,Set.of(A,B,C,d,e,f));
+        check(!unseen.showsAllExcept(B) && !unseen.fourOfFiveKnown(),"an additional hidden zone rules out the exact four-card proof");
+        day.refreshRemaining(Map.of(A,z(1,null)));
+        check(day.positiveKeysFromEntireSweep().isEmpty(),"a new unknown zone invalidates the saved set for exact coverage checks");
+    }
+
+    private static void photoScreenReceiptSurvivesDeliveryListReturn() throws Exception {
+        String d = "d".repeat(64), e = "e".repeat(64), f = "f".repeat(64);
+        var before = new ServerDeliveryWatch.Frame(Map.of(C,z(1,null),d,z(51,null),e,z(24,null),f,z(26,null)),null,true);
+        var after = new ServerDeliveryWatch.Frame(Map.of(d,z(51,null),e,z(24,null),f,z(26,null)),d,true);
+        var photo = new DeliveryProgress.PhotoCompletionWatch();
+        photo.remember(before,3_000);
+        check(photo.photoOpened(4_000) && photo.received(ServerDeliveryWatch.Notice.SENT,8_300),
+                "success on photo/sign is retained with the already-confirmed pre-photo cards");
+        check(photo.observe(after,8_800) == null && photo.observe(after,9_300) == null,
+                "the return is read again before using the server acknowledgement");
+        var result = photo.observe(after,9_800);
+        check(new ServerDeliveryWatch.Result(C,1,0,ServerDeliveryWatch.Notice.SENT).equals(result),
+                "photo receipt followed by three unchanged surviving cards closes one parcel");
+
+        var all = Map.of(A,z(8,null),B,z(30,null),C,z(6,null),d,z(51,null),e,z(24,null),f,z(26,null));
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,sample(false,all),0);
+        day.rememberNames(Map.of(A,"가상 구역 A",B,"가상 구역 B",C,"가상 구역 C",d,"가상 구역 D"));
+        var sweep = new DeliveryZoneSweep.Result(all,true);
+        day.rememberSweepStarts(sweep);
+        day.setSweepSnapshot(sweep,true);
+        var partial = Map.of(A,z(1,null),B,z(1,null),C,z(1,null));
+        stable(watch,day,sample(false,partial),1);
+        day.setSweepSnapshot(DeliveryManualZoneScan.refreshKnown(sweep,partial),true);
+        check(day.confirmLast(A,START+2*M) && day.confirmLast(B,START+2*M)
+                && day.metrics(START+2*M,false).completed() == 43 && day.sweepSnapshot().remaining() == 102,
+                "the replay starts the final photo at 43 delivered and 102 remaining");
+        check(day.confirmServerFinal(result.key(),result.before(),START+3*M),"the saved count is still exactly one");
+        var restored = DeliveryProgress.Day.read(day.date,day.json());
+        check(restored.metrics(START+4*M,false).completed() == 44 && restored.sweepSnapshot().remaining() == 101
+                && !restored.confirmLast(C,START+4*M),"a photo result is saved once even after reload");
+
+        var reordered = new ServerDeliveryWatch.Frame(Map.of(d,z(50,null),e,z(24,null),f,z(26,null)),d,true);
+        for (var notice : List.of(ServerDeliveryWatch.Notice.SENT,ServerDeliveryWatch.Notice.SCAN_CANCELLED)) {
+            photo.reset();
+            photo.remember(before,100);
+            photo.photoOpened(150);
+            photo.received(notice,800);
+            var view = notice == ServerDeliveryWatch.Notice.SENT ? reordered : after;
+            photo.observe(view,1_100);
+            photo.observe(view,1_600);
+            check(photo.observe(view,2_100) == null,"cancellation and unrelated card changes never create a photo completion");
+        }
+        photo.reset();
+        photo.remember(before,1_000);
+        photo.photoOpened(2_000);
+        photo.observe(after,6_000);
+        check(photo.observe(after,6_500) == null && photo.received(ServerDeliveryWatch.Notice.SENT,6_700),
+                "a receipt just after returning can still be tied to the photo visit");
+        photo.observe(after,7_000);
+        check(result.equals(photo.observe(after,7_500)),"late photo acknowledgement confirms only the same removed card");
+        var lastFullRow = new ServerDeliveryWatch.Frame(Map.of(d,z(1,null),e,z(24,null),f,z(26,null)),d,true);
+        var twoSurvivors = new ServerDeliveryWatch.Frame(Map.of(e,z(24,null),f,z(26,null)),e,true);
+        photo.reset();
+        photo.remember(lastFullRow,2_500);
+        check(photo.photoOpened(3_750)
+                && photo.received(ServerDeliveryWatch.Notice.SENT,8_750),
+                "the 12:28 replay receives the server acknowledgement while the delivery list is loading");
+        check(photo.observe(twoSurvivors,9_100) == null && !photo.photoOpened(9_200),
+                "a briefly reappearing photo heading during return preserves the confirmed submission");
+        check(photo.observe(twoSurvivors,9_500) == null && new ServerDeliveryWatch.Result(d,1,0,
+                ServerDeliveryWatch.Notice.SENT).equals(photo.observe(twoSurvivors,10_000)),
+                "the 51-to-50 replay confirms the one removed zone only after the other two cards settle");
+        var resumed = DeliveryProgress.Day.read(day.date,day.json());
+        stable(watch,resumed,sample(false,Map.of(d,z(1,null))),5);
+        var prior = resumed.sweepSnapshot();
+        resumed.setSweepSnapshot(DeliveryManualZoneScan.refreshKnown(prior,Map.of(d,z(1,null))),true);
+        check(resumed.metrics(START+6*M,false).completed() == 94
+                && resumed.sweepSnapshot().remaining() == 51,"the 12:28 ledger starts at 94 delivered and 51 remaining");
+        check(resumed.confirmServerFinal(d,1,START+7*M),"the 12:28 successful submission is saved");
+        long completed = resumed.metrics(START+7*M,false).completed();
+        long remaining = resumed.sweepSnapshot().remaining();
+        check(completed == 95,"the 12:28 completed total was " + completed);
+        check(remaining == 50,"the 12:28 remaining total was " + remaining);
+        check(!resumed.confirmServerFinal(d,1,START+8*M),"the 12:28 success is recorded once");
+        photo.reset();
+        check(!photo.received(ServerDeliveryWatch.Notice.SENT,8_000),"unrelated successful notices do not arm the photo path");
+        photo.remember(before,9_000);
+        photo.photoOpened(9_200);
+        photo.received(ServerDeliveryWatch.Notice.SENT,10_000);
+        check(photo.observe(after,18_001) == null,"an old receipt cannot reopen a later visit");
     }
 
     private static void scanCancelledToastChangesOnlyRemaining() throws Exception {
@@ -1732,8 +1981,8 @@ public final class DeliveryProgressFixtures {
                 var before = DeliveryProgressText.overview(day,day.lastBannerZones(),true,false,
                         Map.of(B,z(60,null)),true,B,START+2*M);
                 check(before.rows().stream().anyMatch(row -> row.key().equals(B) && row.completed() == 0 && row.routeTotal() == 60)
-                        && before.rows().stream().anyMatch(row -> row.key().equals(A) && row.canConfirm() && row.routeTotal() == 67),
-                        "the old persisted split reproduces the spurious 0/60 row and stale processing prompt");
+                        && before.rows().stream().anyMatch(row -> row.key().equals(A) && !row.canConfirm() && row.routeTotal() == 67),
+                        "the old persisted split shows 0/60, while a missing viewport card remains ineligible for review");
             }
             check(metrics.completed() == 268 && extra.equals(day.missedParcelReading(B,scan.name(),scan.remaining()))
                     && day.missedParcelReading(B,extra.name(),61) == null
@@ -1742,7 +1991,7 @@ public final class DeliveryProgressFixtures {
             check(day.addMissedParcel(extra) && !day.addMissedParcel(extra),"the added load is recorded only once");
             var updated = DeliveryProgress.Day.read(day.date,day.json());
             var panel = DeliveryProgressText.overview(updated,updated.lastBannerZones(),true,true,
-                    Map.of(A,z(60,null)),true,A,java.util.Set.of(),START+3*M);
+                    Map.of(A,z(60,null)),true,A,START+3*M);
             var rows = panel.rows().stream().filter(row -> row.name().equals(extra.name())).toList();
             check(rows.size() == 1 && rows.get(0).remaining() == 60 && rows.get(0).routeTotal() == 68
                     && rows.get(0).completed() == 8 && !rows.get(0).canConfirm(),
@@ -1899,11 +2148,11 @@ public final class DeliveryProgressFixtures {
                 && !DeliveryProgressReader.allowsLastReview(upper,false,true),
                 "staging allows review with good upper cards despite lower missing nodes but not while actively loading");
         var shown = DeliveryProgressText.overview(day,day.sweepSnapshot().zones(),false,false,visible,
-                DeliveryProgressReader.allowsLastReview(upper,true,false),null,START);
+                DeliveryProgressReader.allowsLastReview(upper,true,false),null,Set.of(),FULL_STRIP,START);
         var row = shown.rows().stream().filter(it -> it.key().equals(A)).findFirst().orElseThrow();
         check(shown.amount().equals("남은 16건") && row.status().equals("마지막 확인 1건") && row.canConfirm()
                 && !day.hasFirstDelivery(),"16 includes the retained last parcel and displays a confirmation action, not an invented completion");
-        var deferred = DeliveryProgressText.overview(day,lastSeen,false,false,visible,false,null,START);
+        var deferred = DeliveryProgressText.overview(day,lastSeen,false,false,visible,false,null,Set.of(),FULL_STRIP,START);
         check(deferred.rows().stream().anyMatch(it -> it.key().equals(A) && !it.canConfirm()
                 && it.status().equals("마지막 확인 1건\n구역 판독 대기")),
                 "a temporarily unavailable action leaves readable quantity and reason");
@@ -2044,6 +2293,58 @@ public final class DeliveryProgressFixtures {
         check(last.metrics(START+3*M,false).completed() == 1,"a later direct zero does not overlap driver confirmation");
     }
 
+    private static void expandedRowsStayInOrderAcrossCardScrolling() {
+        String d = "d".repeat(64), e = "e".repeat(64), f = "f".repeat(64);
+        List<String> order = List.of(A,B,C,d,e,f);
+        int[] loads = {7,30,6,51,24,26};
+        var all = new java.util.LinkedHashMap<String,DeliveryProgress.Zone>();
+        var names = new java.util.LinkedHashMap<String,String>();
+        for (int index = 0; index < order.size(); index++) {
+            all.put(order.get(index),z(loads[index],null));
+            names.put(order.get(index),"가상 구역 " + (index+1));
+        }
+        var day = day();
+        var read = new DeliveryZoneSweep.Result(all,true);
+        day.refreshRemaining(all);
+        day.rememberNames(names);
+        day.rememberSweepStarts(read);
+        day.setSweepSnapshot(read,true);
+        var left = Map.of(A,all.get(A),B,all.get(B),C,all.get(C),d,all.get(d));
+        var right = Map.of(C,all.get(C),d,all.get(d),e,all.get(e),f,all.get(f));
+        var visible = new java.util.ArrayList<DeliveryProgressReader.Card>();
+        for (int index = 0; index < 4; index++) {
+            int x = 8 + 98*index;
+            visible.add(new DeliveryProgressReader.Card(names.get(order.get(index)),"10시~12시",loads[index],null,
+                    index == 0,box(x,100,x+90,167),index));
+        }
+        var root = new DeliveryProgressReader.Node("",VIEW,false,false,0,-1,List.of());
+        check(!DeliveryProgressReader.wholeCardRowVisible(root,VIEW,new DeliveryProgressReader.Reading(visible,false,false,196,729)),
+                "four nearly full-width cards without endpoint proof cannot verify absence on either side");
+        check(DeliveryProgressReader.wholeCardRowVisible(root,VIEW,
+                        new DeliveryProgressReader.Reading(visible.subList(0,3),false,false,196,729)),
+                "an anchored, unclipped short strip can verify the visible end");
+        for (var viewport : List.of(left,Map.<String,DeliveryProgress.Zone>of(),right,left)) {
+            var banner = DeliveryProgressText.overview(day,read.zones(),true,false,viewport,
+                    !viewport.isEmpty(),null,START);
+            check(banner.amount().equals("남은 144건") && banner.panel().percent().equals("0%")
+                    && banner.rows().stream().map(DeliveryProgressText.ZoneRow::key).toList().equals(order),
+                    "moving across both ends and a transient unreadable frame keeps all six saved rows in order");
+            check(banner.rows().stream().noneMatch(DeliveryProgressText.ZoneRow::canConfirm),
+                    "partial visibility and unreadable frames never offer batch completion or cancellation");
+        }
+        var verifiedSweep = new DeliveryProgressText.ReviewScope(false,Set.of(f));
+        var reviewed = DeliveryProgressText.overview(day,read.zones(),true,false,left,true,A,
+                Set.of(),verifiedSweep,START);
+        check(reviewed.rows().stream().filter(DeliveryProgressText.ZoneRow::canConfirm)
+                        .map(DeliveryProgressText.ZoneRow::key).toList().equals(List.of(f)),
+                "a fresh full scan may offer review only for the specific confirmed missing card");
+        var reappeared = DeliveryProgressText.overview(day,read.zones(),true,false,right,true,C,
+                Set.of(),verifiedSweep,START);
+        check(reappeared.rows().stream().noneMatch(DeliveryProgressText.ZoneRow::canConfirm),
+                "a visible card cannot receive or retain the missing-card action");
+        check(day.metrics(START,false).completed() == 0,"card strip movement does not create deliveries");
+    }
+
     private static void freeBannerPlacement() {
         var screen = DeliveryProgressPlacement.screenBounds(VIEW,6);
         var initial = DeliveryProgressPlacement.bannerBounds(VIEW,196,729,6);
@@ -2064,6 +2365,16 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressPlacement.isInsetDialog(VIEW,box(40,260,360,520))
                 && !DeliveryProgressPlacement.isInsetDialog(VIEW,VIEW),
                 "inset dialogs are distinguishable from a full-screen window replacement");
+        check(DeliveryProgressPlacement.expandedBody(440,173,720,36)
+                        .equals(new DeliveryProgressPlacement.ExpandedBody(440,267,false))
+                && DeliveryProgressPlacement.expandedBody(440,173,144,36)
+                        .equals(new DeliveryProgressPlacement.ExpandedBody(317,144,false)),
+                "a banner resize reserves list space before laying out the overlay");
+        check(DeliveryProgressPlacement.expandedBody(145,130,240,36)
+                        .equals(new DeliveryProgressPlacement.ExpandedBody(145,240,true))
+                && DeliveryProgressPlacement.expandedBody(120,146,0,36)
+                        .equals(new DeliveryProgressPlacement.ExpandedBody(120,0,true)),
+                "short windows keep all rows and the summary reachable with the outer scroll");
     }
 
     private static void safeSweepFallback() {

@@ -39,7 +39,7 @@ final class DeliveryProgressBanner {
     private final BooleanSupplier hideCompleted;
     private final DeliveryProgressPlacement.Expansion expansion = new DeliveryProgressPlacement.Expansion();
     private final java.util.ArrayDeque<String> placements = new java.util.ArrayDeque<>();
-    private LinearLayout window, header, fixedBody, rows;
+    private LinearLayout window, header, body, summary, rows;
     private TextView percent, headline, speed, detail, scope, menu;
     private ImageView arrow;
     private View divider;
@@ -56,6 +56,7 @@ final class DeliveryProgressBanner {
     private Object rendered;
     private int renderedWidth;
     private int returnScroll;
+    private Integer pendingRowScroll;
     private float renderedFont;
     private Integer x, y;
     private boolean installed, outside, expandable, refreshing, manualBrowsing, menuOpened, bodyOverflow;
@@ -107,7 +108,8 @@ final class DeliveryProgressBanner {
         this.data = data;
         this.overview = overview;
         if (confirming != null && (overview == null || !overview.date().equals(confirmationDate)
-                || overview.rows().stream().noneMatch(row -> row.key().equals(confirming.key()) && row.canConfirm()
+                || overview.rows().stream().noneMatch(row -> row.key().equals(confirming.key()) && row.hasReviewAction()
+                    && row.singleParcelReview() == confirming.singleParcelReview()
                     && row.additionalReview() == confirming.additionalReview() && row.reviewCount() == confirming.reviewCount())))
             clearConfirmation();
         apply();
@@ -169,6 +171,8 @@ final class DeliveryProgressBanner {
     }
 
     private void makeView() {
+        rendered = null;
+        pendingRowScroll = null;
         window = column();
         background = shape(backgroundColor(),14);
         window.setBackground(background);
@@ -219,30 +223,39 @@ final class DeliveryProgressBanner {
             }
         };
         window.addView(bodyScroll,new LinearLayout.LayoutParams(-1,-2));
-        fixedBody = column();
-        fixedBody.setPadding(dp(11),0,dp(11),dp(8));
-        bodyScroll.addView(fixedBody,new ScrollView.LayoutParams(-1,-2));
+        body = column();
+        body.setPadding(dp(11),0,dp(11),dp(8));
+        bodyScroll.addView(body,new ScrollView.LayoutParams(-1,-2));
+        summary = column();
+        body.addView(summary,new LinearLayout.LayoutParams(-1,-2));
         track = new Track();
-        fixedBody.addView(track,new LinearLayout.LayoutParams(-1,dp(6)));
+        summary.addView(track,new LinearLayout.LayoutParams(-1,dp(6)));
         speed = label(13,WHITE,false);
         speed.setPadding(0,dp(5),0,0);
-        fixedBody.addView(speed,new LinearLayout.LayoutParams(-1,-2));
+        summary.addView(speed,new LinearLayout.LayoutParams(-1,-2));
         detail = label(13,WHITE,false);
-        fixedBody.addView(detail,new LinearLayout.LayoutParams(-1,-2));
+        summary.addView(detail,new LinearLayout.LayoutParams(-1,-2));
         scope = label(11,MUTED,false);
         scope.setPadding(0,dp(2),0,0);
-        fixedBody.addView(scope,new LinearLayout.LayoutParams(-1,-2));
+        summary.addView(scope,new LinearLayout.LayoutParams(-1,-2));
         divider = new View(context);
         divider.setBackgroundColor(0x52666A71);
         var line = new LinearLayout.LayoutParams(-1,dp(1));
         line.topMargin = dp(6);
         line.bottomMargin = dp(4);
-        fixedBody.addView(divider,line);
-        rowScroll = new ScrollView(context);
+        summary.addView(divider,line);
+        rowScroll = new ScrollView(context) {
+            @Override protected void onLayout(boolean changed,int left,int top,int right,int bottom) {
+                super.onLayout(changed,left,top,right,bottom);
+                if (pendingRowScroll == null) return;
+                scrollTo(0,pendingRowScroll);
+                pendingRowScroll = null;
+            }
+        };
         rowScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
         rows = column();
         rowScroll.addView(rows,new ScrollView.LayoutParams(-1,-2));
-        fixedBody.addView(rowScroll,new LinearLayout.LayoutParams(-1,0));
+        body.addView(rowScroll,new LinearLayout.LayoutParams(-1,0));
 
         params = new WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -313,7 +326,7 @@ final class DeliveryProgressBanner {
         float font = context.getResources().getConfiguration().fontScale;
         if (Objects.equals(content,rendered) && renderedWidth == width && renderedFont == font) return;
         boolean preserveScroll = content instanceof java.util.List<?> && rendered instanceof java.util.List<?>;
-        int before = preserveScroll ? rowScroll.getScrollY() : 0;
+        pendingRowScroll = preserveScroll ? rowScroll.getScrollY() : 0;
         rendered=content;
         renderedWidth=width;
         renderedFont=font;
@@ -322,13 +335,15 @@ final class DeliveryProgressBanner {
             var prompt = label(14,WHITE,true);
             boolean additional = confirming.additionalReview() > 0;
             int count = confirming.reviewCount();
-            prompt.setText(additional ? confirming.name()+" 추가 "+count+"건은 어떻게 처리됐나요?"
+            prompt.setText(confirming.singleParcelReview() ? confirming.name()+"의 마지막 1건을 실제로 배송했나요? "
+                    + "카드 줄을 끝까지 확인해 해당 카드가 사라졌을 때만 기록해 주세요."
+                    : additional ? confirming.name()+" 추가 "+count+"건은 어떻게 처리됐나요?"
                     : confirming.name()+"의 마지막 확인 수량은 "+count+"건입니다. 카드 줄을 끝까지 확인한 뒤 처리해 주세요.");
             prompt.setPadding(dp(2),dp(3),dp(2),dp(6));
             rows.addView(prompt,new LinearLayout.LayoutParams(-1,-2));
             String all = count > 1 ? count+"건 모두 " : "";
             addAction(all+"실제 배송 완료로 기록",() -> resolveReview(true));
-            addAction(all+"오스캔·취소 · 기록 안 함",() -> resolveReview(false));
+            if (confirming.canConfirm()) addAction(all+"오스캔·취소 · 기록 안 함",() -> resolveReview(false));
             addAction("닫기",this::returnToZoneList);
         } else if (!outside && menuOpened) {
             if (manualBrowsing) {
@@ -357,7 +372,6 @@ final class DeliveryProgressBanner {
                 rows.addView(row,new LinearLayout.LayoutParams(-1,-2));
             }
         }
-        rowScroll.post(() -> { if (rowScroll != null) rowScroll.scrollTo(0,before); });
     }
 
     private TextView addAction(String text,Runnable run) {
@@ -373,22 +387,23 @@ final class DeliveryProgressBanner {
         row.setPadding(0,dp(2),0,dp(2));
         var name=label(13,item.routeDone() ? DONE_ROW : item.selected() ? YELLOW : WHITE,true);
         String detail=item.progressStatus();
-        if (!item.canConfirm() && !item.reviewDeferred()) {
+        if (!item.hasReviewAction() && !item.reviewDeferred()) {
             name.setText(item.name()+" · "+detail);
             if (item.routeDone()) name.setPaintFlags(name.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
             row.addView(name,new LinearLayout.LayoutParams(-1,-2));
         } else {
             name.setText(item.name()+" · "+detail);
             row.addView(name,new LinearLayout.LayoutParams(-1,-2));
-            if (item.canConfirm()) {
-                var button=action("처리 확인",true,() -> {
+            if (item.hasReviewAction()) {
+                String label = item.singleParcelReview() ? "마지막 1건 확인" : "처리 확인";
+                var button=action(label,true,() -> {
                     returnScroll=rowScroll.getScrollY();
                     confirming=item;
                     confirmationDate=overview.date();
                     rendered=null;
                     apply();
                 });
-                button.setContentDescription(item.name()+" "+item.reviewCount()+"건 처리 확인");
+                button.setContentDescription(item.name()+" "+(item.singleParcelReview() ? label : item.reviewCount()+"건 처리 확인"));
                 var layout=new LinearLayout.LayoutParams(Math.min(available,dp(132)),-2);
                 layout.gravity=Gravity.END;
                 layout.topMargin=dp(3);
@@ -402,7 +417,7 @@ final class DeliveryProgressBanner {
         int previous = returnScroll;
         clearConfirmation();
         apply();
-        if (rowScroll != null) rowScroll.post(() -> rowScroll.scrollTo(0,previous));
+        pendingRowScroll = previous;
     }
 
     private void resolveReview(boolean delivered) {
@@ -463,27 +478,27 @@ final class DeliveryProgressBanner {
             detail.setVisibility(panel == null ? View.GONE : View.VISIBLE);
             scope.setVisibility(panel == null || panel.scope().isEmpty() ? View.GONE : View.VISIBLE);
             boolean showRows = !done && (!outside || overview != null && !overview.rows().isEmpty());
-            divider.setVisibility(showRows ? View.VISIBLE : View.GONE);
-            rowScroll.setVisibility(showRows ? View.VISIBLE : View.GONE);
             int inner = Math.max(1,width-dp(22));
             if (showRows) renderRows(inner);
-            rowScroll.getLayoutParams().height=0;
-            measure(header,width);
-            measure(fixedBody,width);
+            int rowHeight = 0;
+            if (showRows) {
+                measureContent(rows,inner);
+                rowHeight = rows.getMeasuredHeight();
+            }
+            divider.setVisibility(rowHeight > 0 ? View.VISIBLE : View.GONE);
+            rowScroll.setVisibility(rowHeight > 0 ? View.VISIBLE : View.GONE);
+            measureContent(header,width);
+            measureContent(summary,inner);
             int head=header.getMeasuredHeight();
             int available=Math.max(0,safe.height()-head);
-            bodyOverflow=false;
-            if (showRows) {
-                measure(rows,inner);
-                int capacity=DeliveryProgressPlacement.listViewport(available,fixedBody.getMeasuredHeight(),0,rows.getMeasuredHeight());
-                // With extreme font magnification prioritize reachability over clipping the action.
-                bodyOverflow = capacity < Math.min(dp(36),rows.getMeasuredHeight());
-                rowScroll.getLayoutParams().height=bodyOverflow ? rows.getMeasuredHeight() : capacity;
-                measure(fixedBody,width);
-            }
-            int body=Math.min(available,fixedBody.getMeasuredHeight());
-            bodyScroll.getLayoutParams().height=body;
-            height=Math.min(safe.height(),head+body);
+            var layout = DeliveryProgressPlacement.expandedBody(available,
+                    summary.getMeasuredHeight()+body.getPaddingBottom(),rowHeight,dp(36));
+            bodyOverflow = layout.scrollBody();
+            // Commit final viewport sizes through Android's layout API, including same-size overlay updates.
+            setHeight(rowScroll,layout.listHeight());
+            setHeight(bodyScroll,layout.bodyHeight());
+            if (!bodyOverflow && bodyScroll.getScrollY() != 0) bodyScroll.scrollTo(0,0);
+            height=Math.min(safe.height(),head+layout.bodyHeight());
         }
         var target=DeliveryProgressPlacement.place(safe,width,height,x,y);
         if (target == null) { hide(); return; }
@@ -499,11 +514,17 @@ final class DeliveryProgressBanner {
         } catch (RuntimeException unavailable) { hide(); }
     }
 
-    private void measure(View view,int width) {
-        rowScroll.forceLayout();
+    private void measureContent(View view,int width) {
         view.forceLayout();
         view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+    }
+
+    private static void setHeight(View view,int height) {
+        var layout = view.getLayoutParams();
+        if (layout.height == height) return;
+        layout.height = height;
+        view.setLayoutParams(layout);
     }
 
     private LinearLayout column() {

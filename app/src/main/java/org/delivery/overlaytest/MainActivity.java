@@ -241,6 +241,10 @@ public final class MainActivity extends Activity {
         ui.action(cameraGuide, ui.ink, ui.tonal, true);
         place(options, cameraGuide, 4);
         place(options, label("사용하려면 스마일 마스터의 자동 카메라 열기를 먼저 끄세요.", 13, ui.muted, false), 2);
+        addPostalAddressSetting(options, "촬영 주소 표기", PostalAddressDisplay.CAMERA,
+                PostalAddressDisplay.ORIGINAL, PostalAddressDisplay.PARCEL, PostalAddressDisplay.ROAD);
+        place(options, label("집배달예정 스캔에서 선택한 지역 주소 DB를 사용합니다. 조회되지 않으면 기존 주소를 표시합니다.",
+                13, ui.muted, false), 2);
 
         divider(features);
         options = collapsibleSection(features, "집배달예정 스캔", "스캔 주소 · 수량 음성 · 지역 DB",
@@ -255,8 +259,8 @@ public final class MainActivity extends Activity {
         scanAddress.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(ScanList.ENABLED, checked).apply());
         place(options, scanAddress, 4);
-        place(options, label("집배달예정에서 신주소(도로명)나 구주소(지번) 중 하나만 나와 있어도 "
-                + "스캔하면 상단 배너에 두 주소를 표시합니다.", 13, ui.muted, false), 2);
+        addPostalAddressSetting(options, "스캔 주소 표기", PostalAddressDisplay.SCAN,
+                PostalAddressDisplay.BOTH, PostalAddressDisplay.PARCEL, PostalAddressDisplay.ROAD);
         Switch scanCountSpeech = new Switch(this);
         scanCountSpeech.setText("스캔 수량 읽어주기");
         scanCountSpeech.setTextColor(ui.ink);
@@ -600,6 +604,33 @@ public final class MainActivity extends Activity {
         badge.setBounds(0, 0, dp(34), dp(34));
         button.setCompoundDrawablePadding(dp(4));
         button.setCompoundDrawablesRelative(null, badge, null, null);
+    }
+
+    private void addPostalAddressSetting(LinearLayout options, String title, String key,
+                                         PostalAddressDisplay... modes) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setMinHeight(dp(48));
+        ui.action(button, ui.ink, ui.tonal, true);
+        var saved = PostalAddressDisplay.read(settings.getString(key, ""), modes[0]);
+        button.setText(title + " · " + saved.label);
+        button.setOnClickListener(view -> {
+            CharSequence[] labels = new CharSequence[modes.length];
+            var selected = PostalAddressDisplay.read(settings.getString(key, ""), modes[0]);
+            int checked = 0;
+            for (int index = 0; index < modes.length; index++) {
+                labels[index] = modes[index].label;
+                if (modes[index] == selected) checked = index;
+            }
+            new AlertDialog.Builder(this).setTitle(title)
+                    .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                        var mode = modes[which];
+                        settings.edit().putString(key, mode.name()).apply();
+                        button.setText(title + " · " + mode.label);
+                        dialog.dismiss();
+                    }).setNegativeButton("닫기", null).show();
+        });
+        place(options, button, 4);
     }
 
     private void useScanRegion(int region, Switch scanAddress, Button addressRegion) {
