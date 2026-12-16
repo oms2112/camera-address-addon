@@ -223,12 +223,12 @@ public final class PickupActivity extends Activity {
         }
         freshFood = new Switch(this);
         freshFood.setText("신선식품");
-        freshFood.setMinHeight(ui.dp(48));
+        ui.toggle(freshFood);
         cargoEditor.addView(freshFood);
         freshFood.setOnCheckedChangeListener((view, checked) -> refreshSummary());
         specialService = new Switch(this);
         specialService.setText("특화 배송");
-        specialService.setMinHeight(ui.dp(48));
+        ui.toggle(specialService);
         cargoEditor.addView(specialService);
         specialService.setOnCheckedChangeListener((view, checked) -> refreshSummary());
         LinearLayout footer = column();

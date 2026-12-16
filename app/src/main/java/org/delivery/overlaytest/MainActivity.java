@@ -39,6 +39,8 @@ public final class MainActivity extends Activity {
     private Button setup;
     private DashboardUi ui;
     private TextView licenseStatus;
+    private Button license;
+    private Boolean licenseQuiet;
     private Button trialAction;
     private LinearLayout onlineSummary, greeting;
     private TextView greetingText, onlineStatus, onlineRemaining, onlineExpiry, onlineNumber;
@@ -148,16 +150,9 @@ public final class MainActivity extends Activity {
         licenseStatus = label("", 13, DashboardUi.ON_NAVY, false);
         licenseStatus.setPadding(0, 0, dp(8), 0);
         licenseRow.addView(licenseStatus, new LinearLayout.LayoutParams(0, -2, 1));
-        Button license = new Button(this);
+        license = new Button(this);
         license.setAllCaps(false);
         license.setText("사용 코드 등록");
-        ui.action(license, Color.WHITE, DashboardUi.NAVY, false);
-        license.setTextSize(14);
-        license.setMaxWidth(dp(144));
-        var licenseOutline = ui.shape(DashboardUi.NAVY, 16, false);
-        licenseOutline.setStroke(dp(1), 0xFF8596A4);
-        license.setBackground(new android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(0x33FFFFFF), licenseOutline, null));
         license.setOnClickListener(view -> showActivation());
         licenseRow.addView(license, new LinearLayout.LayoutParams(-2, -2));
         trialAction = new Button(this);
@@ -192,18 +187,16 @@ public final class MainActivity extends Activity {
         LinearLayout progressOptions = collapsibleSection(features, "배송 현황 표시",
                 "배송 진행률과 남은 물량을 기록하고 배너로 표시합니다. 끄면 배송 현황 추적과 배너 표시를 중지합니다.",
                 R.drawable.ui_progress_gauge, ui.info, 1, () -> enabledCount(DeliveryProgressStore.bannerEnabled(settings)));
-        android.widget.CheckBox showProgress = new android.widget.CheckBox(this);
+        Switch showProgress = new Switch(this);
         showProgress.setText("배송 현황 사용");
-        showProgress.setTextColor(ui.ink);
-        showProgress.setMinHeight(dp(48));
+        ui.toggle(showProgress);
         showProgress.setChecked(DeliveryProgressStore.bannerEnabled(settings));
         showProgress.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(DeliveryProgressStore.ENABLED, checked).apply());
         place(progressOptions, showProgress, 2);
         Switch hideCompleted = new Switch(this);
         hideCompleted.setText("배송 완료 시 배너 숨기기");
-        hideCompleted.setTextColor(ui.ink);
-        hideCompleted.setMinHeight(dp(48));
+        ui.toggle(hideCompleted);
         hideCompleted.setChecked(DeliveryProgressStore.hideCompletedBanner(settings));
         hideCompleted.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(DeliveryProgressStore.HIDE_COMPLETED_BANNER, checked).apply());
@@ -218,8 +211,7 @@ public final class MainActivity extends Activity {
         LinearLayout options = cameraOptions;
         Switch autoCamera = new Switch(this);
         autoCamera.setText("주소 준비 후 카메라 열기");
-        autoCamera.setTextColor(ui.ink);
-        autoCamera.setMinHeight(dp(48));
+        ui.toggle(autoCamera);
         autoCamera.setChecked(settings.getBoolean(AddonState.AUTO_CAMERA, false));
         autoCamera.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(AddonState.AUTO_CAMERA, checked).apply());
@@ -253,8 +245,7 @@ public final class MainActivity extends Activity {
                         settings.getBoolean(AddressSpeech.SCAN_COUNT_KEY, false)));
         Switch scanAddress = new Switch(this);
         scanAddress.setText("집배달예정 스캔 주소 배너");
-        scanAddress.setTextColor(ui.ink);
-        scanAddress.setMinHeight(dp(48));
+        ui.toggle(scanAddress);
         scanAddress.setChecked(settings.getBoolean(ScanList.ENABLED, false));
         scanAddress.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(ScanList.ENABLED, checked).apply());
@@ -263,14 +254,14 @@ public final class MainActivity extends Activity {
                 PostalAddressDisplay.BOTH, PostalAddressDisplay.PARCEL, PostalAddressDisplay.ROAD);
         Switch scanCountSpeech = new Switch(this);
         scanCountSpeech.setText("스캔 수량 읽어주기");
-        scanCountSpeech.setTextColor(ui.ink);
-        scanCountSpeech.setMinHeight(dp(48));
+        ui.toggle(scanCountSpeech);
         scanCountSpeech.setChecked(settings.getBoolean(AddressSpeech.SCAN_COUNT_KEY, false));
         scanCountSpeech.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(AddressSpeech.SCAN_COUNT_KEY, checked).apply());
         place(options, scanCountSpeech, 2);
         Button addressRegion = new Button(this);
-        addressRegion.setText("스캔 주소 DB 지역 선택");
+        ui.choice(addressRegion);
+        ui.setChoice(addressRegion, "스캔 주소 DB", "지역 선택");
         addressRegion.setOnClickListener(view -> {
             int selectedRegion = settings.getInt(OfflineAddressDb.REGION, -1);
             new AlertDialog.Builder(this).setTitle("주소 DB 지역 선택")
@@ -289,16 +280,14 @@ public final class MainActivity extends Activity {
         });
         int selectedRegion = settings.getInt(OfflineAddressDb.REGION, -1);
         if (OfflineAddressDb.ready(this, selectedRegion)) {
-            addressRegion.setText("스캔 주소 DB · " + OfflineAddressDb.NAMES[selectedRegion]);
+            ui.setChoice(addressRegion, "스캔 주소 DB", OfflineAddressDb.NAMES[selectedRegion]);
         }
-        ui.action(addressRegion, ui.ink, ui.tonal, true);
         place(options, addressRegion, 2);
 
         options = cameraOptions;
         Switch dongWarning = new Switch(this);
         dongWarning.setText("배송지 동 경고 확인창");
-        dongWarning.setTextColor(ui.ink);
-        dongWarning.setMinHeight(dp(48));
+        ui.toggle(dongWarning);
         dongWarning.setChecked(settings.getBoolean(DeliveryService.DONG_WARNING_DIALOG, true));
         dongWarning.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(DeliveryService.DONG_WARNING_DIALOG, checked).apply());
@@ -308,8 +297,7 @@ public final class MainActivity extends Activity {
 
         Switch readAddress = new Switch(this);
         readAddress.setText("등록된 주소 읽어주기");
-        readAddress.setTextColor(ui.ink);
-        readAddress.setMinHeight(dp(48));
+        ui.toggle(readAddress);
         readAddress.setChecked(settings.getBoolean(AddressSpeech.KEY, false));
         readAddress.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(AddressSpeech.KEY, checked).apply());
@@ -344,8 +332,7 @@ public final class MainActivity extends Activity {
                         Build.VERSION.SDK_INT >= 34 && settings.getBoolean(AddressPhoto.KEY, false)));
         Switch savePhoto = new Switch(this);
         savePhoto.setText("주소 사진 저장");
-        savePhoto.setTextColor(ui.ink);
-        savePhoto.setMinHeight(dp(48));
+        ui.toggle(savePhoto);
         savePhoto.setChecked(settings.getBoolean(AddressPhoto.KEY, false));
         savePhoto.setEnabled(Build.VERSION.SDK_INT >= 34);
         savePhoto.setOnCheckedChangeListener((button, checked) ->
@@ -382,7 +369,8 @@ public final class MainActivity extends Activity {
         ui.action(cameraCoordinates, ui.ink, ui.tonal, true);
         place(options, cameraCoordinates, 4);
         Button confirmDelay = new Button(this);
-        confirmDelay.setText(confirmDelayLabel());
+        ui.choice(confirmDelay);
+        setConfirmDelayLabel(confirmDelay);
         confirmDelay.setOnClickListener(view -> {
             var input = new android.widget.EditText(this);
             input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
@@ -396,7 +384,7 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("취소", null)
                     .setNeutralButton("기본값", (box, which) -> {
                         settings.edit().remove(AddressPhoto.CONFIRM_DELAY).apply();
-                        confirmDelay.setText(confirmDelayLabel());
+                        setConfirmDelayLabel(confirmDelay);
                     })
                     .setPositiveButton("저장", null)
                     .create();
@@ -408,11 +396,10 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 settings.edit().putInt(AddressPhoto.CONFIRM_DELAY, Integer.parseInt(value)).apply();
-                confirmDelay.setText(confirmDelayLabel());
+                setConfirmDelayLabel(confirmDelay);
                 dialog.dismiss();
             });
         });
-        ui.action(confirmDelay, ui.ink, ui.tonal, true);
         place(options, confirmDelay, 4);
 
         addManagementAndSupport(body);
@@ -611,9 +598,9 @@ public final class MainActivity extends Activity {
         Button button = new Button(this);
         button.setAllCaps(false);
         button.setMinHeight(dp(48));
-        ui.action(button, ui.ink, ui.tonal, true);
+        ui.choice(button);
         var saved = PostalAddressDisplay.read(settings.getString(key, ""), modes[0]);
-        button.setText(title + " · " + saved.label);
+        ui.setChoice(button, title, saved.label);
         button.setOnClickListener(view -> {
             CharSequence[] labels = new CharSequence[modes.length];
             var selected = PostalAddressDisplay.read(settings.getString(key, ""), modes[0]);
@@ -626,7 +613,7 @@ public final class MainActivity extends Activity {
                     .setSingleChoiceItems(labels, checked, (dialog, which) -> {
                         var mode = modes[which];
                         settings.edit().putString(key, mode.name()).apply();
-                        button.setText(title + " · " + mode.label);
+                        ui.setChoice(button, title, mode.label);
                         dialog.dismiss();
                     }).setNegativeButton("닫기", null).show();
         });
@@ -636,13 +623,13 @@ public final class MainActivity extends Activity {
     private void useScanRegion(int region, Switch scanAddress, Button addressRegion) {
         settings.edit().putInt(OfflineAddressDb.REGION, region).putBoolean(ScanList.ENABLED, true).apply();
         scanAddress.setChecked(true);
-        addressRegion.setText("스캔 주소 DB · " + OfflineAddressDb.NAMES[region]);
+        ui.setChoice(addressRegion, "스캔 주소 DB", OfflineAddressDb.NAMES[region]);
     }
 
     private void downloadScanRegion(int region, Switch scanAddress, Button addressRegion) {
         addressRegion.setEnabled(false);
         CharSequence previous = addressRegion.getText();
-        addressRegion.setText("주소 DB 다운로드 중…");
+        ui.setChoice(addressRegion, "스캔 주소 DB", "다운로드 중…");
         new Thread(() -> {
             boolean installed;
             try {
@@ -831,7 +818,7 @@ public final class MainActivity extends Activity {
         actions.addView(copyRenewal,copyLayout);
         refreshLicense = new Button(this);
         refreshLicense.setText("이용 기간 갱신");
-        ui.action(refreshLicense,ui.accent,ui.surface,true);
+        ui.action(refreshLicense,ui.info,ui.surface,true);
         refreshLicense.setOnClickListener(this::refreshLicense);
         actions.addView(refreshLicense,stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1));
     }
@@ -931,6 +918,30 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /**
+     * While an online license is active the home card above already shows it, so registering a code
+     * stays available as a quiet text link instead of a prominent outlined button.
+     */
+    private void styleLicenseButton(boolean quiet) {
+        if (licenseQuiet != null && licenseQuiet == quiet) return;
+        licenseQuiet = quiet;
+        if (quiet) {
+            ui.action(license, 0xFFB7C4CF, DashboardUi.NAVY, false);
+            license.setTextSize(13);
+            license.setText("사용 코드 등록");
+            license.setMaxWidth(dp(176));
+        } else {
+            ui.action(license, Color.WHITE, DashboardUi.NAVY, false);
+            license.setTextSize(14);
+            license.setText("사용 코드 등록");
+            license.setMaxWidth(dp(144));
+            var outline = ui.shape(DashboardUi.NAVY, 16, false);
+            outline.setStroke(dp(1), 0xFF8596A4);
+            license.setBackground(new android.graphics.drawable.RippleDrawable(
+                    ColorStateList.valueOf(0x33FFFFFF), outline, null));
+        }
+    }
+
     private void updateState() {
         boolean licensed = Activation.active(this);
         long expiry = Activation.expiry(this);
@@ -952,6 +963,7 @@ public final class MainActivity extends Activity {
             licenseText = (remaining < day ? "남은 기간 1일 미만" : "남은 기간 " + days + "일")
                     + "\n오프라인 코드 · 만료 " + format.format(new java.util.Date(expiry));
         }
+        styleLicenseButton(licensed && onlineCode);
         if (!licenseText.contentEquals(licenseStatus.getText())) {
             android.text.SpannableString styled = new android.text.SpannableString(licenseText);
             if (licensed && !onlineCode) {
@@ -1040,9 +1052,9 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private String confirmDelayLabel() {
-        return "자동 확인 대기 시간 (" + settings.getInt(AddressPhoto.CONFIRM_DELAY,
-                AddressPhoto.DEFAULT_CONFIRM_DELAY_MS) + " ms)";
+    private void setConfirmDelayLabel(Button button) {
+        ui.setChoice(button, "자동 확인 대기 시간", settings.getInt(AddressPhoto.CONFIRM_DELAY,
+                AddressPhoto.DEFAULT_CONFIRM_DELAY_MS) + " ms");
     }
 
     private Button voiceEngineHelp;
@@ -1121,6 +1133,8 @@ public final class MainActivity extends Activity {
         parent.addView(line, new LinearLayout.LayoutParams(-1, dp(1)));
     }
 
+    private final java.util.List<Runnable> sectionClosers = new java.util.ArrayList<>();
+
     private LinearLayout collapsibleSection(LinearLayout card, String title, String summary, int icon, int tint,
                                             int total, java.util.function.IntSupplier active) {
         LinearLayout header = new LinearLayout(this);
@@ -1160,12 +1174,19 @@ public final class MainActivity extends Activity {
         content.setVisibility(View.GONE);
         place(card, content, 0);
         place(content, label(summary, 13, ui.muted, false), 2);
-        header.setOnClickListener(view -> {
-            boolean open = content.getVisibility() != View.VISIBLE;
+        java.util.function.Consumer<Boolean> show = open -> {
             content.setVisibility(open ? View.VISIBLE : View.GONE);
-
             arrow.setImageDrawable(ui.icon(open ? R.drawable.ui_chevron_up : R.drawable.ui_chevron, ui.muted));
             if (Build.VERSION.SDK_INT >= 30) header.setStateDescription(open ? "펼쳐짐" : "접힘");
+        };
+        sectionClosers.add(() -> show.accept(false));
+        header.setOnClickListener(view -> {
+            boolean open = content.getVisibility() != View.VISIBLE;
+            // Opening one feature closes the others so the settings page stays short.
+            if (open) sectionClosers.forEach(Runnable::run);
+            show.accept(open);
+            if (open) header.post(() -> header.requestRectangleOnScreen(
+                    new android.graphics.Rect(0, 0, header.getWidth(), header.getHeight()), false));
         });
         return content;
     }

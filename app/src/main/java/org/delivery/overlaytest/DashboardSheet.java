@@ -228,9 +228,7 @@ final class DashboardSheet extends Dialog {
         control.setMinHeight(ui.dp(48));
         control.setCompoundDrawablePadding(ui.dp(10));
         control.setCompoundDrawablesRelative(ui.smallIcon(icon, ui.muted, 20), null, null, null);
-        int[][] states = {{android.R.attr.state_checked}, {}};
-        control.setThumbTintList(new ColorStateList(states, new int[]{0xFF15803D, 0xFF64748B}));
-        control.setTrackTintList(new ColorStateList(states, new int[]{0xFF86EFAC, 0xFFCBD5E1}));
+        ui.toggle(control);
         control.setChecked(enabled);
         group.addView(control, new LinearLayout.LayoutParams(-1, -2));
         return control;

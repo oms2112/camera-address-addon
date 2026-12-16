@@ -96,6 +96,34 @@ final class DashboardUi {
                 shape(fill, 16, outlined), shape(Color.WHITE, 16, false)));
     }
 
+    /** On and off states use the design-system green and grey, never the brand red. */
+    void toggle(android.widget.Switch control) {
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        control.setThumbTintList(new ColorStateList(states, new int[]{0xFF15803D, 0xFF64748B}));
+        control.setTrackTintList(new ColorStateList(states, new int[]{0xFF86EFAC, 0xFFCBD5E1}));
+        control.setTextColor(ink);
+        control.setMinHeight(dp(48));
+    }
+
+    /** A setting that opens a picker: its name, the current value below it, and a trailing chevron. */
+    void choice(Button button) {
+        action(button, ink, surface, true);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setPadding(dp(14), dp(8), dp(12), dp(8));
+        button.setCompoundDrawablePadding(dp(8));
+        button.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, icon(R.drawable.ui_chevron_right, muted), null);
+    }
+
+    void setChoice(Button button, String title, String value) {
+        var text = new android.text.SpannableStringBuilder(title).append('\n');
+        int start = text.length();
+        text.append(value);
+        text.setSpan(new android.text.style.ForegroundColorSpan(info), start, text.length(), 0);
+        text.setSpan(new android.text.style.RelativeSizeSpan(0.93f), start, text.length(), 0);
+        button.setText(text);
+        button.setContentDescription(title + ", " + value);
+    }
+
     void row(Button button, int icon, int tint) {
         action(button, ink, surface, false);
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);

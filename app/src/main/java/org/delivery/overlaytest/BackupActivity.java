@@ -50,7 +50,7 @@ public final class BackupActivity extends Activity {
 
         Switch auto = new Switch(this);
         auto.setText("자동 백업");
-        auto.setMinHeight(ui.dp(48));
+        ui.toggle(auto);
         auto.setChecked(SettingsBackup.metadata(this).getBoolean(SettingsBackup.AUTO, false));
         auto.setOnCheckedChangeListener((view, enabled) -> {
             SettingsBackup.metadata(this).edit().putBoolean(SettingsBackup.AUTO, enabled).apply();
