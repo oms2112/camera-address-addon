@@ -1090,7 +1090,7 @@ public final class MainActivity extends Activity {
         content.setPadding(dp(20), dp(8), dp(20), dp(8));
         Switch enabled = new Switch(this);
         enabled.setText("서비스 자동 복구");
-        enabled.setMinHeight(dp(48));
+        ui.toggle(enabled);
         enabled.setChecked(settings.getBoolean(ServiceRecovery.ENABLED, true));
         content.addView(enabled);
         TextView connection = label(recoveryStatus(), 15, ui.ink, true);

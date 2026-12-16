@@ -32,21 +32,20 @@ public final class BackupActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(24));
+        body.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(24));
         scroll.setBackgroundColor(ui.background);
         scroll.addView(body);
 
-        TextView title = new TextView(this);
-        title.setText("백업 및 복원");
-        title.setTextColor(ui.ink);
-        title.setTextSize(22);
-        body.addView(title);
-        status = description(body, "");
-        description(body, "백업 대상\n등록 주소, 배송 메모, 선택한 지역, 카메라·스캔·주소 사진 저장 설정");
-        description(body, "인증 정보, 사진, 오류 내역은 제외됩니다. 다른 기기에서는 공식 지역 DB를 다시 내려받으세요.");
-        addAction(body, "암호화 백업 내보내기", () -> chooseDocument(EXPORT));
-        addAction(body, "백업 파일 불러오기", () -> chooseDocument(IMPORT));
-        addAction(body, "기기 내부 백업에서 복원", this::browseInternal);
+        ui.subpageHeader(body, "백업 및 복원");
+        ui.listTitle(body, "백업 상태");
+        status = (TextView) ui.listItem(body, "", null, null);
+        ui.listTitle(body, "백업 대상");
+        ui.listItem(body, "등록 주소, 배송 메모, 선택한 지역, 카메라·스캔·주소 사진 저장 설정",
+                "인증 정보, 사진, 오류 내역은 제외됩니다. 다른 기기에서는 공식 지역 DB를 다시 내려받으세요.", null);
+        ui.listTitle(body, "백업과 복원");
+        ui.pageAction(body, "암호화 백업 내보내기", R.drawable.ui_database_restore, true, () -> chooseDocument(EXPORT));
+        ui.pageAction(body, "백업 파일 불러오기", 0, false, () -> chooseDocument(IMPORT));
+        ui.pageAction(body, "기기 내부 백업에서 복원", 0, false, this::browseInternal);
 
         Switch auto = new Switch(this);
         auto.setText("자동 백업");
@@ -65,8 +64,8 @@ public final class BackupActivity extends Activity {
 
     private TextView description(LinearLayout body, String label) {
         TextView view = new TextView(this);
-        view.setTextColor(ui.ink);
-        view.setTextSize(15);
+        view.setTextColor(ui.muted);
+        view.setTextSize(14);
         view.setPadding(0, ui.dp(8), 0, ui.dp(8));
         view.setText(label);
         body.addView(view);

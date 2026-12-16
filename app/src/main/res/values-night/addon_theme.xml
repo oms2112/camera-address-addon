@@ -1,11 +1,11 @@
 <resources>
     <style name="DashboardTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">@color/dashboard_accent</item>
+        <item name="android:colorAccent">@color/dashboard_info</item>
         <item name="android:windowBackground">@color/dashboard_background</item>
         <item name="android:alertDialogTheme">@style/DashboardDialogTheme</item>
     </style>
     <style name="DashboardDialogTheme" parent="@android:style/Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">@color/dashboard_accent</item>
+        <item name="android:colorAccent">@color/dashboard_info</item>
         <item name="android:colorBackground">@color/dashboard_surface</item>
         <item name="android:textColorPrimary">@color/dashboard_ink</item>
         <item name="android:textColorSecondary">@color/dashboard_muted</item>
