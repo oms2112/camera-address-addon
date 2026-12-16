@@ -45,7 +45,7 @@ final class DeliveryProgressController {
     private boolean awaitingDefaultFilter;
     private long filterChangedAt = -1;
     private boolean pendingLedgerSave;
-    private final java.util.ArrayDeque<String> completionDiagnostics = new java.util.ArrayDeque<>();
+    private final DeliveryCardDiagnostic.CompletionLog completionDiagnostics = new DeliveryCardDiagnostic.CompletionLog();
     private DeliveryProgressReader.Box ordinaryCardBand;
     private int ordinaryHeaderBottom = -1;
     private DeliveryProgressReader.FilterControl ordinaryFilter;
@@ -750,7 +750,7 @@ final class DeliveryProgressController {
                     // actual window change still goes through leave() and clears continuity.
                     watch.loading(uptime);
                     lastReviewAllowed = false;
-                    completionDiagnostic("같은 창 노드 일부 미확인 · 재조회 대기 · 완료 추가 없음");
+                    readDiagnostic("같은 창 노드 일부 미확인 · 재조회 대기 · 완료 추가 없음");
                     return;
                 }
                 deliveryHidden();
@@ -931,7 +931,7 @@ final class DeliveryProgressController {
                 // This is still the verified delivery page in the same window, not a
                 // manual/automatic sweep or a foreign screen. Only a new stable count can count.
                 watch.loading(uptime);
-                completionDiagnostic("배달완료 화면 일시 재조회 · 카드 없음 · 완료 추가 없음");
+                readDiagnostic("배달완료 화면 일시 재조회 · 카드 없음 · 완료 추가 없음");
                 showWhileLoading(day,reading,viewport,now);
                 return;
             }
@@ -991,7 +991,7 @@ final class DeliveryProgressController {
                 }
                 if (knownFourCards) {
                     String status = "앞 카드 확인 · 현재 4개 / 마지막 확인 5개 · " + serverWatch.completionStatus();
-                    if (!status.equals(lastFrontDiagnostic)) completionDiagnostic(status);
+                    if (!status.equals(lastFrontDiagnostic)) readDiagnostic(status);
                     lastFrontDiagnostic = status;
                 } else lastFrontDiagnostic = "";
                 if (serverWatch.settling(uptime)) return;
@@ -999,7 +999,7 @@ final class DeliveryProgressController {
             if (!followup && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 String before = watch.precheck(day,sample);
                 if (!before.isEmpty())
-                    completionDiagnostic("접근성 판독 · " + before
+                    readDiagnostic("접근성 판독 · " + before
                             + (awaitingDefaultFilter ? " · 구분 전체 확인 전 · 완료 비교 보류" : ""));
             }
             var result = watch.observe(day,followup ? new DeliveryProgress.Sample(currentCards,sample.allZones(),false) : sample,
@@ -1035,9 +1035,9 @@ final class DeliveryProgressController {
                             + " / 마지막 " + DeliveryProgressText.time(metric.last())
                             + (!result.stable() && result.completed() > 0 ? " · 구역별 안정값" : ""));
                 } else if (result.stable() && result.changed()) {
-                    completionDiagnostic("판독 기준 확인 · " + result.sample().zones().size() + "개 구역 · 완료 추가 없음");
+                    readDiagnostic("판독 기준 확인 · " + result.sample().zones().size() + "개 구역 · 완료 추가 없음");
                 } else if (sample.zones().isEmpty()) {
-                    completionDiagnostic("구역 미판독 · 완료 추가 없음");
+                    readDiagnostic("구역 미판독 · 완료 추가 없음");
                 }
             }
             if (day.followupMode()) {
@@ -1223,9 +1223,12 @@ final class DeliveryProgressController {
     }
 
     private void completionDiagnostic(String line) {
-        if (!"parser-staging".equals(BuildConfig.PARSER_RULES_REF) || line.equals(completionDiagnostics.peekLast())) return;
-        if (completionDiagnostics.size() >= 16) completionDiagnostics.removeFirst();
-        completionDiagnostics.addLast(line);
+        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) completionDiagnostics.decision(line);
+    }
+
+    /** A read that neither records nor excludes a completion. */
+    private void readDiagnostic(String line) {
+        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) completionDiagnostics.read(line);
     }
 
     private void copyCardDiagnostic(Tree reader, DeliveryProgressReader.Node tree,
@@ -1249,7 +1252,7 @@ final class DeliveryProgressController {
                     manualScan != null ? manualLabels : finishedManualLabels);
             if (!completionDiagnostics.isEmpty()) {
                 long now = System.currentTimeMillis();
-                report += "\n\n배송완료 기록 진단\n" + String.join("\n",completionDiagnostics)
+                report += "\n\n배송완료 기록 진단\n" + String.join("\n",completionDiagnostics.lines())
                         + "\n" + DeliveryProgressText.speedBasis(store.today(now),now);
             }
             // The existing long press on Refresh is for technical traces. The named card copy

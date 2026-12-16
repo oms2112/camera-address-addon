@@ -22,6 +22,7 @@ public final class DeliveryProgressFixtures {
         clippedSiblingCardDoesNotDropVisibleCards();
         flatCardBandAndLoading();
         cardDiagnostic();
+        completionLogKeepsDecisionsPastRoutineReads();
         oneTapSweep();
         safeSweepFallback();
         delayedRereadAfterCardSwipe();
@@ -2633,6 +2634,35 @@ public final class DeliveryProgressFixtures {
         var audit = new DeliveryCardDiagnostic().report("test",true,trace,result,21,4,"현재 화면 집계 입력 통과");
         check(audit.contains("화면 안 4 / 잘린 후보 1") && audit.contains("보이는 4개 구역 · 남은 21건")
                 && !audit.contains("가상 A"), "audit reports parser-confirmed fields even if raw counters are empty");
+    }
+
+    private static void completionLogKeepsDecisionsPastRoutineReads() {
+        var log = new DeliveryCardDiagnostic.CompletionLog();
+        log.read("판독 기준 확인 · 4개 구역 · 완료 추가 없음");
+        log.decision("사진/서명 열림 · 이전 구역 판독 유지");
+        log.decision("사진/서명 전송과 복귀 후 구역 카드 사라짐 확인 · 완료 +1건");
+        for (int i = 0; i < 40; i++) log.read("접근성 판독 · 구역 " + (i % 5) + "개 · 완료 비교 보류");
+        var lines = log.lines();
+        check(lines.contains("사진/서명 전송과 복귀 후 구역 카드 사라짐 확인 · 완료 +1건")
+                && lines.contains("사진/서명 열림 · 이전 구역 판독 유지"),
+                "a long run of routine reads cannot push the last-card decision out of the copied diagnostic");
+        check(lines.size() == 2 + DeliveryCardDiagnostic.CompletionLog.READS
+                && !lines.contains("판독 기준 확인 · 4개 구역 · 완료 추가 없음")
+                && lines.get(0).startsWith("사진/서명 열림") && lines.get(1).contains("완료 +1건")
+                && lines.get(lines.size()-1).startsWith("접근성 판독"),
+                "only the oldest routine reads are dropped and the copy stays in time order");
+        log.decision("구역 수량 3→2건(완료) · 완료 +1건");
+        log.decision("구역 수량 3→2건(완료) · 완료 +1건");
+        check(log.lines().stream().filter(l -> l.startsWith("구역 수량")).count() == 1,
+                "an immediately repeated line is listed once");
+        for (int i = 0; i < 30; i++) log.decision("기사 확인 · 배송 완료 " + i + "건");
+        check(log.lines().stream().filter(l -> !l.startsWith("접근성 판독")).count()
+                == DeliveryCardDiagnostic.CompletionLog.DECISIONS && log.lines().contains("기사 확인 · 배송 완료 29건")
+                && log.lines().stream().filter(l -> l.startsWith("접근성 판독")).count()
+                == DeliveryCardDiagnostic.CompletionLog.READS,
+                "decisions are capped separately and never evict routine reads");
+        log.clear();
+        check(log.isEmpty(),"a new day starts with an empty diagnostic");
     }
 
     private static void cardDiagnostic() {

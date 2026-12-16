@@ -1,5 +1,7 @@
 package org.delivery.overlaytest;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -113,5 +115,33 @@ final class DeliveryCardDiagnostic {
         else out.append(" · 읽은 수량 미확인");
         out.append("\n자동 스크롤·카드 선택·전송 없음");
         return out.toString();
+    }
+
+    /**
+     * Completion decisions (recorded, excluded, cancelled, photo links, driver confirmations) are kept apart
+     * from routine reads, so a long run of reads cannot push the deciding line out before the driver copies it.
+     * The copy still lists both in the order they happened.
+     */
+    static final class CompletionLog {
+        static final int DECISIONS = 24, READS = 8;
+        private record Entry(String line,boolean read) {}
+        private final List<Entry> entries = new ArrayList<>();
+
+        void decision(String line) { add(line,false); }
+        void read(String line) { add(line,true); }
+
+        private void add(String line,boolean read) {
+            if (!entries.isEmpty() && entries.get(entries.size()-1).line().equals(line)) return;
+            if (entries.stream().filter(e -> e.read() == read).count() >= (read ? READS : DECISIONS)) {
+                for (int i = 0; i < entries.size(); i++) {
+                    if (entries.get(i).read() == read) { entries.remove(i); break; }
+                }
+            }
+            entries.add(new Entry(line,read));
+        }
+
+        boolean isEmpty() { return entries.isEmpty(); }
+        void clear() { entries.clear(); }
+        List<String> lines() { return entries.stream().map(Entry::line).toList(); }
     }
 }
