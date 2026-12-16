@@ -48,6 +48,7 @@ public final class DeliveryProgressFixtures {
         savedTodayCompletionRestoresWithoutAnotherRead();
         completionBannerPreferenceDoesNotChangeTheJournal();
         followupScanCancellationDoesNotInventDelivery();
+        followupReceiptsResolveOnlyTheirOwnZone();
         missingMultiParcelScanCanBeCancelled();
         oldPendingLastCardCanBeDiscardedWithoutACompletion();
         confirmedExtraDeliveryKeepsOriginalDeparture();
@@ -1117,6 +1118,68 @@ public final class DeliveryProgressFixtures {
         check(after.resolveAdditional(B,1,true,false,START+9*M)
                 && after.metrics(START+9*M,false).equals(baseline) && after.savedCompletion(START+9*M).count() == 11,
                 "backing out and deleting a scan without a visible same-card zero can be explicitly cancelled too");
+    }
+
+    private static void followupReceiptsResolveOnlyTheirOwnZone() throws Exception {
+        String newScan = "d".repeat(64);
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        day.setManualDeparture(145);
+        stable(watch,day,route(145,145),0);
+        stable(watch,day,route(0,145),1);
+        day.observeAdditional(Map.of(A,z(1,null)),false);
+        check(day.resolveAdditional(A,1,true,true,START+2*M),"one extra was already confirmed by the driver");
+        var baseline = day.metrics(START+2*M,false);
+        day.observeAdditional(Map.of(B,z(1,null),C,z(1,null),newScan,z(1,null)),false);
+        day.rememberNames(Map.of(B,"기타",C,"가상 현대",newScan,"가상 C"));
+        var emptyTree = root(strip(1,card("기타","18~20시","0",true,0,8)),
+                text("구분",8,215,53,235),text("전체",63,215,130,235),text("구역",8,244,51,265),
+                text("조회된 결과가 없습니다.",95,459,300,484));
+        var zeroOnlyTree = root(strip(1,card("기타","18~20시","0",true,0,8)),
+                text("구분",8,215,53,235),text("전체",63,215,130,235),text("구역",8,244,51,265));
+        check(DeliveryProgressReader.emptyDeliveryList(emptyTree,VIEW,DeliveryProgressReader.read(emptyTree,VIEW))
+                        && !DeliveryProgressReader.emptyDeliveryList(zeroOnlyTree,VIEW,DeliveryProgressReader.read(zeroOnlyTree,VIEW)),
+                "the placeholder alone does not show that the visible delivery list is empty");
+
+        var previous = new ServerDeliveryWatch.Frame(Map.of(newScan,z(1,null)),newScan,true);
+        var cleared = new ServerDeliveryWatch.Frame(Map.of(),null,true);
+        var receipt = new ServerDeliveryWatch();
+        receipt.observe(previous,0);
+        receipt.observe(previous,500);
+        receipt.observe(cleared,800);
+        check(receipt.observe(cleared,1_300) == null && day.additionalRemaining() == 3,
+                "a scan that disappears during loading is still pending without the matching cancellation");
+        check(receipt.received(ServerDeliveryWatch.Notice.SCAN_CANCELLED,1_350),
+                "the cancellation can reach the earlier row while the window loads");
+        var cancelled = receipt.observe(cleared,1_800);
+        check(new ServerDeliveryWatch.Result(newScan,1,0,ServerDeliveryWatch.Notice.SCAN_CANCELLED).equals(cancelled)
+                        && day.cancelScans(cancelled.key(),cancelled.before(),cancelled.remaining(),START+3*M)
+                        && !day.cancelScans(newScan,1,0,START+3*M),"only the newly cancelled C scan is removed");
+        var saved = DeliveryProgress.Day.read(day.date,day.json());
+        var pending = DeliveryProgressText.overview(saved,Map.of(),false,false,Map.of(),true,null,Set.of(),FULL_STRIP,START+3*M);
+        check(saved.metrics(START+3*M,false).equals(baseline) && baseline.completed() == 146
+                        && saved.additionalRemaining() == 2 && pending.rows().stream().allMatch(row -> row.additionalReview() == 1),
+                "older unconfirmed rows stay reviewable even on the empty screen and their counts are not inferred");
+
+        saved.observeAdditional(Map.of(newScan,z(1,null)),false);
+        var photo = new DeliveryProgress.PhotoCompletionWatch();
+        photo.remember(previous,2_000);
+        photo.photoOpened(2_400);
+        check(photo.received(ServerDeliveryWatch.Notice.SENT,4_300),"the new extra scan has a verified photo receipt");
+        photo.observe(cleared,4_500);
+        photo.observe(cleared,4_900);
+        var delivered = photo.observe(cleared,5_300);
+        check(delivered != null && saved.confirmServerAdditional(delivered.key(),delivered.before(),START+4*M)
+                        && !saved.confirmServerAdditional(newScan,1,START+4*M)
+                        && saved.additionalRemaining() == 2 && saved.metrics(START+4*M,false).completed() == 147,
+                "a delivered extra is saved once and leaves different unresolved rows alone");
+        check(saved.resolveAdditional(B,1,true,false,START+5*M)
+                        && saved.resolveAdditional(C,1,true,false,START+5*M),"the other two entries can be individually dismissed as confirmed cancellations");
+        var reopened = DeliveryProgress.Day.read(saved.date,saved.json());
+        check(reopened.departure().count() == 145 && reopened.lastBannerRemaining() == 0
+                        && reopened.savedCompletion(START+5*M).count() == 147
+                        && DeliveryProgressText.hideCompletedBanner(true,reopened,START+5*M),
+                "completion and its banner preference restore without changing the original departure count");
     }
 
     private static void missingMultiParcelScanCanBeCancelled() throws Exception {

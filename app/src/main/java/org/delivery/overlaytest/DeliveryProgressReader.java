@@ -154,6 +154,13 @@ final class DeliveryProgressReader {
         return containsAbove(root,LOADING,viewport.top()+viewport.height()/2);
     }
 
+    static boolean emptyDeliveryList(Node root,Box viewport,Reading reading) {
+        var cards = reading.cards();
+        return reading.clippedCards().isEmpty() && (cards.isEmpty()
+                || cards.size() == 1 && cards.get(0).remaining() == 0 && "기타".equals(cards.get(0).name()))
+                && containsAbove(root,EMPTY_DELIVERIES,viewport.bottom());
+    }
+
     static boolean wholeCardRowVisible(Node root,Box viewport,Reading reading) {
         if (reading.headerBottom() < 0 || !reading.clippedCards().isEmpty()) return false;
         if (reading.allZones()) return true;

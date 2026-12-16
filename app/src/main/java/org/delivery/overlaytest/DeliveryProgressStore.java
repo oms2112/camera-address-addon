@@ -77,9 +77,12 @@ final class DeliveryProgressStore {
         try {
             if (today(now) != day) return false;
             var candidate = DeliveryProgress.Day.read(day.date,day.json());
-            boolean changed = result.notice() == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED
-                    ? candidate.cancelScans(result.key(),result.before(),result.remaining(),now)
-                    : candidate.confirmServerFinal(result.key(),result.before(),now);
+            boolean changed = switch (result.notice()) {
+                case SCAN_CANCELLED -> candidate.cancelScans(result.key(),result.before(),result.remaining(),now);
+                case SENT -> candidate.followupMode()
+                        ? candidate.confirmServerAdditional(result.key(),result.before(),now)
+                        : candidate.confirmServerFinal(result.key(),result.before(),now);
+            };
             if (!changed) return false;
             writeDay(candidate);
             if (!saveError) { current = candidate; return true; }

@@ -349,13 +349,13 @@ public final class DeliveryService extends AccessibilityService {
             catch (RuntimeException unavailable) { /* Continue without claiming a scroll edge. */ }
         }
         if (PickupFlow.active()) {
-            if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion("택배 접수로 이동");
+            if (deliveryProgress != null) deliveryProgress.stopResultTracking("택배 접수로 이동");
             leaveDeliveryProgress();
             PickupFlow.onEvent(event);
             return;
         }
         if (PickupBatchFlow.active()) {
-            if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion("다건 접수로 이동");
+            if (deliveryProgress != null) deliveryProgress.stopResultTracking("다건 접수로 이동");
             leaveDeliveryProgress();
             PickupBatchFlow.onEvent(event);
             return;
@@ -491,7 +491,7 @@ public final class DeliveryService extends AccessibilityService {
             } else {
                 if (deliveryProgress != null && owner != null && !isTemporarySystemWindow(owner)
                         && isApplicationWindow(root)) {
-                    deliveryProgress.clearPhotoCompletion("다른 앱의 화면 확인");
+                    deliveryProgress.stopResultTracking("다른 앱의 화면 확인");
                 }
                 clearSession();
             }
@@ -593,7 +593,7 @@ public final class DeliveryService extends AccessibilityService {
                 if (deliveryProgress == null) deliveryProgress = new DeliveryProgressController(this);
                 if (screen.photoSignTitle) deliveryProgress.onPhotoSignScreen();
                 else if (screen.scanListTitle && !screen.incomplete)
-                    deliveryProgress.clearPhotoCompletion("집배달예정 화면 확인");
+                    deliveryProgress.stopResultTracking("집배달예정 화면 확인");
                 deliveryProgress.observe(root,screen.photoSignTitle || !screen.deliveryListTitle && !screen.incomplete);
             } catch (RuntimeException unavailable) { leaveDeliveryProgress(); }
         } else leaveDeliveryProgress();
@@ -1364,7 +1364,7 @@ public final class DeliveryService extends AccessibilityService {
     }
 
     private void endSession(String reason) {
-        if (deliveryProgress != null) deliveryProgress.clearPhotoCompletion(reason);
+        if (deliveryProgress != null) deliveryProgress.stopResultTracking(reason);
         clearSession();
     }
 

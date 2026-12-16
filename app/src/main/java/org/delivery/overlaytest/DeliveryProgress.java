@@ -911,6 +911,16 @@ final class DeliveryProgress {
         }
 
         boolean resolveAdditional(String key,int expected,boolean missing,boolean delivered,long now) {
+            return resolveAdditional(key,expected,missing,delivered,false,now);
+        }
+
+        boolean confirmServerAdditional(String key,int count,long now) {
+            var load = additional.get(key);
+            return load != null && load.remaining() == count
+                    && resolveAdditional(key,count,true,true,true,now);
+        }
+
+        private boolean resolveAdditional(String key,int expected,boolean missing,boolean delivered,boolean server,long now) {
             var current = additional.get(key);
             if (current == null || changes.isEmpty() || expected < 1 || expected != current.toReview(missing) || !date(now).equals(date)
                     || delivered && (now < changes.get(changes.size()-1).at()
@@ -920,7 +930,7 @@ final class DeliveryProgress {
             else additional.put(key,new Additional(remaining,remaining));
             if (delivered) {
                 zones.putIfAbsent(key,new Zone(0,null)); // Keep the old baseline and exclude extra load from departure.
-                changes.add(new Change(now,key,expected,!paused(),++measuredInterval,false));
+                changes.add(new Change(now,key,expected,!paused(),++measuredInterval,false,server));
                 additionalCompleted += expected;
             } else if (remaining == 0 && !zones.containsKey(key)) zoneNames.remove(key);
             return true;
