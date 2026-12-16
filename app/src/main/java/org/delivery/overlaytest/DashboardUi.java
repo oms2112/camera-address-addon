@@ -143,24 +143,140 @@ final class DashboardUi {
         grid.addView(button, params);
     }
 
+    // Sub-pages follow the 택배 접수 layout: a blue "뒤로" text action, a centered title, blue
+    // full-width actions, bordered list cards and an illustrated empty state.
+
     void subpageHeader(LinearLayout page, String title) {
+        pageHeader(page, title, null, 0, null);
+    }
+
+    LinearLayout pageHeader(LinearLayout page, String title, String action, int icon, Runnable run) {
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        Button back = new Button(activity);
-        action(back, ink, surface, true);
-        back.setPadding(dp(12), dp(12), dp(12), dp(12));
-        back.setCompoundDrawablesRelativeWithIntrinsicBounds(icon(R.drawable.ui_back, ink), null, null, null);
-        back.setContentDescription("뒤로");
-        back.setOnClickListener(view -> activity.finish());
-        row.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        Button back = headerAction(row, "뒤로", R.drawable.ui_back, activity::finish);
+        back.setContentDescription("뒤로 가기");
         TextView heading = new TextView(activity);
         heading.setText(title);
         heading.setTextSize(22);
         heading.setTextColor(ink);
+        heading.setGravity(Gravity.CENTER);
         heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        heading.setMaxLines(1);
+        heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
-        heading.setPadding(dp(12), 0, 0, 0);
         row.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        page.addView(row);
+        if (action != null) headerAction(row, action, icon, run);
+        else {
+            // Keeps the title centered without adding a second focusable control.
+            Button balance = headerAction(row, "뒤로", R.drawable.ui_back, null);
+            balance.setVisibility(View.INVISIBLE);
+            balance.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        page.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        return row;
+    }
+
+    private Button headerAction(LinearLayout row, String label, int icon, Runnable run) {
+        Button button = new Button(activity);
+        button.setText(label);
+        styleAction(button, info, android.graphics.Color.TRANSPARENT, icon);
+        if (run != null) button.setOnClickListener(view -> run.run());
+        row.addView(button, new LinearLayout.LayoutParams(-2, -2));
+        return button;
+    }
+
+    /** Full-width page action. Primary is filled blue; otherwise a bordered surface with colored text. */
+    Button pageAction(LinearLayout parent, String label, int icon, boolean primary, Runnable run) {
+        return pageAction(parent, label, icon, primary ? surface : info, primary ? info : surface, run);
+    }
+
+    Button pageAction(LinearLayout parent, String label, int icon, int color, int fill, Runnable run) {
+        Button button = new Button(activity);
+        button.setText(label);
+        styleAction(button, color, fill, icon);
+        if (run != null) button.setOnClickListener(view -> run.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(4), 0, dp(4));
+        parent.addView(button, params);
+        return button;
+    }
+
+    void styleAction(Button button, int color, int fill, int icon) {
+        action(button, color, fill, false);
+        button.setTextSize(15);
+        button.setPadding(dp(12), dp(8), dp(12), dp(8));
+        button.setCompoundDrawablePadding(dp(6));
+        if (icon != 0) button.setCompoundDrawablesRelative(smallIcon(icon, color, 18), null, null, null);
+        GradientDrawable shape = shape(fill, 12, false);
+        if (fill == surface) shape.setStroke(dp(1), outline);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(color & 0x00FFFFFF | 0x22000000),
+                shape, shape(Color.WHITE, 12, false)));
+    }
+
+    TextView listTitle(LinearLayout parent, String title) {
+        TextView view = new TextView(activity);
+        view.setText(title);
+        view.setTextSize(17);
+        view.setTextColor(ink);
+        view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        view.setPadding(dp(2), dp(12), 0, dp(4));
+        if (android.os.Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
+        parent.addView(view, new LinearLayout.LayoutParams(-1, -2));
+        return view;
+    }
+
+    /** A bordered list card: a bold first line and muted detail lines. Without an action it is read-only. */
+    View listItem(LinearLayout parent, String title, String detail, Runnable run) {
+        var text = new android.text.SpannableStringBuilder(title);
+        text.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, text.length(), 0);
+        if (detail != null && !detail.isEmpty()) {
+            text.append('\n');
+            int start = text.length();
+            text.append(detail);
+            text.setSpan(new android.text.style.ForegroundColorSpan(muted), start, text.length(), 0);
+            text.setSpan(new android.text.style.RelativeSizeSpan(0.9f), start, text.length(), 0);
+        }
+        TextView view = run == null ? new TextView(activity) : new Button(activity);
+        view.setAllCaps(false);
+        view.setText(text);
+        view.setTextSize(16);
+        view.setTextColor(ink);
+        view.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        view.setLineSpacing(dp(2), 1f);
+        view.setMinHeight(dp(48));
+        view.setPadding(dp(14), dp(10), dp(14), dp(10));
+        GradientDrawable shape = shape(surface, 12, false);
+        shape.setStroke(dp(1), outline);
+        if (run != null) {
+            ((Button) view).setStateListAnimator(null);
+            view.setCompoundDrawablePadding(dp(8));
+            view.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, icon(R.drawable.ui_chevron_right, muted), null);
+            view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x222563EB), shape, shape(Color.WHITE, 12, false)));
+            view.setOnClickListener(v -> run.run());
+        } else view.setBackground(shape);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(4), 0, dp(4));
+        parent.addView(view, params);
+        return view;
+    }
+
+    void emptyState(LinearLayout parent, int icon, String title, String hint) {
+        var image = new android.widget.ImageView(activity);
+        image.setImageDrawable(icon(icon, info));
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        var params = new LinearLayout.LayoutParams(dp(40), dp(40));
+        params.gravity = Gravity.CENTER_HORIZONTAL;
+        params.topMargin = dp(48);
+        params.bottomMargin = dp(8);
+        parent.addView(image, params);
+        for (int i = 0; i < 2; i++) {
+            TextView line = new TextView(activity);
+            line.setText(i == 0 ? title : hint);
+            line.setTextSize(i == 0 ? 16 : 14);
+            line.setTextColor(i == 0 ? ink : muted);
+            line.setGravity(Gravity.CENTER);
+            line.setPadding(dp(16), dp(3), dp(16), dp(3));
+            parent.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        }
     }
 }

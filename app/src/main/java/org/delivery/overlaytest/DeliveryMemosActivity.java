@@ -19,6 +19,7 @@ public final class DeliveryMemosActivity extends Activity {
     private DashboardUi ui;
     private SharedPreferences settings;
     private LinearLayout list;
+    private TextView listTitle;
     private List<DeliveryMemo> memos;
 
     @Override protected void onCreate(Bundle state) {
@@ -28,13 +29,15 @@ public final class DeliveryMemosActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(ui.background);
         LinearLayout page = column();
-        int padding = dp(16);
-        page.setPadding(padding, padding, padding, padding);
+        page.setPadding(dp(12), dp(4), dp(12), dp(16));
         scroll.addView(page);
         setContentView(scroll);
         ui.subpageHeader(page, "배송 메모");
-        label(page, "해당 동·호수의 카메라 배너에 메모가 표시돼요.", 15);
-        ui.row(button(page, "메모 추가", () -> edit(-1)), R.drawable.ui_note, ui.info);
+        TextView hint = label(page, "해당 동·호수의 카메라 배너에 메모가 표시돼요.", 14);
+        hint.setTextColor(ui.muted);
+        hint.setPadding(dp(2), dp(4), dp(2), dp(8));
+        ui.pageAction(page, "메모 추가", R.drawable.ui_note, true, () -> edit(-1));
+        listTitle = ui.listTitle(page, "");
         list = column();
         page.addView(list);
     }
@@ -47,13 +50,14 @@ public final class DeliveryMemosActivity extends Activity {
 
     private void render() {
         list.removeAllViews();
-        if (memos.isEmpty()) label(list, "저장된 메모가 없습니다.", 15);
+        listTitle.setText("저장된 메모 " + memos.size() + "건");
+        if (memos.isEmpty()) ui.emptyState(list, R.drawable.ui_note, "저장된 메모가 없습니다.",
+                "동·호수와 메모를 추가하세요.");
         for (int i = 0; i < memos.size(); i++) {
             int index = i;
             DeliveryMemo memo = memos.get(i);
             String title = memo.building().isEmpty() ? memo.unitLabel() : memo.building() + " " + memo.unitLabel();
-            Button row = button(list, title + "\n메모: " + memo.text(), () -> edit(index));
-            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            ui.listItem(list, title, "메모 · " + memo.text(), () -> edit(index));
         }
     }
 

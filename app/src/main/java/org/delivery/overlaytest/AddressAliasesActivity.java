@@ -19,6 +19,7 @@ public final class AddressAliasesActivity extends Activity {
     private SharedPreferences settings;
     private List<AddressAliases.Entry> entries;
     private LinearLayout list;
+    private TextView listTitle;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -29,22 +30,18 @@ public final class AddressAliasesActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(ui.background);
         LinearLayout content = column();
-        int pad = dp(16);
-        content.setPadding(pad, pad, pad, pad);
+        content.setPadding(dp(12), dp(4), dp(12), dp(16));
         scroll.addView(content);
         setContentView(scroll);
         ui.subpageHeader(content, "주소 등록");
         TextView hint = new TextView(this);
         hint.setText("등록 주소와 일치하면 아파트명과 동·호수만 표시합니다.");
         hint.setTextColor(ui.muted);
-        hint.setTextSize(15);
-        hint.setPadding(0, dp(10), 0, dp(10));
+        hint.setTextSize(14);
+        hint.setPadding(dp(2), dp(4), dp(2), dp(8));
         content.addView(hint);
-        Button add = new Button(this);
-        add.setText("주소 추가");
-        add.setOnClickListener(view -> edit(-1));
-        ui.row(add, R.drawable.ui_pin, ui.accent);
-        content.addView(add);
+        ui.pageAction(content, "주소 추가", R.drawable.ui_pin, true, () -> edit(-1));
+        listTitle = ui.listTitle(content, "");
         list = column();
         content.addView(list);
         render();
@@ -52,24 +49,16 @@ public final class AddressAliasesActivity extends Activity {
 
     private void render() {
         list.removeAllViews();
-        if (entries.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("등록된 주소가 없습니다.");
-            list.addView(empty);
-        }
+        listTitle.setText("등록 주소 " + entries.size() + "곳");
+        if (entries.isEmpty()) ui.emptyState(list, R.drawable.ui_pin, "등록된 주소가 없습니다.",
+                "아파트명과 지번·도로명 주소를 추가하세요.");
         for (int i = 0; i < entries.size(); i++) {
             int index = i;
             AddressAliases.Entry entry = entries.get(i);
-            Button row = new Button(this);
-            row.setAllCaps(false);
-            row.setText(entry.name() + (entry.parcel().isEmpty() ? "" : "\n지번 " + entry.parcel())
-                    + (entry.road().isEmpty() ? "" : "\n도로명 " + entry.road()));
-            row.setOnClickListener(view -> edit(index));
-            ui.action(row, ui.ink, ui.surface, true);
-            row.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams item = new LinearLayout.LayoutParams(-1, -2);
-            item.topMargin = dp(8);
-            list.addView(row, item);
+            String detail = (entry.parcel().isEmpty() ? "" : "지번 " + entry.parcel())
+                    + (entry.parcel().isEmpty() || entry.road().isEmpty() ? "" : "\n")
+                    + (entry.road().isEmpty() ? "" : "도로명 " + entry.road());
+            ui.listItem(list, entry.name(), detail, () -> edit(index));
         }
     }
 

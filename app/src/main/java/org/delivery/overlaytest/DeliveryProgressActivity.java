@@ -27,7 +27,7 @@ public final class DeliveryProgressActivity extends Activity {
     // This screen uses a light palette without changing any other dashboard screen.
     private static final int BACKGROUND = 0xFFF7F8FA, SURFACE = 0xFFFFFFFF, OUTLINE = 0xFFE5E7EB,
             INK = 0xFF1F2937, MUTED = 0xFF4B5563, TONAL = 0xFFF3F4F6,
-            SELECTED = 0xFFFFF1F2, RED = 0xFFC91D2E, RECORD = 0xFF2563EB,
+            SELECTED = 0xFFEAF1FF, RECORD = 0xFF2563EB,
             WARNING = 0xFF9A430B, SUCCESS = 0xFF166534;
     private DashboardUi ui;
     private DeliveryProgressStore store;
@@ -85,14 +85,20 @@ public final class DeliveryProgressActivity extends Activity {
         var current = store.today(now);
         var root = column();
         root.setBackgroundColor(BACKGROUND);
-        root.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), 0);
+        root.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), 0);
+        // Same layout as the shared sub-page header, in this page's fixed light colors.
         var header = row(root);
-        icon(header, R.drawable.ui_back, "뒤로", this::finish);
+        var back = headerText(header, "뒤로");
+        back.setContentDescription("뒤로 가기");
+        back.setOnClickListener(v -> finish());
         TextView title = text(header, DeliveryProgressText.TITLE, 22, INK);
         title.setTypeface(null, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        title.setPadding(ui.dp(6), 0, 0, 0);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        var balance = headerText(header, "뒤로");
+        balance.setVisibility(View.INVISIBLE);
+        balance.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         var tabs = row(root);
         tabs.setGravity(Gravity.TOP);
         tab(tabs, "오늘 배송", !history, () -> { history = false; render(false, false); });
@@ -166,14 +172,14 @@ public final class DeliveryProgressActivity extends Activity {
                 text(box, "최근 갱신 · " + DeliveryProgressText.refreshed(refreshed,day,now).compact(),13,MUTED);
         }
         switch (status.action()) {
-            case PAUSE -> fullAction(box, "일시정지", TONAL, INK, () -> changePause(true));
+            case PAUSE -> fullAction(box, "일시정지", SURFACE, INK, () -> changePause(true));
             case RESUME -> {
                 text(box, "휴식 중 완료 건수는 기록하고 평균 속도에서는 제외해요.", 13, MUTED);
-                fullAction(box, "재개", SELECTED, RED, () -> changePause(false));
+                fullAction(box, "재개", SURFACE, RECORD, () -> changePause(false));
             }
             case NONE -> { }
         }
-        fullAction(box, "갱신", SELECTED, RED, this::openDeliveryRefresh);
+        fullAction(box, "갱신", SURFACE, RECORD, this::openDeliveryRefresh);
         var departure = card(page);
         bold(departure,"배송출발",16);
         var value = day.departure();
@@ -184,7 +190,7 @@ public final class DeliveryProgressActivity extends Activity {
                         + " · 첫 배송 전이었는지 확인해 주세요.",13,MUTED);
             else if (day.beganAfterDeletion() && value.count() == null)
                 text(departure,"초기화 전 출발 물량은 추정하지 않아요. 실제로 가지고 출발한 건수를 입력해 주세요.",13,MUTED);
-            fullAction(departure,"출발 건수 입력",TONAL,INK,() -> reviewDeparture(day.date));
+            fullAction(departure,"출발 건수 입력",SURFACE,RECORD,() -> reviewDeparture(day.date));
         }
     }
 
@@ -389,7 +395,7 @@ public final class DeliveryProgressActivity extends Activity {
             cell.setMinimumHeight(ui.dp(48));
             cell.setPadding(0, ui.dp(4), 0, ui.dp(6));
             if (active) cell.setBackground(ui.shape(SELECTED, 12, false));
-            var number = text(cell, Integer.toString(n), 14, active ? RED : day.isAfter(today) ? MUTED : INK);
+            var number = text(cell, Integer.toString(n), 14, active ? RECORD : day.isAfter(today) ? MUTED : INK);
             number.setGravity(Gravity.CENTER);
             number.setPadding(0, 0, 0, ui.dp(2));
             if (active) number.setTypeface(null, Typeface.BOLD);
@@ -459,7 +465,7 @@ public final class DeliveryProgressActivity extends Activity {
 
     private LinearLayout card(LinearLayout parent) {
         var view = column();
-        var shape = ui.shape(SURFACE, 16, false);
+        var shape = ui.shape(SURFACE, 12, false);
         shape.setStroke(ui.dp(1), OUTLINE);
         view.setBackground(shape);
         view.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
@@ -494,9 +500,21 @@ public final class DeliveryProgressActivity extends Activity {
         return view;
     }
 
+    private Button headerText(LinearLayout parent, String label) {
+        var view = new Button(this);
+        ui.action(view, RECORD, Color.TRANSPARENT, false);
+        view.setText(label);
+        view.setTextSize(15);
+        view.setCompoundDrawablePadding(ui.dp(6));
+        view.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_back, RECORD, 18), null, null, null);
+        parent.addView(view, new LinearLayout.LayoutParams(-2, -2));
+        return view;
+    }
+
     private void tab(LinearLayout parent, String name, boolean active, Runnable action) {
         var tab = new Button(this);
-        ui.action(tab, active ? RED : INK, active ? SELECTED : TONAL, false);
+        ui.action(tab, active ? RECORD : MUTED, active ? SELECTED : TONAL, false);
+        if (active) tab.setTypeface(null, Typeface.BOLD);
         tab.setSelected(active);
         tab.setText(name);
         tab.setOnClickListener(v -> action.run());
@@ -508,6 +526,13 @@ public final class DeliveryProgressActivity extends Activity {
     private void fullAction(LinearLayout parent, String label, int color, int ink, Runnable action) {
         var button = new Button(this);
         ui.action(button, ink, color, false);
+        if (color == SURFACE) {
+            // Bordered white action, as on 택배 접수.
+            var shape = ui.shape(SURFACE, 12, false);
+            shape.setStroke(ui.dp(1), OUTLINE);
+            button.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x222563EB), shape, ui.shape(Color.WHITE, 12, false)));
+        }
         button.setText(label);
         button.setOnClickListener(v -> action.run());
         var params = new LinearLayout.LayoutParams(-1, -2);

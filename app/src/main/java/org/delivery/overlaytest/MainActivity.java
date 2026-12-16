@@ -131,6 +131,10 @@ public final class MainActivity extends Activity {
         toggle.setThumbTintList(new ColorStateList(stateColors, new int[]{DashboardUi.GREEN, 0xFFBBC5CE}));
         toggle.setTrackTintList(new ColorStateList(stateColors, new int[]{0xFF286047, 0xFF536576}));
         row.addView(toggle, new LinearLayout.LayoutParams(-2, dp(48)));
+        // The switch is the whole add-on, not only the camera address: say what it does.
+        place(panel, label("스마일 마스터 사진·서명 카메라에 선택한 배송지 주소를 띄워요. "
+                + "배송 현황, 집배달예정 스캔, 택배 접수 입력도 이 스위치가 켜져 있어야 작동해요.",
+                13, 0xFFB7C4CF, false), 0);
         detail = label("", 15, DashboardUi.ON_NAVY, false);
         place(panel, detail, 1);
         failure = label("", 14, 0xFFFFBA68, true);
@@ -354,7 +358,9 @@ public final class MainActivity extends Activity {
         place(options, privacy, 4);
 
         Button cameraCoordinates = new Button(this);
-        cameraCoordinates.setText("확인 버튼 좌표");
+        coordinateButton = cameraCoordinates;
+        ui.choice(cameraCoordinates);
+        refreshCoordinateLabel();
         cameraCoordinates.setOnClickListener(view -> {
             int x = settings.getInt(AddressPhoto.CONFIRM_X, -1);
             int y = settings.getInt(AddressPhoto.CONFIRM_Y, -1);
@@ -362,11 +368,12 @@ public final class MainActivity extends Activity {
                     .setTitle("확인 버튼 좌표")
                     .setMessage(x < 0 || y < 0 ? "등록된 좌표가 없습니다." : "X " + x + " px    Y " + y + " px")
                     .setPositiveButton("닫기", null)
-                    .setNeutralButton("초기화", (dialog, which) -> settings.edit()
-                            .remove(AddressPhoto.CONFIRM_X).remove(AddressPhoto.CONFIRM_Y).apply())
+                    .setNeutralButton("초기화", (dialog, which) -> {
+                        settings.edit().remove(AddressPhoto.CONFIRM_X).remove(AddressPhoto.CONFIRM_Y).apply();
+                        refreshCoordinateLabel();
+                    })
                     .show();
         });
-        ui.action(cameraCoordinates, ui.ink, ui.tonal, true);
         place(options, cameraCoordinates, 4);
         Button confirmDelay = new Button(this);
         ui.choice(confirmDelay);
@@ -430,6 +437,8 @@ public final class MainActivity extends Activity {
         slider.setProgress(saved);
         slider.setMinHeight(dp(48));
         slider.setContentDescription("배너 배경 투명도");
+        slider.setProgressTintList(ColorStateList.valueOf(ui.info));
+        slider.setThumbTintList(ColorStateList.valueOf(ui.info));
         place(options,slider,0);
         place(options,label("미리보기 · 글씨와 게이지, 버튼은 그대로 보여요.",12,ui.muted,false),0);
 
@@ -653,31 +662,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showAddressErrors() {
-        var aliases = new AddressAliases(AddressAliasStore.read(settings));
-        var entries = AddressErrors.read(settings).stream()
-                .filter(entry -> aliases.nameFor(entry.address()) != null).collect(java.util.stream.Collectors.toList());
-        var timeFormat = java.text.DateFormat.getDateTimeInstance(
-                java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM);
-        StringBuilder content = new StringBuilder();
-        String recovery = ServiceRecovery.lastEvent(this);
-        if (!recovery.isEmpty()) content.append("서비스 복구\n").append(recovery);
-        for (AddressErrors.Entry entry : entries) {
-            if (content.length() > 0) content.append("\n\n");
-            content.append(timeFormat.format(new java.util.Date(entry.time()))).append('\n')
-                    .append(entry.address().isEmpty() ? "주소를 가져오지 못했습니다." : entry.address())
-                    .append('\n').append(entry.reason());
-        }
-        var dialog = new AlertDialog.Builder(this).setTitle("오류내역")
-                .setMessage(content.length() == 0 ? "기록된 오류가 없습니다." : content.toString())
-                .setPositiveButton("닫기", null)
-                .setNeutralButton("주소 등록", (window, which) ->
-                        startActivity(new Intent(this, AddressAliasesActivity.class)));
-        if (!entries.isEmpty()) dialog.setNegativeButton("지우기", (window, which) ->
-                new AlertDialog.Builder(this).setMessage("오류내역을 모두 지울까요?")
-                        .setNegativeButton("취소", null)
-                        .setPositiveButton("지우기", (confirm, action) -> AddressErrors.clear(settings))
-                        .show());
-        dialog.show();
+        startActivity(new Intent(this, AddressErrorsActivity.class));
     }
 
     private boolean mayStartTrial() {
@@ -927,6 +912,9 @@ public final class MainActivity extends Activity {
         licenseQuiet = quiet;
         if (quiet) {
             ui.action(license, 0xFFB7C4CF, DashboardUi.NAVY, false);
+            license.setBackground(new android.graphics.drawable.RippleDrawable(
+                    ColorStateList.valueOf(0x33FFFFFF), null, ui.shape(Color.WHITE, 12, false)));
+            license.setElevation(0);
             license.setTextSize(13);
             license.setText("사용 코드 등록");
             license.setMaxWidth(dp(176));
@@ -964,6 +952,7 @@ public final class MainActivity extends Activity {
                     + "\n오프라인 코드 · 만료 " + format.format(new java.util.Date(expiry));
         }
         styleLicenseButton(licensed && onlineCode);
+        refreshCoordinateLabel();
         if (!licenseText.contentEquals(licenseStatus.getText())) {
             android.text.SpannableString styled = new android.text.SpannableString(licenseText);
             if (licensed && !onlineCode) {
@@ -981,7 +970,7 @@ public final class MainActivity extends Activity {
         toggle.setEnabled(licensed);
         toggle.setChecked(desired);
         updating = false;
-        status.setText(running ? "서비스 활성화" : desired ? "설정 필요" : "꺼짐");
+        status.setText(running ? "주소 안내 서비스 켜짐" : desired ? "주소 안내 서비스 · 설정 필요" : "주소 안내 서비스 꺼짐");
         status.setTextColor(running ? ACTIVE_MINT : DashboardUi.ON_NAVY);
         updateStatusBadges(desired, running);
         status.setCompoundDrawablesRelativeWithIntrinsicBounds(running ? activeIcon : null, null, null, null);
@@ -998,7 +987,7 @@ public final class MainActivity extends Activity {
         } else if (!desired) {
             detail.setVisibility(View.GONE);
         } else if (!accessibilityEnabled()) {
-            detail.setText("갤럭시 접근성 설정에서 롯데택배 플러스을 허용해 주세요.");
+            detail.setText("갤럭시 접근성 설정에서 롯데택배 플러스를 허용해 주세요.");
             setup.setText("접근성 설정 열기");
             setup.setVisibility(View.VISIBLE);
         } else if (!running) {
@@ -1050,6 +1039,16 @@ public final class MainActivity extends Activity {
         } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
             Toast.makeText(this, "배터리 최적화 예외 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private Button coordinateButton;
+
+    /** The coordinate is registered from the camera, so the label is refreshed whenever the home updates. */
+    private void refreshCoordinateLabel() {
+        if (coordinateButton == null) return;
+        int x = settings.getInt(AddressPhoto.CONFIRM_X, -1);
+        int y = settings.getInt(AddressPhoto.CONFIRM_Y, -1);
+        ui.setChoice(coordinateButton, "확인 버튼 좌표", x < 0 || y < 0 ? "등록 안 됨" : "X " + x + " · Y " + y);
     }
 
     private void setConfirmDelayLabel(Button button) {

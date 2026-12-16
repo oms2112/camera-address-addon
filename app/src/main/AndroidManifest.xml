@@ -59,6 +59,7 @@
         <service android:name=".MaintenanceJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity android:name=".AddressAliasesActivity" android:exported="false" android:theme="@style/DashboardTheme" />
+        <activity android:name=".AddressErrorsActivity" android:exported="false" android:theme="@style/DashboardTheme" />
         <activity android:name=".ScanVoiceActivity" android:exported="false"
             android:taskAffinity="${applicationId}.scanvoice"
             android:excludeFromRecents="true"
