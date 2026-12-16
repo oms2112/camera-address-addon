@@ -43,9 +43,8 @@ import org.json.JSONObject;
 
 /** Separate administrator APK. Authentication and refreshes share one worker across screen recreation. */
 public final class OnlineAdminActivity extends Activity {
-    private static final int BACKGROUND = 0xfff7f8fa, BORDER = 0xffe5e7eb, INK = 0xff152634;
-    private static final int MUTED = 0xff5d6877, RED = 0xffc8202c, GREEN = 0xff15803d, WHITE = Color.WHITE;
-    private static final int BLUE = 0xff2563eb, ORANGE = 0xffad500b;
+    private static final int BACKGROUND = AdminUi.BACKGROUND, INK = AdminUi.INK, MUTED = AdminUi.MUTED;
+    private static final int RED = AdminUi.RED, GREEN = AdminUi.GREEN, BLUE = AdminUi.BLUE, ORANGE = AdminUi.ORANGE;
     private static final long DAY = 86_400_000L;
     private static final int PAGE = 30;
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
@@ -56,7 +55,8 @@ public final class OnlineAdminActivity extends Activity {
     private record Change(long id,String operation,String value,long expectedExpiry) {
         Change(long id,String operation,String value) { this(id,operation,value,0); }
     }
-    private LinearLayout layout, overview;
+    private LinearLayout layout, overview, header;
+    private AdminUi ui;
     private TextView status;
     private EditText query;
     private Button previous, next;
@@ -68,6 +68,7 @@ public final class OnlineAdminActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ui = new AdminUi(this);
         getWindow().setStatusBarColor(BACKGROUND);
         getWindow().setNavigationBarColor(BACKGROUND);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
@@ -90,20 +91,8 @@ public final class OnlineAdminActivity extends Activity {
         layout.setPadding(dp(16),dp(20),dp(16),dp(20));
         scroll.addView(layout);
         setContentView(scroll);
-        if (client == null) {
-            heading(layout,"롯데택배 플러스 관리자",22);
-        } else {
-            var header = row();
-            header.setGravity(Gravity.CENTER_VERTICAL);
-            add(layout,header,0);
-            var title = new TextView(this);
-            title.setText("롯데택배 플러스 관리자");
-            title.setTextSize(20);
-            title.setTextColor(INK);
-            title.setTypeface(null,Typeface.BOLD);
-            header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-            header.addView(button(null,"로그아웃",false,view -> logout(view,client)));
-        }
+        header = ui.header(layout,"롯데택배 플러스 관리자");
+        if (client != null) header.addView(ui.link("로그아웃",MUTED,view -> logout(view,client)));
         status = text(layout,"",14,MUTED);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         message("");
@@ -172,8 +161,8 @@ public final class OnlineAdminActivity extends Activity {
         searchQuery = "";
         filter = "all";
         page();
-        actionRow(layout,"온라인 이용권 관리",true,view -> load(view,0,""),
-                "오프라인 코드 관리",false,view -> startActivity(new Intent(this,IssuerActivity.class)));
+        header.addView(ui.link("새로고침",BLUE,view -> load(view,offset,"")),header.getChildCount()-1);
+        ui.tabs(layout,true,() -> load(null,0,""),() -> startActivity(new Intent(this,IssuerActivity.class)));
         var search = card(layout);
         query = new EditText(this);
         query.setHint("이름 또는 사용자 번호");
@@ -182,17 +171,21 @@ public final class OnlineAdminActivity extends Activity {
         query.setMinHeight(dp(48));
         query.setInputType(InputType.TYPE_CLASS_TEXT);
         query.setPadding(dp(10),0,dp(6),0);
+        query.setTextColor(INK);
+        query.setHintTextColor(MUTED);
         query.setBackground(shape(BACKGROUND,true));
         query.setFilters(new InputFilter[]{new InputFilter.LengthFilter(60)});
         var searchBar = row();
         add(search,searchBar,0);
         searchBar.addView(query,new LinearLayout.LayoutParams(0,-2,1));
-        searchBar.addView(button(null,"검색",false,view -> {
+        var find = button(null,"검색",false,view -> {
             if (busy) return;
             searchQuery = query.getText().toString().strip();
             load(view,0,"");
-        }));
-        searchBar.addView(button(null,"새로고침",false,view -> load(view,offset,"")));
+        });
+        var findParams = new LinearLayout.LayoutParams(dp(88),-2);
+        findParams.leftMargin = dp(8);
+        searchBar.addView(find,findParams);
         button(search,"전환용 온라인 이용권 등록",false,view -> { if (!busy) provision(); });
         overview = column();
         add(layout,overview,0);
@@ -275,32 +268,39 @@ public final class OnlineAdminActivity extends Activity {
         Runnable history = () -> { popup.dismiss(); history(id); };
         Runnable reissue = () -> { popup.dismiss(); confirmChange(member,"reissue","",System.currentTimeMillis()+5*DAY); };
         if (member.optString("state").equals("deleted")) {
-            actionRow(content,"5일 체험 재발급",true,view -> reissue.run(),"변경 이력",false,view -> history.run());
+            ui.pair(content,ui.button(null,"5일 체험 재발급",AdminUi.PRIMARY,view -> reissue.run()),
+                    ui.button(null,"변경 이력",AdminUi.SECONDARY,view -> history.run()));
             popup.show();
             return;
         }
 
+        ui.section(content,"이용 기간");
         var days = field(content,"연장·차감 일수",InputType.TYPE_CLASS_NUMBER);
         days.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
         days.setText("30");
         days.setSelectAllOnFocus(true);
-        actionRow(content,"+5일",false,view -> days.setText("5"),"+30일",false,view -> days.setText("30"));
-        actionRow(content,"+90일",false,view -> days.setText("90"),"+365일",false,view -> days.setText("365"));
-        actionRow(content,"기간 연장",true,view -> periodDays(popup,member,days,true),
-                "기간 차감",false,view -> periodDays(popup,member,days,false));
-        boolean paused = member.optBoolean("paused");
-        actionRow(content,"만료일 수정",false,view -> chooseExpiry(currentExpiry,value -> {
+        ui.chips(content,days,new String[]{"5","30","90","365"},"+");
+        ui.pair(content,ui.button(null,"기간 연장",AdminUi.PRIMARY,view -> periodDays(popup,member,days,true)),
+                ui.button(null,"기간 차감",AdminUi.SECONDARY,view -> periodDays(popup,member,days,false)));
+
+        ui.section(content,"정보 관리");
+        ui.pair(content,ui.button(null,"만료일 수정",AdminUi.SECONDARY,view -> chooseExpiry(currentExpiry,value -> {
             popup.dismiss();
             confirmChange(member,"expiry",String.valueOf(value),value);
-        }),paused ? "정지 해제" : "이용 정지",false,view -> {
+        })),ui.button(null,"변경 이력",AdminUi.SECONDARY,view -> history.run()));
+        ui.pair(content,ui.button(null,"별명 변경",AdminUi.SECONDARY,view -> { popup.dismiss(); edit(member,"alias"); }),
+                ui.button(null,"기기 변경",AdminUi.SECONDARY,view -> { popup.dismiss(); edit(member,"transfer"); }));
+        ui.button(content,"5일 체험 재발급",AdminUi.SECONDARY,view -> reissue.run());
+
+        boolean paused = member.optBoolean("paused");
+        ui.section(content,"이용 중지");
+        ui.pair(content,ui.button(null,paused ? "정지 해제" : "이용 정지",paused ? AdminUi.SECONDARY : AdminUi.DANGER,view -> {
             popup.dismiss();
             confirmChange(member,paused ? "resume" : "pause","",currentExpiry);
-        });
-        actionRow(content,"별명 변경",false,view -> { popup.dismiss(); edit(member,"alias"); },
-                "기기 변경",false,view -> { popup.dismiss(); edit(member,"transfer"); });
-        actionRow(content,"5일 체험 재발급",false,view -> reissue.run(),
-                "사용자 삭제",false,view -> { popup.dismiss(); confirmChange(member,"delete","",currentExpiry); });
-        button(content,"변경 이력",false,view -> history.run());
+        }),ui.button(null,"사용자 삭제",AdminUi.DANGER,view -> {
+            popup.dismiss();
+            confirmChange(member,"delete","",currentExpiry);
+        }));
 
         // AlertDialog checks for text editors when it first installs the custom view.
         scroll.setFocusableInTouchMode(true);
@@ -403,21 +403,12 @@ public final class OnlineAdminActivity extends Activity {
             item.setTypeface(null,Typeface.BOLD);
             item.setContentDescription(labels[i]+" "+count+"명"+(active ? " · 선택됨" : ""));
             item.setSelected(active);
-            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22253043),shape(active ? 0xfffff1f2 : BACKGROUND,active),null));
+            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22253043),
+                    ui.shape(active ? AdminUi.SELECTED : BACKGROUND,active ? BLUE : 0),null));
             var params = new LinearLayout.LayoutParams(0,-2,1);
             params.setMargins(dp(2),0,dp(2),0);
             line.addView(item,params);
         }
-    }
-
-    private void actionRow(LinearLayout parent,String left,boolean leftPrimary,View.OnClickListener leftClick,
-                           String right,boolean rightPrimary,View.OnClickListener rightClick) {
-        var line = row();
-        add(parent,line,4);
-        var first = new LinearLayout.LayoutParams(0,-2,1);
-        first.rightMargin = dp(4);
-        line.addView(button(null,left,leftPrimary,leftClick),first);
-        line.addView(button(null,right,rightPrimary,rightClick),new LinearLayout.LayoutParams(0,-2,1));
     }
 
     private void edit(JSONObject member,String operation) {
@@ -517,84 +508,17 @@ public final class OnlineAdminActivity extends Activity {
         status.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
-    private LinearLayout card(LinearLayout parent) {
-        var card = column();
-        card.setPadding(dp(16),dp(14),dp(16),dp(14));
-        card.setBackground(shape(WHITE,true));
-        add(parent,card,12);
-        return card;
-    }
-
-    private EditText field(LinearLayout parent,String name,int inputType) {
-        var view = new EditText(this);
-        view.setId(View.generateViewId());
-        TextView label = text(parent,name,14,INK);
-        label.setLabelFor(view.getId());
-        view.setSingleLine(true);
-        view.setInputType(inputType);
-        view.setMinHeight(dp(48));
-        view.setPadding(dp(12),dp(6),dp(12),dp(6));
-        view.setBackground(shape(BACKGROUND,true));
-        add(parent,view,4);
-        return view;
-    }
-
+    private LinearLayout card(LinearLayout parent) { return ui.card(parent); }
+    private EditText field(LinearLayout parent,String name,int inputType) { return ui.field(parent,name,inputType); }
     private Button button(LinearLayout parent,String label,boolean primary,View.OnClickListener click) {
-        var button = new Button(this);
-        button.setAllCaps(false);
-        button.setText(label);
-        button.setTextSize(15);
-        button.setTextColor(primary ? WHITE : INK);
-        button.setMinHeight(dp(48));
-        button.setMinimumHeight(dp(48));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33253043),
-                shape(primary ? RED : WHITE,!primary),null));
-        button.setOnClickListener(click);
-        if (parent != null) add(parent,button,8);
-        return button;
+        return ui.button(parent,label,primary ? AdminUi.PRIMARY : AdminUi.SECONDARY,click);
     }
-
-    private TextView heading(LinearLayout parent,String value,int size) {
-        var heading = text(parent,value,size,INK);
-        heading.setTypeface(null,Typeface.BOLD);
-        if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
-        return heading;
-    }
-
-    private TextView text(LinearLayout parent,String value,int size,int color) {
-        var label = new TextView(this);
-        label.setText(value);
-        label.setTextSize(size);
-        label.setTextColor(color);
-        add(parent,label,5);
-        return label;
-    }
-
-    private void add(LinearLayout parent,View child,int margin) {
-        var params = new LinearLayout.LayoutParams(-1,-2);
-        params.topMargin = dp(margin);
-        parent.addView(child,params);
-    }
-
-    private LinearLayout column() {
-        var column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        return column;
-    }
-
-    private LinearLayout row() {
-        var row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        return row;
-    }
-
-    private GradientDrawable shape(int color,boolean border) {
-        var shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(12));
-        if (border) shape.setStroke(dp(1),BORDER);
-        return shape;
-    }
+    private TextView heading(LinearLayout parent,String value,int size) { return ui.heading(parent,value,size); }
+    private TextView text(LinearLayout parent,String value,int size,int color) { return ui.text(parent,value,size,color); }
+    private void add(LinearLayout parent,View child,int margin) { ui.add(parent,child,margin); }
+    private LinearLayout column() { return ui.column(); }
+    private LinearLayout row() { return ui.row(); }
+    private GradientDrawable shape(int color,boolean border) { return ui.shape(color,border ? AdminUi.BORDER : 0); }
 
     private static long expiry(String iso) {
         try { return OffsetDateTime.parse(iso).toInstant().toEpochMilli(); }
@@ -633,6 +557,6 @@ public final class OnlineAdminActivity extends Activity {
             default -> "이용 상태 변경";
         };
     }
-    private int dp(int value) { return Math.round(value*getResources().getDisplayMetrics().density); }
+    private int dp(int value) { return ui.dp(value); }
 
 }

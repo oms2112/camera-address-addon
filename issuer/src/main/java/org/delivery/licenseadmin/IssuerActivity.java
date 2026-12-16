@@ -11,7 +11,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.widget.Button;
-import android.widget.CheckBox;
+import android.widget.Switch;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -42,51 +42,56 @@ public final class IssuerActivity extends Activity {
     private Button issue;
     private LinearLayout history;
     private EditText search;
-    private CheckBox expiringSoon;
+    private Switch expiringSoon;
+    private Button importKey;
+    private AdminUi ui;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         settings = getSharedPreferences("issuer", MODE_PRIVATE);
+        ui = new AdminUi(this);
+        getWindow().setStatusBarColor(AdminUi.BACKGROUND);
+        getWindow().setNavigationBarColor(AdminUi.BACKGROUND);
+        getWindow().getDecorView().setSystemUiVisibility(android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         ScrollView scroll = new ScrollView(this);
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        int padding = dp(22);
-        page.setPadding(padding, padding, padding, padding);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(AdminUi.BACKGROUND);
+        LinearLayout page = ui.column();
+        page.setPadding(dp(16), dp(20), dp(16), dp(20));
         scroll.addView(page);
         setContentView(scroll);
 
-        scroll.setBackgroundColor(0xFFF7F8FA);
-        button(page, "온라인 이용권 관리로 돌아가기", this::finish);
-        TextView title = text(page, "오프라인 코드 관리", 22);
-        title.setTextColor(0xFFC8202C);
-        keyState = text(page, "", 14);
-        button(page, "관리자 설정 키 가져오기", () -> {
+        ui.header(page, "롯데택배 플러스 관리자");
+        ui.tabs(page, false, this::finish, () -> {});
+
+        LinearLayout form = ui.card(page);
+        ui.heading(form, "코드 발급", 18);
+        keyState = ui.text(form, "", 14, AdminUi.MUTED);
+        importKey = ui.button(form, "관리자 설정 키 가져오기", AdminUi.SECONDARY, view -> {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
                     .addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(picker, OPEN_KEY);
         });
-        device = field(page, "동료가 보낸 기기 등록번호", InputType.TYPE_CLASS_TEXT
+        device = field(form, "동료가 보낸 기기 등록번호", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        recipient = field(page, "동료 이름 또는 별명 (선택)", InputType.TYPE_CLASS_TEXT);
-        days = field(page, "사용 기간 (1~365일)", InputType.TYPE_CLASS_NUMBER);
+        device.setHint("16자리");
+        recipient = field(form, "동료 이름 또는 별명 (선택)", InputType.TYPE_CLASS_TEXT);
+        days = field(form, "사용 기간 (1~365일)", InputType.TYPE_CLASS_NUMBER);
         days.setText("30");
-        LinearLayout presets = new LinearLayout(this);
-        page.addView(presets);
-        button(presets, "7일", () -> days.setText("7"));
-        button(presets, "30일", () -> days.setText("30"));
-        button(presets, "90일", () -> days.setText("90"));
-        issue = button(page, "코드 발급", this::issueLicense);
+        ui.chips(form, days, new String[]{"7", "30", "90"}, "");
+        issue = ui.button(form, "코드 발급", AdminUi.PRIMARY, view -> issueLicense());
 
-        text(page, "발급 내역", 21);
-        text(page, "항목을 눌러 이름을 수정하거나 코드를 복사하고 기간을 연장할 수 있어요.", 14);
-        search = field(page, "이름·별명·기기번호 검색", InputType.TYPE_CLASS_TEXT);
+        LinearLayout list = ui.card(page);
+        ui.heading(list, "발급 내역", 18);
+        ui.text(list, "항목을 눌러 이름을 수정하거나 코드를 복사하고 기간을 연장할 수 있어요.", 13, AdminUi.MUTED);
+        search = field(list, "이름·별명·기기번호 검색", InputType.TYPE_CLASS_TEXT);
         search.setHint("이름 일부 또는 기기번호 끝자리");
-        expiringSoon = new CheckBox(this);
-        expiringSoon.setText("7일 이내 만료");
-        page.addView(expiringSoon);
-        history = new LinearLayout(this);
-        history.setOrientation(LinearLayout.VERTICAL);
-        page.addView(history);
+        expiringSoon = ui.toggle(new Switch(this));
+        expiringSoon.setText("7일 이내 만료만 보기");
+        ui.add(list, expiringSoon, 4);
+        history = ui.column();
+        ui.add(list, history, 0);
         if (state != null) {
             search.setText(state.getString("historyQuery", ""));
             expiringSoon.setChecked(state.getBoolean("historyExpiringSoon"));
@@ -187,8 +192,12 @@ public final class IssuerActivity extends Activity {
 
     private void render() {
         boolean ready = !settings.getString("issuerKey", "").isEmpty();
-        keyState.setText(ready ? "발급 준비 완료" : "처음 한 번 관리자 설정 키를 가져오세요.");
+        keyState.setText(ready ? "✓ 발급 준비 완료" : "처음 한 번 관리자 설정 키를 가져오세요.");
+        keyState.setTextColor(ready ? AdminUi.GREEN : AdminUi.ORANGE);
+        importKey.setText(ready ? "설정 키 다시 가져오기" : "관리자 설정 키 가져오기");
+        ui.style(importKey, ready ? AdminUi.SECONDARY : AdminUi.PRIMARY);
         issue.setEnabled(ready);
+        issue.setAlpha(ready ? 1f : 0.45f);
         renderHistory();
     }
 
@@ -210,15 +219,14 @@ public final class IssuerActivity extends Activity {
                     || id.toLowerCase(Locale.ROOT).contains(query)) matches.add(row);
         }
         if (matches.isEmpty()) {
-            text(history, entries.length() == 0 ? "아직 발급한 코드가 없습니다." : "조건에 맞는 발급 내역이 없습니다.", 14);
+            ui.text(history, entries.length() == 0 ? "아직 발급한 코드가 없습니다." : "조건에 맞는 발급 내역이 없습니다.", 14, AdminUi.MUTED);
             return;
         }
         if (soonOnly) matches.sort(Comparator.comparingLong(row -> row.optLong("expiry")));
         for (JSONObject row : matches) {
             String name = row.optString("name");
             long expiry = row.optLong("expiry");
-            button(history, (name.isEmpty() ? row.optString("device") : name)
-                    + "\n" + remaining(expiry) + " · " + date(expiry), () -> showCode(row));
+            entry(name.isEmpty() ? row.optString("device") : name, expiry, () -> showCode(row));
         }
     }
 
@@ -248,7 +256,7 @@ public final class IssuerActivity extends Activity {
                     getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("사용 코드", code));
                     toast("코드를 복사했습니다. 동료에게 개인톡으로 보내세요.");
                 }).create();
-        button(detail, "이름·별명 수정", () -> {
+        ui.button(detail, "이름·별명 수정", AdminUi.SECONDARY, view -> {
             dialog.dismiss();
             editName(id, name);
         });
@@ -304,30 +312,36 @@ public final class IssuerActivity extends Activity {
     }
 
     private TextView text(LinearLayout parent, String label, int size) {
-        TextView view = new TextView(this);
-        view.setText(label);
-        view.setTextSize(size);
-        view.setPadding(0, dp(8), 0, dp(8));
-        parent.addView(view);
+        TextView view = ui.text(parent, label, size, AdminUi.INK);
+        view.setPadding(0, dp(4), 0, dp(4));
         return view;
     }
 
-    private EditText field(LinearLayout parent, String hint, int inputType) {
-        EditText view = new EditText(this);
-        view.setSingleLine();
-        view.setInputType(inputType);
-        view.setHint(hint);
-        parent.addView(view);
-        return view;
+    private EditText field(LinearLayout parent, String label, int inputType) {
+        return ui.field(parent, label, inputType);
     }
 
-    private Button button(LinearLayout parent, String label, Runnable click) {
-        Button view = new Button(this);
-        view.setAllCaps(false);
-        view.setText(label);
-        view.setOnClickListener(button -> click.run());
-        parent.addView(view);
-        return view;
+    /** One issued code: name in bold, then the remaining period coloured by urgency. */
+    private void entry(String name, long expiry, Runnable open) {
+        LinearLayout item = ui.row();
+        item.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        item.setPadding(dp(14), dp(10), dp(10), dp(10));
+        item.setMinimumHeight(dp(56));
+        item.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x22253043), ui.shape(AdminUi.WHITE, AdminUi.BORDER), null));
+        LinearLayout texts = ui.column();
+        item.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView title = ui.heading(null, name, 16);
+        texts.addView(title);
+        long left = expiry - System.currentTimeMillis();
+        int color = left <= 0 ? AdminUi.RED : left <= 7 * LicenseCode.DAY_MS ? AdminUi.ORANGE : AdminUi.MUTED;
+        TextView detail = ui.text(null, remaining(expiry) + " · " + date(expiry), 13, color);
+        texts.addView(detail);
+        TextView chevron = ui.text(null, "›", 24, AdminUi.MUTED);
+        item.addView(chevron);
+        item.setContentDescription(name + ", " + detail.getText());
+        item.setOnClickListener(view -> open.run());
+        ui.add(history, item, 8);
     }
 
     private int dp(int size) { return Math.round(size * getResources().getDisplayMetrics().density); }
