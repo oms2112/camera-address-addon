@@ -18,6 +18,7 @@ public final class DeliveryProgressFixtures {
 
     public static void main(String[] args) throws Exception {
         extraction();
+        numberNames();
         bannerRowsLeadWithTheCurrentZone();
         lastStillReadingLinksAPhotoOpenedLater();
         crowdedDeliveryScreen();
@@ -3214,6 +3215,47 @@ public final class DeliveryProgressFixtures {
     private static void stableAt(DeliveryProgress.Watch watch,DeliveryProgress.Day day,DeliveryProgress.Sample sample,long now) {
         watch.observe(day,sample,now,now);
         watch.observe(day,sample,now,now+400);
+    }
+
+    private static void numberNames() {
+        var digits = card("101", "12~14시", "7", false, 0, 15);
+        var timeLike = card("1-2", "13~15시", "24", false, 1, 145);
+        var mixed = card("3-1(2)", "14~16시", "26건", false, 2, 275);
+        var read = DeliveryProgressReader.read(root(strip(3,digits,timeLike,mixed),
+                text("사진/서명",8,730,132,784)), VIEW);
+        check(read.cards().stream().map(DeliveryProgressReader.Card::name).toList().equals(List.of("101","1-2","3-1(2)")),
+                "zones named only with digits are read from the card's name position");
+        check(read.cards().stream().map(DeliveryProgressReader.Card::schedule).toList()
+                        .equals(List.of("12시~14시","13시~15시","14시~16시"))
+                && read.cards().stream().map(DeliveryProgressReader.Card::remaining).toList().equals(List.of(7,24,26)),
+                "a digit-only name never becomes the card's time or count");
+        var named = card("가상 2단지(1)", "12~14시", "7", false, 0, 15);
+        check(DeliveryProgressReader.read(root(strip(1,named),text("사진/서명",8,730,132,784)),VIEW).cards().get(0).name()
+                .equals("가상 2단지(1)"), "ordinary names are unchanged");
+        var countFirst = new DeliveryProgressReader.Node("",box(15,113,127,196),false,false,-1,0,
+                List.of(text("101",18,118,125,138),text("7",18,142,119,160),text("12~14시",18,165,115,190)));
+        check(DeliveryProgressReader.read(root(strip(1,countFirst),text("사진/서명",8,730,132,784)),VIEW).cards().isEmpty(),
+                "a digit-only name needs the time before the count");
+        var merged = new DeliveryProgressReader.Node("101 12~14시 7",box(15,113,127,196),false,false,-1,0,List.of());
+        var one = DeliveryProgressReader.read(root(strip(1,merged),text("사진/서명",8,730,132,784)),VIEW).cards().get(0);
+        check(one.name().equals("101") && one.remaining() == 7, "one-line card with a digit-only name");
+
+        var heading = text("배달완료",110,28,290,57);
+        var filter = text("구분",8,158,54,177);
+        var zone = text("구역",8,204,53,228);
+        var sort = text("일반정렬 ▼",318,203,398,231);
+        var footer = text("지도 문자 사진/서명 스캔 전송",0,722,410,794);
+        var names = group(0,78,410,100, text("101",10,80,90,99),text("1-2",107,80,187,99),text("가상 구역 C",207,80,287,99));
+        var times = group(0,105,410,125, text("08~10시",12,107,88,124),text("09~11시",109,107,185,124),
+                text("10~12시",209,107,285,124));
+        var counts = group(0,128,410,151, text("4",29,130,71,148),text("5",127,130,169,148),text("1",226,130,268,148));
+        var flat = DeliveryProgressReader.read(root(heading,names,times,counts,filter,zone,sort,
+                text("가상 배송 목록",0,250,410,680),footer),VIEW);
+        check(flat.cards().stream().map(DeliveryProgressReader.Card::name).toList().equals(List.of("101","1-2","가상 구역 C"))
+                && flat.cards().stream().map(DeliveryProgressReader.Card::schedule).toList()
+                        .equals(List.of("8시~10시","9시~11시","10시~12시"))
+                && flat.cards().stream().map(DeliveryProgressReader.Card::remaining).toList().equals(List.of(4,5,1)),
+                "flat card rows keep digit-only names above their own time and count");
     }
     private static DeliveryProgressReader.Box box(int a,int b,int c,int d) { return new DeliveryProgressReader.Box(a,b,c,d); }
     private static DeliveryProgressReader.Node text(String text,int a,int b,int c,int d) {

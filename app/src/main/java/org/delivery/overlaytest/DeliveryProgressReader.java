@@ -130,6 +130,8 @@ final class DeliveryProgressReader {
     private static final Pattern SCHEDULE = Pattern.compile("^(?:배달\\h*예정\\h*시간\\h*[:：]?\\h*)?" + TIME + "$");
     private static final Pattern REMAINING = Pattern.compile("^" + LEFT + CARD_QTY + "$");
     private static final Pattern INITIAL = Pattern.compile("^(?:초기(?:\\h*수량)?|최초\\h*등록\\h*수량)\\h*[:：]?\\h*" + QTY + "$");
+    /** A zone named only with digits, such as 101, 3-1 or 7(2): accepted only in the name's position. */
+    private static final Pattern NUMBER_NAME = Pattern.compile("^[0-9][0-9\\h()\\-–~.,/]{0,19}$");
     private static final String FIELD_GAP = "(?:\\h*[,，;；]\\h*|\\h+)";
     private static final Pattern ONE_LINE = Pattern.compile("^(.{1,52}?)" + FIELD_GAP
             + "(?:배달\\h*예정\\h*시간\\h*[:：]?\\h*)?" + TIME + FIELD_GAP + LEFT + CARD_QTY + "$");
@@ -252,7 +254,11 @@ final class DeliveryProgressReader {
         var cells = new ArrayList<Cell>();
         gatherCells(root, band, maxHeight, false, cells);
         int tolerance = Math.max(7, viewport.width() / 15);
-        var ordered = cells.stream().filter(c -> SCHEDULE.matcher(c.text()).matches())
+        // A name written like a time (1-2) sits directly above the card's real time in the same column.
+        var ordered = cells.stream().filter(c -> SCHEDULE.matcher(c.text()).matches()
+                        && cells.stream().noneMatch(below -> below != c && SCHEDULE.matcher(below.text()).matches()
+                                && Math.abs(centerX(below.box()) - centerX(c.box())) <= tolerance
+                                && below.box().top() >= c.box().bottom() && below.box().top() - c.box().bottom() <= maxHeight))
                 .sorted(Comparator.comparingInt(c -> centerX(c.box()))).toList();
         if (trace != null) trace.spatialTimeCandidates = ordered.size();
         var cards = new ArrayList<Card>();
@@ -266,8 +272,9 @@ final class DeliveryProgressReader {
                     && c.box().bottom() <= time.box().top()
                     && time.box().top() - c.box().bottom() <= maxHeight
                     && !HEADER_CONTROL.matcher(c.text().replaceAll("\\s+", "")).matches()
-                    && !SCHEDULE.matcher(c.text()).matches() && !REMAINING.matcher(c.text()).matches()
-                    && !INITIAL.matcher(c.text()).matches() && validName(c.text())).toList();
+                    && !INITIAL.matcher(c.text()).matches()
+                    && (validName(c.text()) && !SCHEDULE.matcher(c.text()).matches() && !REMAINING.matcher(c.text()).matches()
+                        || NUMBER_NAME.matcher(c.text()).matches())).toList();
             var counts = cells.stream().filter(c -> Math.abs(centerX(c.box()) - x) <= tolerance
                     && c.box().top() >= time.box().bottom() && c.box().top() - time.box().bottom() <= maxHeight
                     && REMAINING.matcher(c.text()).matches()).toList();
@@ -552,28 +559,46 @@ final class DeliveryProgressReader {
     }
 
     private static Card parseCard(Node node, boolean selected, int column, List<String> labels) {
+        var parts = labels.stream().map(DeliveryProgressReader::clean).filter(label -> !label.isEmpty()).toList();
+        Card card = parseCard(node, selected, column, parts, null);
+        // Zones named only with digits read as a count or a time; the card's first label is still its name.
+        if (card != null || parts.size() < 3 || !NUMBER_NAME.matcher(parts.get(0)).matches()) return card;
+        return parseCard(node, selected, column, parts.subList(1, parts.size()), parts.get(0).strip());
+    }
+
+    private static Card parseCard(Node node, boolean selected, int column, List<String> labels, String numberName) {
         var names = new ArrayList<String>();
+        int timeAt = -1, countAt = -1;
         var times = new ArrayList<String>();
         var counts = new ArrayList<Integer>();
         Integer initial = null;
-        for (String source : labels) {
-            String label = clean(source);
+        for (int index = 0; index < labels.size(); index++) {
+            String label = clean(labels.get(index));
             if (label.isEmpty()) continue;
             var pair = SCHEDULE.matcher(label);
             var count = REMAINING.matcher(label);
             var original = INITIAL.matcher(label);
             var merged = ONE_LINE.matcher(label);
-            if (pair.matches()) times.add(schedule(pair.group(1), pair.group(2)));
-            else if (count.matches()) counts.add(quantity(count.group(1)));
-            else if (original.matches()) {
+            if (pair.matches()) {
+                times.add(schedule(pair.group(1), pair.group(2)));
+                timeAt = index;
+            } else if (count.matches()) {
+                counts.add(quantity(count.group(1)));
+                countAt = index;
+            } else if (original.matches()) {
                 if (initial != null) return null;
                 initial = quantity(original.group(1));
-            } else if (merged.matches() && validName(merged.group(1))) {
+            } else if (merged.matches() && (validName(merged.group(1))
+                    || numberName == null && NUMBER_NAME.matcher(merged.group(1).strip()).matches())) {
                 names.add(merged.group(1).strip());
                 times.add(schedule(merged.group(2), merged.group(3)));
                 counts.add(quantity(merged.group(4)));
             } else if (validName(label)) names.add(label.strip());
             else return null;
+        }
+        if (numberName != null) {
+            if (!names.isEmpty() || timeAt < 0 || countAt < timeAt) return null;
+            names.add(numberName);
         }
         if (names.size() != 1 || times.size() != 1 || times.get(0).isEmpty() || counts.size() != 1) return null;
         if (initial != null && initial < counts.get(0)) initial = null;
