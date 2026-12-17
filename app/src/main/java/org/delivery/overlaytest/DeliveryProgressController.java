@@ -597,6 +597,12 @@ final class DeliveryProgressController {
     }
 
     private void clearVisit() {
+        // Reads stop while the list sits still, so the last stable reading may be older than the photo handoff window.
+        // Hand it over as the screen is left, before the server watch is cleared: opening 사진/서명 next can link to it.
+        if (deliveryPage) {
+            long uptime = SystemClock.elapsedRealtime();
+            photoCompletion.remember(serverWatch.settledFrame(uptime),uptime);
+        }
         if (!serverWatchFollowup) resetServerWatch();
         service.cancelDeliveryTimeout(serverResultRead);
         addedParcelWatch.reset();

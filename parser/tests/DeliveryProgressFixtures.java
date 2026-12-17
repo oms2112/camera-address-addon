@@ -19,6 +19,7 @@ public final class DeliveryProgressFixtures {
     public static void main(String[] args) throws Exception {
         extraction();
         bannerRowsLeadWithTheCurrentZone();
+        lastStillReadingLinksAPhotoOpenedLater();
         crowdedDeliveryScreen();
         clippedSiblingCardDoesNotDropVisibleCards();
         flatCardBandAndLoading();
@@ -3041,6 +3042,27 @@ public final class DeliveryProgressFixtures {
                 && bannerRow("e",0,false,36,36,false,true).rowStatus().equals("완료 · 36 / 36건 완료 · 기사 확인")
                 && bannerRow("f",8,true,null,0,false,false).rowStatus().equals("남은 8건"),
                 "banner rows lead with what is left and leave 마지막 확인 to dimming");
+    }
+
+    /** Reads stop while the list sits still: the reading kept when the screen is left links the photo that follows. */
+    private static void lastStillReadingLinksAPhotoOpenedLater() {
+        var server = new DeliveryProgress.ServerDeliveryWatch();
+        var before = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(1,33),B,z(27,27)),A,false);
+        var after = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(27,27)),B,true);
+        server.observe(before,1_000);
+        var stale = new DeliveryProgress.PhotoCompletionWatch();
+        stale.remember(server.settledFrame(1_000),1_000);
+        check(!stale.photoOpened(61_000),"a reading taken a minute before the photo is not linked by itself");
+        var photo = new DeliveryProgress.PhotoCompletionWatch();
+        var kept = server.settledFrame(60_800);
+        photo.remember(kept,60_800);
+        check(kept != null && photo.photoOpened(61_000),"the last still reading, handed over as the screen is left, links the photo");
+        check(photo.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,70_000),"the server notice on the photo screen joins it");
+        photo.observe(after,72_000);
+        photo.observe(after,72_400);
+        var delivered = photo.observe(after,72_800);
+        check(delivered != null && delivered.key().equals(A) && delivered.before() == 1,
+                "the vanished last card is confirmed once from the photo, notice and return");
     }
 
     private static void tracking() {
