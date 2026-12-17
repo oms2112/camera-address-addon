@@ -18,6 +18,7 @@ public final class DeliveryProgressFixtures {
 
     public static void main(String[] args) throws Exception {
         extraction();
+        bannerRowsLeadWithTheCurrentZone();
         crowdedDeliveryScreen();
         clippedSiblingCardDoesNotDropVisibleCards();
         flatCardBandAndLoading();
@@ -3008,6 +3009,35 @@ public final class DeliveryProgressFixtures {
                 text("금일 배송출발 전송 누계 120건",10,50,250,80),
                 text("금일 건별 확인 · 배송출발 미전송 상태로 완료 2건",12,100,300,135)));
         check(e.departed() == 120 && e.matchedWithoutDeparture() == 2, "strict day-total and verified item aggregate");
+    }
+
+    private static DeliveryProgressText.ZoneRow bannerRow(String key,int remaining,boolean lastKnown,Integer total,
+                                                         long completed,boolean done,boolean driver) {
+        return new DeliveryProgressText.ZoneRow(key,key,remaining,false,lastKnown,false,driver,false,false,total,completed,
+                done,0,false);
+    }
+
+    private static void bannerRowsLeadWithTheCurrentZone() {
+        var finished = bannerRow("a",0,false,33,33,true,false);
+        var untouched = bannerRow("b",27,false,27,0,false,false);
+        var started = bannerRow("c",10,true,12,2,false,false);
+        var later = bannerRow("d",36,true,36,0,false,false);
+        var rows = java.util.List.of(finished,untouched,started,later);
+        check("c".equals(DeliveryProgressText.currentZone(rows))
+                && DeliveryProgressText.bannerRows(rows).equals(java.util.List.of(started,untouched,later,finished)),
+                "banner puts the started zone first, the zones left next and finished zones last");
+        var fresh = java.util.List.of(finished,untouched,later);
+        check("b".equals(DeliveryProgressText.currentZone(fresh))
+                && DeliveryProgressText.bannerRows(fresh).equals(java.util.List.of(untouched,later,finished)),
+                "before any delivery the first zone left in card order is current");
+        check(DeliveryProgressText.currentZone(java.util.List.of(finished)) == null, "no current zone once all are finished");
+        check(untouched.rowStatus().equals("남은 27건 · 0 / 27건 완료")
+                && started.rowStatus().equals("남은 10건 · 2 / 12건 완료")
+                && !started.rowStatus().contains("마지막 확인")
+                && finished.rowStatus().equals("완료 · 33 / 33건 완료")
+                && bannerRow("e",0,false,36,36,false,true).rowStatus().equals("완료 · 36 / 36건 완료 · 기사 확인")
+                && bannerRow("f",8,true,null,0,false,false).rowStatus().equals("남은 8건"),
+                "banner rows lead with what is left and leave 마지막 확인 to dimming");
     }
 
     private static void tracking() {

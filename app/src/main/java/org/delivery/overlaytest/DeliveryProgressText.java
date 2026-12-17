@@ -49,6 +49,38 @@ final class DeliveryProgressText {
             if (routeTotal-remaining != completed) progress += " · 잔여 감소 " + orders(routeTotal-remaining);
             return reviewDeferred ? progress + "\n구역 판독 대기" : progress;
         }
+        boolean finished() { return routeDone || driverConfirmed || serverConfirmed; }
+        boolean started() { return !finished() && remaining > 0 && completed > 0; }
+        /** Banner row: what is left comes first. A zone off screen is dimmed instead of labelled 마지막 확인. */
+        String rowStatus() {
+            if (additionalReview > 0) return "남은 " + orders(remaining) + " · 배송/취소 확인 필요";
+            boolean counted = routeTotal != null && remaining <= routeTotal && completed <= routeTotal;
+            if (finished()) return "완료" + (counted ? " · " + completionCount(completed,routeTotal) : "")
+                    + (driverConfirmed ? " · 기사 확인" : serverConfirmed ? " · 서버 전송 확인" : "");
+            String text = "남은 " + orders(remaining);
+            if (counted) {
+                text += " · " + completionCount(completed,routeTotal);
+                if (routeTotal-remaining != completed) text += " · 잔여 감소 " + orders(routeTotal-remaining);
+            } else if (completed > 0) text += " · " + orders(completed) + " 완료 기록";
+            return reviewDeferred ? text + "\n구역 판독 대기" : text;
+        }
+    }
+
+    /** The zone being worked: the first one already started, otherwise the first one left, in card order. */
+    static String currentZone(List<ZoneRow> rows) {
+        for (var row : rows) if (row.started()) return row.key();
+        for (var row : rows) if (!row.finished() && row.remaining() > 0) return row.key();
+        return null;
+    }
+
+    /** Banner order: the current zone, the other zones left in card order, then finished zones. */
+    static List<ZoneRow> bannerRows(List<ZoneRow> rows) {
+        String current = currentZone(rows);
+        var ordered = new ArrayList<ZoneRow>(rows.size());
+        for (var row : rows) if (row.key().equals(current)) ordered.add(row);
+        for (var row : rows) if (!row.key().equals(current) && !row.finished()) ordered.add(row);
+        for (var row : rows) if (!row.key().equals(current) && row.finished()) ordered.add(row);
+        return ordered;
     }
     record Panel(String percent,Double fraction,String headline,String speed,String detail,String scope,boolean complete) {}
     record Overview(LocalDate date,String amount,String coverage,String stats,String eta,List<ZoneRow> rows,Panel panel) {}
