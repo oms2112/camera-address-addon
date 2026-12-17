@@ -496,7 +496,10 @@ final class DeliveryProgressBanner {
             speed.setVisibility(panel == null ? View.GONE : View.VISIBLE);
             detail.setVisibility(panel == null ? View.GONE : View.VISIBLE);
             scope.setVisibility(panel == null || panel.scope().isEmpty() ? View.GONE : View.VISIBLE);
-            boolean showRows = !done && (!outside || overview != null && !overview.rows().isEmpty());
+            // A finished day keeps its zone list, so the driver can still see each zone's final count.
+            if (done && menuOpened && !manualBrowsing) { menuOpened = false; rendered = null; }
+            boolean hasZones = overview != null && !overview.rows().isEmpty();
+            boolean showRows = done ? hasZones : !outside || hasZones;
             int inner = Math.max(1,width-dp(22));
             if (showRows) renderRows(inner);
             int rowHeight = 0;
