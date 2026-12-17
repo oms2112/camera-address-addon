@@ -1039,13 +1039,12 @@ public final class DeliveryService extends AccessibilityService {
 
         List<Address> session = cameraAddresses;
         List<Address> addresses = BannerAddresses.unique(session);
-        if (!postal && addresses.stream().noneMatch(address -> address.source() == Address.Source.FULL_ADDRESS)) return;
+        if (!postal && addresses.stream().noneMatch(this::mayBeJoined)) return;
         addressSearch.execute(() -> {
             Map<Address, PostalAddressDisplay.CameraLine> lines = new HashMap<>();
             for (Address address : addresses) {
                 if (address.lookupAddress().isEmpty()) continue;
-                var line = address.source() == Address.Source.FULL_ADDRESS
-                        ? joinedParcelLine(region, mode, postal, address.lookupAddress()) : null;
+                var line = mayBeJoined(address) ? joinedAddressLine(region, mode, postal, address.lookupAddress()) : null;
                 if (line == null && postal) {
                     var match = OfflineAddressDb.lookup(this, region, address.lookupAddress());
                     if (match != null) line = mode.cameraLine(address, match.road(), match.parcel());
@@ -1062,9 +1061,20 @@ public final class DeliveryService extends AccessibilityService {
         });
     }
 
-    private PostalAddressDisplay.CameraLine joinedParcelLine(int region, PostalAddressDisplay mode,
-                                                            boolean postal, String raw) {
-        var joined = OfflineAddressDb.joinedParcel(this, region, raw);
+    /** An unregistered address shown as written, whose 동 number may be glued to the lot or building number. */
+    private boolean mayBeJoined(Address address) {
+        return !address.registered() && address.businessName().isEmpty()
+                && (address.source() == Address.Source.FULL_ADDRESS || !address.displayAddress().isEmpty())
+                && !PostalAddressDisplay.joinedAddresses(address.lookupAddress()).isEmpty();
+    }
+
+    /**
+     * Rewrites an address whose glued digits the address DB splits one way only: the 동·호 large with the
+     * chosen lot or road address beneath when that display is set, else the whole line as written but spaced.
+     */
+    private PostalAddressDisplay.CameraLine joinedAddressLine(int region, PostalAddressDisplay mode,
+                                                             boolean postal, String raw) {
+        var joined = OfflineAddressDb.joinedAddress(this, region, raw);
         if (joined == null) return null;
         if (postal) {
             var match = OfflineAddressDb.lookup(this, region, joined.text());
@@ -1074,7 +1084,7 @@ public final class DeliveryService extends AccessibilityService {
                 return new PostalAddressDisplay.CameraLine(line.detail(), line.postal(), true);
             }
         }
-        return new PostalAddressDisplay.CameraLine(joined.detail(), "(" + joined.parcel() + ")", true);
+        return new PostalAddressDisplay.CameraLine(joined.text(), "", false);
     }
 
     private boolean standbyWanted() {
@@ -1284,7 +1294,7 @@ public final class DeliveryService extends AccessibilityService {
             var postalLine = cameraPostalLines.get(address);
             int unitStart = text.length();
             boolean postalOnly = postalLine != null && postalLine.detail().isEmpty();
-            String unitText = address.source() == Address.Source.FULL_ADDRESS
+            String unitText = fullAddress || address.source() == Address.Source.FULL_ADDRESS
                     ? PostalAddressDisplay.readable(address.bannerUnit()) : address.bannerUnit();
             text.append(postalLine == null ? unitText : postalOnly ? postalLine.postal() : postalLine.detail());
             text.setSpan(new StyleSpan(Typeface.BOLD), unitStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1307,7 +1317,7 @@ public final class DeliveryService extends AccessibilityService {
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 text.setSpan(new StyleSpan(Typeface.BOLD), noticeStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
-            if (postalLine != null && !postalOnly) {
+            if (postalLine != null && !postalOnly && !postalLine.postal().isEmpty()) {
                 text.append('\n');
                 int postalStart = text.length();
                 text.append(postalLine.postal());

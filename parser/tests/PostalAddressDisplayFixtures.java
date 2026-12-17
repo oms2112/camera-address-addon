@@ -35,16 +35,39 @@ public final class PostalAddressDisplayFixtures {
         equal(Address.Source.FULL_ADDRESS, joined.source());
         equal("가온동 1010-1203동", readable(joined.bannerUnit()));
         equal(List.of(
-                new JoinedParcel("가온동1010-1", "가온동 1010-1", "가온동 1010-1 203동", "203동"),
-                new JoinedParcel("가온동1010-120", "가온동 1010-120", "가온동 1010-120 3동", "3동")),
-                joinedParcels(joined.lookupAddress()));
-        var splitLot = new Address("", joinedParcels(joined.lookupAddress()).get(0).text(), Address.Source.FULL_ADDRESS);
+                new JoinedAddress(false, "가온동1010-1", "가온동 1010-1", "가온동 1010-1 203동", "203동"),
+                new JoinedAddress(false, "가온동1010-120", "가온동 1010-120", "가온동 1010-120 3동", "3동")),
+                joinedAddresses(joined.lookupAddress()));
+        var splitLot = new Address("", joinedAddresses(joined.lookupAddress()).get(0).text(), Address.Source.FULL_ADDRESS);
         equal(new CameraLine("203동", "(가온동 1010-1번지)"), PARCEL.cameraLine(splitLot, road, parcel));
         equal(List.of("경기도 시흥시 가온동 1010-1 203동 1104호", "경기도 시흥시 가온동 1010-120 3동 1104호"),
-                joinedParcels("경기도 시흥시 가온동1010-1203동1104호").stream().map(JoinedParcel::text).toList());
-        equal(List.of(), joinedParcels("가온동 1010-1 203동"));
-        equal(List.of(), joinedParcels("가온동1010 203동"));
-        equal(List.of(), joinedParcels("가온동1010-1203"));
+                joinedAddresses("경기도 시흥시 가온동1010-1203동1104호").stream().map(JoinedAddress::text).toList());
+        equal(List.of(), joinedAddresses("가온동 1010-1 203동"));
+        equal(List.of(), joinedAddresses("가온동1010 203동"));
+        equal(List.of(), joinedAddresses("가온동1010-1203"));
+
+        String gluedRoad = "가온중앙로14번길87209동1502 호";
+        var roadAddress = SelectedAddresses.read(List.of("주소 " + gluedRoad)).get(0);
+        equal("209동 1502호", roadAddress.unit());
+        equal(gluedRoad, roadAddress.lookupAddress());
+        equal(List.of(
+                new JoinedAddress(true, "가온중앙로14번길8", "가온중앙로14번길 8", "가온중앙로14번길 8 7209동 1502호", "7209동 1502호"),
+                new JoinedAddress(true, "가온중앙로14번길87", "가온중앙로14번길 87", "가온중앙로14번길 87 209동 1502호", "209동 1502호"),
+                new JoinedAddress(true, "가온중앙로14번길8720", "가온중앙로14번길 8720", "가온중앙로14번길 8720 9동 1502호", "9동 1502호")),
+                joinedAddresses(gluedRoad));
+        var splitRoad = new Address("", joinedAddresses(gluedRoad).get(1).text(), Address.Source.FULL_ADDRESS);
+        equal(new CameraLine("209동 1502호", "(가온중앙로14번길 87)"), ROAD.cameraLine(splitRoad, road, parcel));
+        equal(new CameraLine("209동 1502호", "(가온동 1010-1번지)"), PARCEL.cameraLine(splitRoad, road, parcel));
+        equal(List.of("가온중앙로14번길 87 1203동", "가온중앙로14번길 871 203동", "가온중앙로14번길 87120 3동"),
+                joinedAddresses("가온중앙로14번길871203동").stream().map(JoinedAddress::text).toList());
+        var roadCandidates = joinedAddresses(gluedRoad);
+        equal(roadCandidates.get(1), chooseJoined(List.of(roadCandidates.get(0), roadCandidates.get(1))));
+        equal(roadCandidates.get(0), chooseJoined(List.of(roadCandidates.get(0))));
+        equal(null, chooseJoined(List.of(roadCandidates.get(1), roadCandidates.get(2))));
+        equal(null, chooseJoined(List.of()));
+        equal(List.of(), joinedAddresses("가온중앙로14번길 87 209동 1502호"));
+        equal(List.of(), joinedAddresses("가온중앙로14번길87"));
+        equal("가온중앙로14번길87209동1502 호", readable(gluedRoad));
         equal("203동 1104호", readable("203동 1104호"));
         System.out.println("Postal address camera/scan modes, aliases, details and fallback passed");
     }

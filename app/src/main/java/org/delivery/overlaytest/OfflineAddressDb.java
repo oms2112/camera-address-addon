@@ -7,6 +7,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
@@ -108,24 +110,23 @@ final class OfflineAddressDb {
     }
 
     /**
-     * Picks the one reading of a lot glued to its building number whose lot exists in the address DB,
-     * or null when none or more than one does.
+     * Picks the one reading of a lot or building number glued to the 동 number whose address exists in
+     * the address DB, or null when none does or the choice stays open.
      */
-    static PostalAddressDisplay.JoinedParcel joinedParcel(Context context, int region, String raw) {
-        var candidates = PostalAddressDisplay.joinedParcels(raw);
+    static PostalAddressDisplay.JoinedAddress joinedAddress(Context context, int region, String raw) {
+        var candidates = PostalAddressDisplay.joinedAddresses(raw);
         if (candidates.isEmpty() || !ready(context, region)) return null;
         try (var db = SQLiteDatabase.openDatabase(file(context, region).toString(), null,
                 SQLiteDatabase.OPEN_READONLY)) {
-            PostalAddressDisplay.JoinedParcel found = null;
+            List<PostalAddressDisplay.JoinedAddress> found = new ArrayList<>();
             for (var candidate : candidates) {
-                try (var rows = db.rawQuery("SELECT 1 FROM address WHERE parcel_key=? LIMIT 1",
-                        new String[]{candidate.parcelKey()})) {
-                    if (!rows.moveToFirst()) continue;
+                String query = candidate.road() ? "SELECT 1 FROM address WHERE road_key=? LIMIT 1"
+                        : "SELECT 1 FROM address WHERE parcel_key=? LIMIT 1";
+                try (var rows = db.rawQuery(query, new String[]{candidate.key()})) {
+                    if (rows.moveToFirst()) found.add(candidate);
                 }
-                if (found != null) return null;
-                found = candidate;
             }
-            return found;
+            return PostalAddressDisplay.chooseJoined(found);
         } catch (RuntimeException unreadable) {
             return null;
         }

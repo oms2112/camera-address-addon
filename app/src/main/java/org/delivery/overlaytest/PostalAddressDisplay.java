@@ -22,40 +22,71 @@ enum PostalAddressDisplay {
             "^(?:[가-힣]+(?:특별자치시|특별자치도|특별시|광역시)|경기도|강원도|충청북도|충청남도"
                     + "|전라북도|전라남도|경상북도|경상남도|제주도)\\s+(?:[가-힣]+[시군구]\\s+)*");
     private static final Pattern PARENTHETICAL = Pattern.compile("[（(]([^()（）]+)[）)]");
-    private static final Pattern JOINED_PARCEL = Pattern.compile(
-            "^((?:[가-힣]+[시도군구읍면]\\s+)*)([가-힣0-9]*[가-힣][동리가])\\s*([1-9][0-9]{0,4})\\s*-\\s*([1-9][0-9]{1,8})\\s*동(?![가-힣])\\s*(.*)$");
+    private static final String JOINED_AREA = "^((?:[가-힣]+[시도군구읍면]\\s+)*)";
+    private static final String JOINED_UNIT = "\\s*동(?![가-힣])\\s*(.*)$";
+    private static final Pattern JOINED_PARCEL = Pattern.compile(JOINED_AREA
+            + "([가-힣0-9]*[가-힣][동리가])\\s*([1-9][0-9]{0,4})\\s*-\\s*([1-9][0-9]{1,8})" + JOINED_UNIT);
+    private static final Pattern JOINED_ROAD = Pattern.compile(JOINED_AREA
+            + "([가-힣A-Za-z0-9]*[가-힣](?:대로|번길|로|길))\\s*()([1-9][0-9]{1,8})" + JOINED_UNIT);
     private static final Pattern PLACE_NUMBER = Pattern.compile("(?<=[가-힣][가-힣][동리가])(?=[0-9])");
+    private static final Pattern SPACED_ROOM = Pattern.compile("([0-9])\\s+호");
 
     record CameraLine(String detail, String postal, boolean unit) {
         CameraLine(String detail, String postal) { this(detail, postal, false); }
     }
 
-    /** One way to read a lot number written against its building number, as in 가온동1010-1203동. */
-    record JoinedParcel(String parcelKey, String parcel, String text, String detail) {}
+    /**
+     * One way to read a lot or building number written against the 동 number, as in
+     * 가온동1010-1203동 or 가온중앙로14번길87209동1502호. {@code key} is the lot or road address
+     * without spaces, as the address DB keys it.
+     */
+    record JoinedAddress(boolean road, String key, String address, String text, String detail) {}
 
     /**
-     * Lists the ways the digits after the hyphen can be shared between the sub-lot and the building
-     * number. Only a lookup of the lot in the address DB may choose one; the caller keeps the original
-     * text unless exactly one candidate lot exists.
+     * Lists the ways the glued digits can be shared between the lot or building number and the 동
+     * number. Only a lookup of the address in the address DB may choose one; the caller keeps the
+     * original reading unless exactly one candidate exists.
      */
-    static List<JoinedParcel> joinedParcels(String raw) {
-        List<JoinedParcel> candidates = new ArrayList<>();
-        Matcher match = JOINED_PARCEL.matcher(raw.replace('\u00a0', ' ').replaceAll("\\s+", " ").trim());
-        if (!match.matches()) return candidates;
+    static List<JoinedAddress> joinedAddresses(String raw) {
+        List<JoinedAddress> candidates = new ArrayList<>();
+        String line = raw.replace('\u00a0', ' ').replaceAll("\\s+", " ").trim();
+        Matcher match = JOINED_PARCEL.matcher(line);
+        boolean road = false;
+        if (!match.matches()) {
+            match = JOINED_ROAD.matcher(line);
+            if (!match.matches()) return candidates;
+            road = true;
+        }
         String area = match.group(1);
         String place = match.group(2);
         String lot = match.group(3);
         String digits = match.group(4);
-        String rest = match.group(5).trim();
+        String rest = SPACED_ROOM.matcher(match.group(5).trim()).replaceAll("$1호");
         for (int split = 1; split < digits.length(); split++) {
-            String sub = digits.substring(0, split);
+            String number = digits.substring(0, split);
             String building = digits.substring(split);
-            if (building.startsWith("0") || building.length() > 4 || sub.length() > 5) continue;
-            String parcel = place + " " + lot + "-" + sub;
+            if (building.startsWith("0") || building.length() > 4 || number.length() > 5) continue;
+            String address = road ? place + " " + number : place + " " + lot + "-" + number;
             String detail = building + "동" + (rest.isEmpty() ? "" : " " + rest);
-            candidates.add(new JoinedParcel(place + lot + "-" + sub, parcel, area + parcel + " " + detail, detail));
+            candidates.add(new JoinedAddress(road, address.replace(" ", ""), address,
+                    area + address + " " + detail, detail));
         }
         return candidates;
+    }
+
+    /**
+     * Chooses among the readings whose address exists: the only one, or else the only one whose 동
+     * number has at most three digits, since four-digit 동 numbers are rare. Null leaves the line as written.
+     */
+    static JoinedAddress chooseJoined(List<JoinedAddress> existing) {
+        if (existing.size() == 1) return existing.get(0);
+        JoinedAddress chosen = null;
+        for (var candidate : existing) {
+            if (candidate.detail().indexOf('동') > 3) continue;
+            if (chosen != null) return null;
+            chosen = candidate;
+        }
+        return chosen;
     }
 
     /** Separates a place name from the lot number glued to it, for a full address shown as it is. */
