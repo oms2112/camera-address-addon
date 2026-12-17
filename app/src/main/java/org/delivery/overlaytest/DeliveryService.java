@@ -1034,17 +1034,22 @@ public final class DeliveryService extends AccessibilityService {
         String preference = settings.getString(PostalAddressDisplay.CAMERA, "");
         var mode = PostalAddressDisplay.read(preference, PostalAddressDisplay.ORIGINAL);
         int region = settings.getInt(OfflineAddressDb.REGION, -1);
-        if (mode == PostalAddressDisplay.ORIGINAL || !OfflineAddressDb.ready(this, region)) return;
+        if (!OfflineAddressDb.ready(this, region)) return;
+        boolean postal = mode == PostalAddressDisplay.PARCEL || mode == PostalAddressDisplay.ROAD;
 
         List<Address> session = cameraAddresses;
         List<Address> addresses = BannerAddresses.unique(session);
+        if (!postal && addresses.stream().noneMatch(address -> address.source() == Address.Source.FULL_ADDRESS)) return;
         addressSearch.execute(() -> {
             Map<Address, PostalAddressDisplay.CameraLine> lines = new HashMap<>();
             for (Address address : addresses) {
                 if (address.lookupAddress().isEmpty()) continue;
-                var match = OfflineAddressDb.lookup(this, region, address.lookupAddress());
-                if (match == null) continue;
-                var line = mode.cameraLine(address, match.road(), match.parcel());
+                var line = address.source() == Address.Source.FULL_ADDRESS
+                        ? joinedParcelLine(region, mode, postal, address.lookupAddress()) : null;
+                if (line == null && postal) {
+                    var match = OfflineAddressDb.lookup(this, region, address.lookupAddress());
+                    if (match != null) line = mode.cameraLine(address, match.road(), match.parcel());
+                }
                 if (line != null) lines.put(address, line);
             }
             handler.post(() -> {
@@ -1055,6 +1060,21 @@ public final class DeliveryService extends AccessibilityService {
                 fitCameraBanner(overlay, addresses);
             });
         });
+    }
+
+    private PostalAddressDisplay.CameraLine joinedParcelLine(int region, PostalAddressDisplay mode,
+                                                            boolean postal, String raw) {
+        var joined = OfflineAddressDb.joinedParcel(this, region, raw);
+        if (joined == null) return null;
+        if (postal) {
+            var match = OfflineAddressDb.lookup(this, region, joined.text());
+            var line = match == null ? null : mode.cameraLine(
+                    new Address("", joined.text(), Address.Source.FULL_ADDRESS), match.road(), match.parcel());
+            if (line != null && !line.detail().isEmpty()) {
+                return new PostalAddressDisplay.CameraLine(line.detail(), line.postal(), true);
+            }
+        }
+        return new PostalAddressDisplay.CameraLine(joined.detail(), "(" + joined.parcel() + ")", true);
     }
 
     private boolean standbyWanted() {
@@ -1264,9 +1284,12 @@ public final class DeliveryService extends AccessibilityService {
             var postalLine = cameraPostalLines.get(address);
             int unitStart = text.length();
             boolean postalOnly = postalLine != null && postalLine.detail().isEmpty();
-            text.append(postalLine == null ? address.bannerUnit() : postalOnly ? postalLine.postal() : postalLine.detail());
+            String unitText = address.source() == Address.Source.FULL_ADDRESS
+                    ? PostalAddressDisplay.readable(address.bannerUnit()) : address.bannerUnit();
+            text.append(postalLine == null ? unitText : postalOnly ? postalLine.postal() : postalLine.detail());
             text.setSpan(new StyleSpan(Typeface.BOLD), unitStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (fullAddress || address.source() == Address.Source.FULL_ADDRESS) {
+            if ((fullAddress || address.source() == Address.Source.FULL_ADDRESS)
+                    && (postalLine == null || !postalLine.unit())) {
                 text.setSpan(new RelativeSizeSpan(0.74f), unitStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             if (cameraAddresses.size() > 1) {

@@ -107,6 +107,30 @@ final class OfflineAddressDb {
         }
     }
 
+    /**
+     * Picks the one reading of a lot glued to its building number whose lot exists in the address DB,
+     * or null when none or more than one does.
+     */
+    static PostalAddressDisplay.JoinedParcel joinedParcel(Context context, int region, String raw) {
+        var candidates = PostalAddressDisplay.joinedParcels(raw);
+        if (candidates.isEmpty() || !ready(context, region)) return null;
+        try (var db = SQLiteDatabase.openDatabase(file(context, region).toString(), null,
+                SQLiteDatabase.OPEN_READONLY)) {
+            PostalAddressDisplay.JoinedParcel found = null;
+            for (var candidate : candidates) {
+                try (var rows = db.rawQuery("SELECT 1 FROM address WHERE parcel_key=? LIMIT 1",
+                        new String[]{candidate.parcelKey()})) {
+                    if (!rows.moveToFirst()) continue;
+                }
+                if (found != null) return null;
+                found = candidate;
+            }
+            return found;
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+    }
+
     private static String compact(String value) {
         return value.replaceAll("\\s+", "");
     }

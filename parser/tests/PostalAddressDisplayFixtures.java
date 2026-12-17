@@ -31,6 +31,21 @@ public final class PostalAddressDisplayFixtures {
         equal("경기도 시흥시 새봄로 999 501호", unknown.bannerUnit());
         var lot = SelectedAddresses.read(List.of("주소 " + parcel + "번지 별관 2층")).get(0);
         equal(new CameraLine("별관 2층", "(가온중앙로14번길 87)"), ROAD.cameraLine(lot, road, parcel));
+        var joined = SelectedAddresses.read(List.of("주소 가온동1010-1203동")).get(0);
+        equal(Address.Source.FULL_ADDRESS, joined.source());
+        equal("가온동 1010-1203동", readable(joined.bannerUnit()));
+        equal(List.of(
+                new JoinedParcel("가온동1010-1", "가온동 1010-1", "가온동 1010-1 203동", "203동"),
+                new JoinedParcel("가온동1010-120", "가온동 1010-120", "가온동 1010-120 3동", "3동")),
+                joinedParcels(joined.lookupAddress()));
+        var splitLot = new Address("", joinedParcels(joined.lookupAddress()).get(0).text(), Address.Source.FULL_ADDRESS);
+        equal(new CameraLine("203동", "(가온동 1010-1번지)"), PARCEL.cameraLine(splitLot, road, parcel));
+        equal(List.of("경기도 시흥시 가온동 1010-1 203동 1104호", "경기도 시흥시 가온동 1010-120 3동 1104호"),
+                joinedParcels("경기도 시흥시 가온동1010-1203동1104호").stream().map(JoinedParcel::text).toList());
+        equal(List.of(), joinedParcels("가온동 1010-1 203동"));
+        equal(List.of(), joinedParcels("가온동1010 203동"));
+        equal(List.of(), joinedParcels("가온동1010-1203"));
+        equal("203동 1104호", readable("203동 1104호"));
         System.out.println("Postal address camera/scan modes, aliases, details and fallback passed");
     }
 
