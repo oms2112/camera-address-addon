@@ -91,7 +91,7 @@ public final class OnlineAdminActivity extends Activity {
         layout.setPadding(dp(16),dp(20),dp(16),dp(20));
         scroll.addView(layout);
         setContentView(scroll);
-        header = ui.header(layout,"롯데택배 플러스 관리자");
+        header = ui.header(layout,"SM비서 관리자");
         if (client != null) header.addView(ui.link("로그아웃",MUTED,view -> logout(view,client)));
         status = text(layout,"",14,MUTED);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);

@@ -189,10 +189,10 @@ class Preview:
         return self.image.crop((0,0,W*2,round((y+13)*2)))
 
     def main(self):
-        y = self.banner("롯데택배 플러스")
+        y = self.banner("SM비서")
         self.rect(16,y,W-32,91,INK)
         self.text(30,y+15,W-60,"서비스 상태",15,True,WHITE)
-        self.text(30,y+47,W-60,"롯데택배 플러스 켜짐",18,True,WHITE)
+        self.text(30,y+47,W-60,"SM비서 켜짐",18,True,WHITE)
         y += 104
         self.rect(16,y,W-32,186,WHITE,OUTLINE)
         self.text(28,y+12,W-56,"배송 관리",18,True)

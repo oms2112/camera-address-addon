@@ -134,7 +134,7 @@ public final class DeliveryProgressActivity extends Activity {
     private void confirmDelete(LocalDate date) {
         boolean today = date.equals(DeliveryProgress.date(System.currentTimeMillis()));
         new AlertDialog.Builder(this).setTitle(date + " 배송 기록을 삭제할까요?")
-                .setMessage("이날 롯데택배 플러스 기록만 지웁니다. 스마일마스터 내역과 다른 날짜는 그대로예요."
+                .setMessage("이날 SM비서 기록만 지웁니다. 스마일마스터 내역과 다른 날짜는 그대로예요."
                         + (today ? "\n\n오늘 진행 중인 측정도 초기화돼요. 다시 측정하면 그때부터 부분 기록으로 남습니다." : ""))
                 .setNegativeButton("취소",null).setPositiveButton("삭제",(dialog,which) -> {
                     long now = System.currentTimeMillis();

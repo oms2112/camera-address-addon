@@ -819,7 +819,7 @@ public final class MainActivity extends Activity {
         var profile = TrialAccess.profile(this);
         if (profile == null) return;
         var clip = android.content.ClipData.newPlainText("이용 기간 연장 요청",
-                "롯데택배 플러스 이용 기간 연장 부탁드립니다.\n등록 이름: "+profile.name()+"\n사용자 번호: "+profile.number());
+                "SM비서 이용 기간 연장 부탁드립니다.\n등록 이름: "+profile.name()+"\n사용자 번호: "+profile.number());
         if (Build.VERSION.SDK_INT >= 33) {
             var extras = new android.os.PersistableBundle();
             extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE,true);
@@ -994,13 +994,13 @@ public final class MainActivity extends Activity {
         } else if (!desired) {
             detail.setVisibility(View.GONE);
         } else if (!accessibilityEnabled()) {
-            detail.setText("갤럭시 접근성 설정에서 롯데택배 플러스를 허용해 주세요.");
+            detail.setText("갤럭시 접근성 설정에서 SM비서를 허용해 주세요.");
             setup.setText("접근성 설정 열기");
             setup.setVisibility(View.VISIBLE);
         } else if (!running) {
             detail.setText("접근성 서비스 연결을 기다리는 중입니다.");
         } else if (!AddonState.canNotify(this)) {
-            detail.setText("롯데택배 플러스가 작동 중입니다. 상태 표시줄 아이콘을 보려면 알림을 허용해 주세요.");
+            detail.setText("SM비서가 작동 중입니다. 상태 표시줄 아이콘을 보려면 알림을 허용해 주세요.");
             setup.setText("알림 설정 열기");
             setup.setVisibility(View.VISIBLE);
         } else {

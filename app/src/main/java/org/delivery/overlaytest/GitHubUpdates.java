@@ -56,7 +56,7 @@ final class GitHubUpdates {
             connection = (HttpURLConnection) new URL("https://api.github.com/repos/" + REPO + "/releases/latest").openConnection();
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept", "application/vnd.github+json");
-            connection.setRequestProperty("User-Agent", "LotteDeliveryPlus");
+            connection.setRequestProperty("User-Agent", "SMBiseo");
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(5000);
             if (connection.getResponseCode() != 200) return;
@@ -135,7 +135,7 @@ final class GitHubUpdates {
                     .setMimeType("application/vnd.android.package-archive")
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                     .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS,
-                            "LotteDeliveryPlus-" + tag + "-" + System.currentTimeMillis() + ".apk");
+                            "SMBiseo-" + tag + "-" + System.currentTimeMillis() + ".apk");
             long id = activity.getSystemService(DownloadManager.class).enqueue(request);
             AddonState.preferences(activity).edit().putLong(DOWNLOAD_ID, id).apply();
             askedForPermission = false;
@@ -207,7 +207,7 @@ final class GitHubUpdates {
             }
             askedForPermission = true;
             new AlertDialog.Builder(activity).setTitle("업데이트 설치 허용")
-                    .setMessage("설정에서 롯데택배 플러스의 앱 설치를 허용하면 설치 확인 화면이 열려요.")
+                    .setMessage("설정에서 SM비서의 앱 설치를 허용하면 설치 확인 화면이 열려요.")
                     .setNegativeButton("나중에", (dialog, action) -> forgetDownload())
                     .setOnCancelListener(dialog -> forgetDownload())
                     .setPositiveButton("설정 열기", (dialog, action) -> {

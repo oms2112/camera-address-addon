@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:allowBackup="false" android:usesCleartextTraffic="false"
-        android:label="롯데택배 플러스 관리자"
+        android:label="SM비서 관리자"
         android:theme="@style/AdminTheme">
         <activity android:name=".OnlineAdminActivity" android:exported="true">
             <intent-filter>

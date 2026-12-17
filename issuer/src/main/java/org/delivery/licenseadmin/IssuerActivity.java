@@ -62,7 +62,7 @@ public final class IssuerActivity extends Activity {
         scroll.addView(page);
         setContentView(scroll);
 
-        ui.header(page, "롯데택배 플러스 관리자");
+        ui.header(page, "SM비서 관리자");
         ui.tabs(page, false, this::finish, () -> {});
 
         LinearLayout form = ui.card(page);
