@@ -184,6 +184,7 @@ final class DeliveryProgressController {
         if (overview != null) for (var row : overview.rows()) if (row.hasReviewAction()) reviewRows.put(row.key(),row);
         lastReviewRows = reviewRows;
         banner.show(text,viewport,reading.headerBottom(),reading.controlsTop(),overview);
+        deliveryShownAt = SystemClock.elapsedRealtime();
     }
 
     void requestRefresh() {
@@ -547,11 +548,22 @@ final class DeliveryProgressController {
         showOutside();
     }
 
+    /** A read of the same driver window that misses the 배달완료 heading, as while its list scrolls.
+     * Keep the banner in place briefly; switch to the outside banner only if the screen is not confirmed again. */
     private void deliveryHidden() {
-        deliveryHidden(currentWindow);
+        boolean shown = banner.showsDelivery();
+        clearVisit();
+        service.cancelDeliveryTimeout(confirmOutside);
+        if (shown) service.postDeliveryTimeout(confirmOutside,OUTSIDE_GRACE_MS);
+        else showOutside(currentWindow);
     }
 
+    private static final long OUTSIDE_GRACE_MS = 1_200;
+    private long deliveryShownAt = Long.MIN_VALUE / 2;
+    private final Runnable confirmOutside = () -> { if (!deliveryPage) showOutside(currentWindow); };
+
     private void deliveryHidden(int windowId) {
+        service.cancelDeliveryTimeout(confirmOutside);
         clearVisit();
         showOutside(windowId);
     }
@@ -1085,7 +1097,9 @@ final class DeliveryProgressController {
             if (!result.stable()) {
                 if (reading.cards().isEmpty()) {
                     if (reading.headerBottom() < 0 && day.savedCompletion(now) != null) showOutside();
-                    else if (reading.headerBottom() < 0) banner.hide();
+                    // A single unreadable frame (as while the list scrolls) keeps a delivery banner shown moments ago.
+                    else if (reading.headerBottom() < 0 && !(banner.showsDelivery() && uptime - deliveryShownAt < OUTSIDE_GRACE_MS))
+                        banner.hide();
                     else showTracked(DeliveryProgressText.unreadable(day.paused()),day,reading,viewport,
                             Map.of(),false,false,keys,canReviewLast,null,wholeRowForReview,now);
                 }
