@@ -198,7 +198,7 @@ final class DeliveryProgress {
         }
         record Result(String key,int before,int remaining,Notice notice) {}
         private record Transition(String key,int before,int remaining,boolean frontOnly) {}
-        private Frame pending, before;
+        private Frame pending, before, settled;
         private long pendingAt, beforeAt, toastAt;
         private Frame toastBaseline;
         private Notice toast;
@@ -237,9 +237,18 @@ final class DeliveryProgress {
         }
 
         void reset() {
-            pending = before = null;
+            pending = before = settled = null;
             change = null;
             clearNotice();
+        }
+
+        /** The last usable stable reading, kept through later partial frames (a screen changing over it)
+         * as long as no card it holds shows a different count. */
+        Frame lastSettled() { return settled; }
+
+        private static boolean partOf(Frame frame,Frame whole) {
+            for (var e : frame.cards().entrySet()) if (!e.getValue().equals(whole.cards().get(e.getKey()))) return false;
+            return true;
         }
 
         Frame settledFrame(long uptime) {
@@ -273,6 +282,7 @@ final class DeliveryProgress {
             }
             if (!frame.equals(pending)) {
                 if (change != null) clearNotice();
+                if (settled != null && !partOf(frame,settled)) settled = null;
                 pending = frame;
                 pendingAt = uptime;
                 change = transition(frame);
@@ -292,6 +302,7 @@ final class DeliveryProgress {
                     || frame.completeRow() && !frame.positive().isEmpty();
             before = usableBaseline ? frame : null;
             beforeAt = uptime;
+            if (usableBaseline) settled = frame;
             return null;
         }
 
@@ -385,6 +396,11 @@ final class DeliveryProgress {
             if (frame == null || active(uptime) && returnedAt < 0) return;
             candidate = frame;
             candidateAt = uptime;
+        }
+
+        /** Why a photo could not link, counts only: no kept reading, or how old it was. */
+        String baselineStatus(long uptime) {
+            return candidate == null ? "보관된 판독 없음" : "보관 판독 " + (uptime-candidateAt) / 100 / 10.0 + "초 전";
         }
 
         boolean photoOpened(long uptime) {

@@ -3053,8 +3053,12 @@ public final class DeliveryProgressFixtures {
         var stale = new DeliveryProgress.PhotoCompletionWatch();
         stale.remember(server.settledFrame(1_000),1_000);
         check(!stale.photoOpened(61_000),"a reading taken a minute before the photo is not linked by itself");
+        server.observe(before,1_400);
+        // The photo dialog opening over the list yields one partial frame just before the screen is left.
+        server.observe(new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(27,27)),null,false),60_700);
+        check(server.settledFrame(60_800) == null,"the partial frame is too new to be stable by itself");
         var photo = new DeliveryProgress.PhotoCompletionWatch();
-        var kept = server.settledFrame(60_800);
+        var kept = server.lastSettled();
         photo.remember(kept,60_800);
         check(kept != null && photo.photoOpened(61_000),"the last still reading, handed over as the screen is left, links the photo");
         check(photo.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,70_000),"the server notice on the photo screen joins it");
@@ -3063,6 +3067,11 @@ public final class DeliveryProgressFixtures {
         var delivered = photo.observe(after,72_800);
         check(delivered != null && delivered.key().equals(A) && delivered.before() == 1,
                 "the vanished last card is confirmed once from the photo, notice and return");
+        var changed = new DeliveryProgress.ServerDeliveryWatch();
+        changed.observe(before,1_000);
+        changed.observe(before,1_400);
+        changed.observe(new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(1,33),B,z(26,27)),A,false),60_700);
+        check(changed.lastSettled() == null,"a frame with a different count drops the kept reading");
     }
 
     private static void tracking() {

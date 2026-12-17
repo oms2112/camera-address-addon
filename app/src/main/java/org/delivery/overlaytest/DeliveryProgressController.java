@@ -381,10 +381,11 @@ final class DeliveryProgressController {
                 || !DeliveryProgress.date(System.currentTimeMillis()).equals(date)) return;
         followupScanWatch.reset();
         long uptime = SystemClock.elapsedRealtime();
+        String baseline = photoCompletion.baselineStatus(uptime);
         if (photoCompletion.photoOpened(uptime)) {
             completionDiagnostic("사진/서명 열림 · 이전 구역 판독 유지");
         } else if (!photoCompletion.active(uptime)) {
-            completionDiagnostic("사진/서명 열림 · 직전의 안정된 구역 판독 미확인");
+            completionDiagnostic("사진/서명 열림 · 직전의 안정된 구역 판독 미확인 · " + baseline);
         }
     }
 
@@ -601,7 +602,7 @@ final class DeliveryProgressController {
         // Hand it over as the screen is left, before the server watch is cleared: opening 사진/서명 next can link to it.
         if (deliveryPage) {
             long uptime = SystemClock.elapsedRealtime();
-            photoCompletion.remember(serverWatch.settledFrame(uptime),uptime);
+            photoCompletion.remember(serverWatch.lastSettled(),uptime);
         }
         if (!serverWatchFollowup) resetServerWatch();
         service.cancelDeliveryTimeout(serverResultRead);
