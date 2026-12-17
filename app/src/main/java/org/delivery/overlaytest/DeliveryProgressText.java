@@ -66,10 +66,12 @@ final class DeliveryProgressText {
         }
     }
 
-    /** The zone being worked: the first one already started, otherwise the first one left, in card order. */
+    /** The zone being worked: the first one already started, otherwise the first one left, in card order.
+     * Zones on screen come first: a zone whose card left the screen awaits its own check, not the driver's next stop. */
     static String currentZone(List<ZoneRow> rows) {
-        for (var row : rows) if (row.started()) return row.key();
-        for (var row : rows) if (!row.finished() && row.remaining() > 0) return row.key();
+        boolean anyVisible = rows.stream().anyMatch(row -> !row.lastKnown() && !row.finished() && row.remaining() > 0);
+        for (var row : rows) if (row.started() && (!anyVisible || !row.lastKnown())) return row.key();
+        for (var row : rows) if (!row.finished() && row.remaining() > 0 && (!anyVisible || !row.lastKnown())) return row.key();
         return null;
     }
 

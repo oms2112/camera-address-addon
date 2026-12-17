@@ -3020,7 +3020,7 @@ public final class DeliveryProgressFixtures {
     private static void bannerRowsLeadWithTheCurrentZone() {
         var finished = bannerRow("a",0,false,33,33,true,false);
         var untouched = bannerRow("b",27,false,27,0,false,false);
-        var started = bannerRow("c",10,true,12,2,false,false);
+        var started = bannerRow("c",10,false,12,2,false,false);
         var later = bannerRow("d",36,true,36,0,false,false);
         var rows = java.util.List.of(finished,untouched,started,later);
         check("c".equals(DeliveryProgressText.currentZone(rows))
@@ -3031,6 +3031,9 @@ public final class DeliveryProgressFixtures {
                 && DeliveryProgressText.bannerRows(fresh).equals(java.util.List.of(untouched,later,finished)),
                 "before any delivery the first zone left in card order is current");
         check(DeliveryProgressText.currentZone(java.util.List.of(finished)) == null, "no current zone once all are finished");
+        var vanished = bannerRow("g",1,true,33,32,false,false);
+        check("b".equals(DeliveryProgressText.currentZone(java.util.List.of(vanished,untouched,later))),
+                "a started zone whose last card left the screen does not stay current");
         check(untouched.rowStatus().equals("남은 27건 · 0 / 27건 완료")
                 && started.rowStatus().equals("남은 10건 · 2 / 12건 완료")
                 && !started.rowStatus().contains("마지막 확인")
