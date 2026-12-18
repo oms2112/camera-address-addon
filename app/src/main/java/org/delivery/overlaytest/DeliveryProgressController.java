@@ -1490,6 +1490,9 @@ final class DeliveryProgressController {
             boolean left = all || maxScrollX > 0 && scrollX == 0 || target != null && target.leftEdge(reading.cards());
             boolean right = all || maxScrollX > 0 && scrollX == maxScrollX || target != null && target.rightEdge(reading.cards());
             var railBox = target == null ? band : target.box();
+            boolean wholeRow = DeliveryProgressPlacement.wholeRowInView(reading.cards(),reading.clippedCards(),railBox);
+            left |= wholeRow;
+            right |= wholeRow;
             boolean shortEnd = false;
             if (pendingMove != null && pendingMove.swipe() && pendingMove.requested() && !pendingMove.fling()
                     && DeliverySwipeProbe.stoppedShort(pendingMove.step().probe.before(),geometry,pendingMove.direction(),
@@ -1512,9 +1515,9 @@ final class DeliveryProgressController {
             var first = reading.cards().get(0).box();
             var last = reading.cards().get(reading.cards().size()-1).box();
             var rail = target == null ? band : target.box();
-            boolean atLeft = rail != null && first.left()-rail.left() <= first.width()/2;
+            boolean atLeft = rail != null && first.left()-rail.left() <= first.width()/2 || wholeRow;
             boolean atRight = rail != null && rail.right()-last.right() <= last.width()/2
-                    || shortEnd && pendingMove.direction() == DeliveryZoneSweep.Move.RIGHT;
+                    || shortEnd && pendingMove.direction() == DeliveryZoneSweep.Move.RIGHT || wholeRow;
             var frame = new DeliveryZoneSweep.Frame(entries,left,right,columns,coveredRow,atLeft,atRight);
             if (!frame.equals(pendingFrame)) pendingSince = uptime;
             if (!DeliverySwipeProbe.sameGeometry(geometry,pendingGeometry,2)) {

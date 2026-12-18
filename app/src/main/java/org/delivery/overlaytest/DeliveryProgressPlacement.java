@@ -56,6 +56,20 @@ final class DeliveryProgressPlacement {
         return new Swipe(passage,left,right,drag.y());
     }
 
+    /**
+     * The same whole-row rule the review uses: the first card at the left edge, no clipped card,
+     * no hole, and an empty tail of at least half a card. Such a row needs no swipe to be complete.
+     */
+    static boolean wholeRowInView(List<DeliveryProgressReader.Card> cards, List<DeliveryProgressReader.Card> clipped,
+                                  DeliveryProgressReader.Box rail) {
+        if (rail == null || cards.isEmpty() || !clipped.isEmpty()) return false;
+        if (cards.size() > 1 && !rowHasNoHole(cards)) return false;
+        var first = cards.get(0).box();
+        var last = cards.get(cards.size()-1).box();
+        return first.left() >= rail.left() && first.left()-rail.left() <= first.width()/3
+                && rail.right()-last.right() >= last.width()/2;
+    }
+
     /** Distance between the left edges of neighbouring cards, or 0 when it cannot be measured. */
     static int cardPitch(List<DeliveryProgressReader.Card> cards) {
         var lefts = cards.stream().map(card -> card.box().left()).sorted().toList();

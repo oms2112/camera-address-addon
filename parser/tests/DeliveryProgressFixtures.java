@@ -2683,6 +2683,20 @@ public final class DeliveryProgressFixtures {
                 && !DeliveryProgressPlacement.knownRowInView(rested,List.of(),view,known,List.of(A,B,C,d),60)
                 && !DeliveryProgressPlacement.knownRowInView(rested,peeking,view,known,List.of(A,B,C,d),38),
                 "a just-fitting row is whole only with a complete known list, no clipped card and a real tail");
+        // Field sweep 11:16: three zones with a 301 px tail were swiped six times and stayed partial.
+        var three = List.of(card(A,0,261),card(B,255,520),card(C,514,779));
+        var pushed = List.of(card(A,337,599),card(B,596,857),card(C,855,1080));
+        check(DeliveryProgressPlacement.wholeRowInView(three,List.of(),band)
+                && !DeliveryProgressPlacement.wholeRowInView(rested,List.of(),band)
+                && !DeliveryProgressPlacement.wholeRowInView(scrolled,peeking,band)
+                && !DeliveryProgressPlacement.wholeRowInView(pushed,List.of(),band)
+                && !DeliveryProgressPlacement.wholeRowInView(three,List.of(card(d,1050,1080)),band),
+                "only a row starting at the edge with a half-card tail and nothing clipped is whole without a swipe");
+        var single = new DeliveryZoneSweep();
+        var whole = new DeliveryZoneSweep.Frame(List.of(b0,c0,d0),true,true,-1,true,true,true);
+        check(single.accept(whole) == DeliveryZoneSweep.Move.NONE && single.result().entire()
+                && single.result().remaining() == 109 && single.restored(),
+                "a whole visible row completes the sweep without moving the strip");
     }
 
     private static DeliveryProgressReader.Card card(String key,int left,int right) {
