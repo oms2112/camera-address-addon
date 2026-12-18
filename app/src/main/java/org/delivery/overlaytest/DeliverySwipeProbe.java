@@ -89,6 +89,19 @@ final class DeliverySwipeProbe {
         return true;
     }
 
+    /**
+     * A free strip follows a drag at least as far as the finger moved. When the cards moved in the
+     * drag's direction but stopped well short of the finger, and short of one card pitch (so a snap
+     * to the next card cannot explain it), the strip ran into its end during the drag.
+     */
+    static boolean stoppedShort(Snapshot before, Snapshot after, DeliveryZoneSweep.Move direction,
+                                int travel, int pitch, int tolerance) {
+        Integer dx = shift(before,after,tolerance);
+        if (dx == null || travel <= 0 || pitch <= 0) return false;
+        int moved = direction == DeliveryZoneSweep.Move.RIGHT ? -dx : direction == DeliveryZoneSweep.Move.LEFT ? dx : 0;
+        return moved >= tolerance*2 && moved*4L <= travel*3L && moved <= pitch-tolerance*2;
+    }
+
     /** A layout change or a single matching card is not evidence of horizontal strip movement. */
     static Integer shift(Snapshot before, Snapshot after, int tolerance) {
         if (before == null || after == null || before.band() == null || !before.band().equals(after.band())) return null;

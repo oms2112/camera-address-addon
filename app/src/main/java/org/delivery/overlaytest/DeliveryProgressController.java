@@ -85,6 +85,8 @@ final class DeliveryProgressController {
     private boolean gesturePending;
     /** Set once a quick flick moved this sweep's strip, so later moves skip the slow drag that did not. */
     private boolean sweepFling;
+    /** Finger travel of the last card swipe, to tell a strip that stopped at its end from a free one. */
+    private int lastSwipeTravel;
     private int scrollX = -1, maxScrollX = -1;
     private DeliveryProgressReader.Box scrollBand;
     private final java.util.Set<GeometryAttempt> geometryRetries = new java.util.HashSet<>();
@@ -956,7 +958,10 @@ final class DeliveryProgressController {
             canReviewLast &= defaultFilter && !awaitingDefaultFilter;
             boolean wholeRowForReview = canReviewLast && !reader.missingNodes
                     && (!reading.cards().isEmpty() || reading.explicitZero())
-                    && DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading);
+                    && (DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading)
+                    || reading.headerBottom() >= 0 && DeliveryProgressPlacement.knownRowInView(reading.cards(),
+                    reading.clippedCards(),viewport,day.positiveKeysFromEntireSweep(),keys.keySet(),
+                    Math.round(14*service.getResources().getDisplayMetrics().density)));
             if (sample.zones().isEmpty() && !sample.explicitZero() && reading.headerBottom() >= 0
                     && (reader.missingNodes || isLoading)) {
                 // This is still the verified delivery page in the same window, not a
@@ -1484,6 +1489,18 @@ final class DeliveryProgressController {
             boolean all = sample.allZones();
             boolean left = all || maxScrollX > 0 && scrollX == 0 || target != null && target.leftEdge(reading.cards());
             boolean right = all || maxScrollX > 0 && scrollX == maxScrollX || target != null && target.rightEdge(reading.cards());
+            var railBox = target == null ? band : target.box();
+            boolean shortEnd = false;
+            if (pendingMove != null && pendingMove.swipe() && pendingMove.requested() && !pendingMove.fling()
+                    && DeliverySwipeProbe.stoppedShort(pendingMove.step().probe.before(),geometry,pendingMove.direction(),
+                    lastSwipeTravel,DeliveryProgressPlacement.cardPitch(reading.cards()),geometryTolerance())
+                    && DeliveryProgressPlacement.endInView(reading.cards(),reading.clippedCards(),railBox,
+                    pendingMove.direction(),geometryTolerance())) {
+                // The strip moved less than the finger and its end is visible: this side is the end.
+                shortEnd = true;
+                if (pendingMove.direction() == DeliveryZoneSweep.Move.LEFT) left = true;
+                else right = true;
+            }
             var entries = new ArrayList<DeliveryZoneSweep.Entry>();
             var keys = new ArrayList<>(sample.zones().keySet());
             for (int i=0;i<reading.cards().size() && i<keys.size();i++) {
@@ -1496,7 +1513,8 @@ final class DeliveryProgressController {
             var last = reading.cards().get(reading.cards().size()-1).box();
             var rail = target == null ? band : target.box();
             boolean atLeft = rail != null && first.left()-rail.left() <= first.width()/2;
-            boolean atRight = rail != null && rail.right()-last.right() <= last.width()/2;
+            boolean atRight = rail != null && rail.right()-last.right() <= last.width()/2
+                    || shortEnd && pendingMove.direction() == DeliveryZoneSweep.Move.RIGHT;
             var frame = new DeliveryZoneSweep.Frame(entries,left,right,columns,coveredRow,atLeft,atRight);
             if (!frame.equals(pendingFrame)) pendingSince = uptime;
             if (!DeliverySwipeProbe.sameGeometry(geometry,pendingGeometry,2)) {
@@ -1692,6 +1710,7 @@ final class DeliveryProgressController {
         float density = service.getResources().getDisplayMetrics().density;
         var drag = DeliveryProgressPlacement.cardSwipe(band,cards,Math.max(5,Math.round(9*density)),Math.round(44*density));
         var swipe = fling ? DeliveryProgressPlacement.flingSwipe(drag) : drag;
+        lastSwipeTravel = swipe == null ? 0 : swipe.rightX()-swipe.leftX();
         if (swipe == null || !setTouchGuards(DeliveryProgressPlacement.touchGuardPieces(view,swipe.passage()))) {
             motionTrace.swipeRejected++;
             step.request = "안전한 스와이프 영역 없음";

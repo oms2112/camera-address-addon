@@ -2624,6 +2624,69 @@ public final class DeliveryProgressFixtures {
         var narrow = new DeliveryProgressPlacement.Swipe(box(100,300,200,348),124,176,324);
         check(DeliveryProgressPlacement.flingSwipe(narrow) == null && DeliveryProgressPlacement.flingSwipe(null) == null,
                 "no flick is offered when it would not travel farther than the drag");
+        stoppedShortProvesEnds();
+    }
+
+    /** Field sweep of 2026-12-18: four zones, a 397 px drag moved the strip 212 px each way. */
+    private static void stoppedShortProvesEnds() {
+        var band = box(0,222,1080,520);
+        String d = "private-test-zone-d";
+        var start = new DeliverySwipeProbe.Snapshot(band,List.of(new DeliverySwipeProbe.Spot(A,box(0,261,261,495)),
+                new DeliverySwipeProbe.Spot(B,box(255,261,520,495)),new DeliverySwipeProbe.Spot(C,box(514,261,779,495)),
+                new DeliverySwipeProbe.Spot(d,box(773,261,1035,495))));
+        var end = new DeliverySwipeProbe.Snapshot(band,List.of(new DeliverySwipeProbe.Spot(B,box(45,261,306,495)),
+                new DeliverySwipeProbe.Spot(C,box(300,261,565,495)),new DeliverySwipeProbe.Spot(d,box(559,261,824,495))));
+        var free = new DeliverySwipeProbe.Snapshot(band,List.of(new DeliverySwipeProbe.Spot(B,box(-160,261,105,495)),
+                new DeliverySwipeProbe.Spot(C,box(95,261,360,495)),new DeliverySwipeProbe.Spot(d,box(354,261,619,495))));
+        var snapped = new DeliverySwipeProbe.Snapshot(band,List.of(new DeliverySwipeProbe.Spot(B,box(-4,261,261,495)),
+                new DeliverySwipeProbe.Spot(C,box(255,261,520,495)),new DeliverySwipeProbe.Spot(d,box(514,261,779,495))));
+        var right = DeliveryZoneSweep.Move.RIGHT;
+        var left = DeliveryZoneSweep.Move.LEFT;
+        check(DeliverySwipeProbe.stoppedShort(start,end,right,397,259,8)
+                && DeliverySwipeProbe.stoppedShort(end,start,left,397,259,8),
+                "a 212 px move under a 397 px drag stops at the strip end in both directions");
+        check(!DeliverySwipeProbe.stoppedShort(start,free,right,397,259,8)
+                && !DeliverySwipeProbe.stoppedShort(start,snapped,right,397,259,8)
+                && !DeliverySwipeProbe.stoppedShort(start,start,right,397,259,8)
+                && !DeliverySwipeProbe.stoppedShort(start,end,left,397,259,8),
+                "a full-length move, a one-card snap, no move or the wrong direction proves no end");
+        var rested = List.of(card(A,0,261),card(B,255,520),card(C,514,779),card(d,773,1035));
+        var scrolled = List.of(card(B,45,306),card(C,300,565),card(d,559,824));
+        var peeking = List.of(card(A,0,45));
+        check(DeliveryProgressPlacement.cardPitch(rested) == 259
+                && DeliveryProgressPlacement.endInView(scrolled,peeking,band,right,8)
+                && DeliveryProgressPlacement.endInView(rested,List.of(),band,left,8)
+                && !DeliveryProgressPlacement.endInView(rested,List.of(),band,right,8)
+                && !DeliveryProgressPlacement.endInView(scrolled,peeking,band,left,8)
+                && !DeliveryProgressPlacement.endInView(rested,List.of(card("private-test-zone-e",1035,1080)),band,right,8),
+                "the end side must show an empty tail or the first card at the edge, with no clipped card beyond");
+        var sweep = new DeliveryZoneSweep();
+        var a0 = new DeliveryZoneSweep.Entry(A,z(3,null),-1);
+        var b0 = new DeliveryZoneSweep.Entry(B,z(53,null),-1);
+        var c0 = new DeliveryZoneSweep.Entry(C,z(26,null),-1);
+        var d0 = new DeliveryZoneSweep.Entry(d,z(30,null),-1);
+        var first = new DeliveryZoneSweep.Frame(List.of(a0,b0,c0,d0),false,false,-1,true,true,true);
+        check(sweep.accept(first) == left && sweep.blocked(first) == right,
+                "an unproven left side moves on to the right as a partial search");
+        var tail = new DeliveryZoneSweep.Frame(List.of(b0,c0,d0),false,true,-1,true,false,true);
+        check(sweep.accept(tail) == left && !sweep.result().entire(),"the stopped right end turns back to the start");
+        var back = new DeliveryZoneSweep.Frame(List.of(a0,b0,c0,d0),true,false,-1,true,true,true);
+        check(sweep.accept(back) == DeliveryZoneSweep.Move.NONE && sweep.result().entire()
+                && sweep.result().remaining() == 112 && sweep.restored(),
+                "both stopped ends with the same start row make the four zones a complete list of 112");
+        var known = java.util.Set.of(A,B,C,d);
+        var view = box(0,96,1080,2205);
+        check(DeliveryProgressPlacement.knownRowInView(rested,List.of(),view,known,List.of(A,B,C,d),38)
+                && DeliveryProgressPlacement.knownRowInView(scrolled,List.of(),view,known,List.of(B,C,d),38)
+                && !DeliveryProgressPlacement.knownRowInView(rested,List.of(),view,java.util.Set.of(),List.of(A,B,C,d),38)
+                && !DeliveryProgressPlacement.knownRowInView(rested,List.of(),view,java.util.Set.of(A,B,C),List.of(A,B,C,d),38)
+                && !DeliveryProgressPlacement.knownRowInView(rested,List.of(),view,known,List.of(A,B,C,d),60)
+                && !DeliveryProgressPlacement.knownRowInView(rested,peeking,view,known,List.of(A,B,C,d),38),
+                "a just-fitting row is whole only with a complete known list, no clipped card and a real tail");
+    }
+
+    private static DeliveryProgressReader.Card card(String key,int left,int right) {
+        return new DeliveryProgressReader.Card(key,"",1,null,false,box(left,261,right,495),-1);
     }
 
     private static void clippedSiblingCardDoesNotDropVisibleCards() {

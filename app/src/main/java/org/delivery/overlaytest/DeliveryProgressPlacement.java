@@ -56,6 +56,52 @@ final class DeliveryProgressPlacement {
         return new Swipe(passage,left,right,drag.y());
     }
 
+    /** Distance between the left edges of neighbouring cards, or 0 when it cannot be measured. */
+    static int cardPitch(List<DeliveryProgressReader.Card> cards) {
+        var lefts = cards.stream().map(card -> card.box().left()).sorted().toList();
+        var steps = new java.util.ArrayList<Integer>();
+        for (int i=1;i<lefts.size();i++) steps.add(lefts.get(i)-lefts.get(i-1));
+        if (steps.isEmpty()) return 0;
+        steps.sort(Integer::compare);
+        return steps.get(steps.size()/2);
+    }
+
+    /**
+     * After a drag stopped short, the row end must also be in view on that side: no clipped card
+     * beyond the outermost card, and on the right an empty tail of at least half a card.
+     */
+    static boolean endInView(List<DeliveryProgressReader.Card> cards, List<DeliveryProgressReader.Card> clipped,
+                             DeliveryProgressReader.Box rail, DeliveryZoneSweep.Move side, int tolerance) {
+        if (rail == null || cards.isEmpty()) return false;
+        var boxes = cards.stream().map(DeliveryProgressReader.Card::box).toList();
+        if (side == DeliveryZoneSweep.Move.RIGHT) {
+            var last = boxes.stream().max(java.util.Comparator.comparingInt(DeliveryProgressReader.Box::right)).get();
+            return clipped.stream().noneMatch(card -> card.box().left() >= last.left())
+                    && rail.right()-last.right() >= last.width()/2;
+        }
+        if (side == DeliveryZoneSweep.Move.LEFT) {
+            var first = boxes.stream().min(java.util.Comparator.comparingInt(DeliveryProgressReader.Box::left)).get();
+            return clipped.stream().noneMatch(card -> card.box().right() <= first.right())
+                    && Math.abs(first.left()-rail.left()) <= tolerance;
+        }
+        return false;
+    }
+
+    /**
+     * With today's whole zone list known from a complete sweep, a row that starts at the left edge,
+     * has no clipped card and leaves a tail wider than a peeking card would need shows every
+     * remaining zone, even when the tail is narrower than half a card.
+     */
+    static boolean knownRowInView(List<DeliveryProgressReader.Card> cards, List<DeliveryProgressReader.Card> clipped,
+                                  DeliveryProgressReader.Box viewport, java.util.Set<String> known,
+                                  java.util.Collection<String> visible, int minimumTail) {
+        if (known.isEmpty() || cards.isEmpty() || !clipped.isEmpty() || !known.containsAll(visible)) return false;
+        if (cards.size() > 1 && !rowHasNoHole(cards)) return false;
+        var first = cards.get(0).box();
+        var last = cards.get(cards.size()-1).box();
+        return first.left()-viewport.left() <= first.width()/3 && viewport.right()-last.right() >= minimumTail;
+    }
+
     static List<DeliveryProgressReader.Box> touchGuardPieces(DeliveryProgressReader.Box view, DeliveryProgressReader.Box hole) {
         if (hole.left() <= view.left() || hole.top() <= view.top() || hole.right() >= view.right()
                 || hole.bottom() >= view.bottom() || hole.width() <= 0 || hole.height() <= 0) return List.of();
