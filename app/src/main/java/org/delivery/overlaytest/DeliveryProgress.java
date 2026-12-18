@@ -906,8 +906,21 @@ final class DeliveryProgress {
             return seedComparison(result.zones()) | changed;
         }
 
+        /**
+         * A zone is accounted for when a complete sweep saw it, or when it is already finished at a
+         * verified zero. A finished card leaves the strip, so a later complete sweep cannot see it.
+         */
+        private boolean routeAccounted(String key) {
+            if (coveredRoute.contains(key)) return true;
+            Zone zone = zones.get(key), compared = comparedZones.get(key);
+            return zone != null && zone.remaining() == 0
+                    && (closedZone(key) || compared != null && compared.remaining() == 0);
+        }
+
         RouteProgress routeProgress(Map<String,Zone> scopedCounts) {
-            boolean entire = !routeStarts.isEmpty() && coveredRoute.containsAll(routeStarts.keySet());
+            // Some complete sweep must have proven the remaining zones; closed zones alone prove nothing.
+            boolean entire = !routeStarts.isEmpty() && !coveredRoute.isEmpty()
+                    && routeStarts.keySet().stream().allMatch(this::routeAccounted);
             for (var entry : scopedCounts.entrySet()) if (entry.getValue().remaining() > 0
                     && !routeStarts.containsKey(entry.getKey())) entire = false;
             var keys = entire || scopedCounts.isEmpty() ? routeStarts.keySet() : scopedCounts.keySet();

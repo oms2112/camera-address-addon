@@ -446,6 +446,26 @@ public final class DeliveryProgressFixtures {
                 && ended.metrics(START+3*M,false).equals(before),
                 "whole route completion respects the banner switch without adding deliveries or altering confirmation times");
 
+        // Field banner 11:32: after finished zones left the strip, a complete sweep of the rest
+        // shrank the route from 169 to 109 and kept it "확인한 구역 기준".
+        var later = day();
+        watch = new DeliveryProgress.Watch();
+        stable(watch,later,sample(false,Map.of(A,z(13,null),B,z(314,null))),0);
+        later.rememberNames(Map.of(A,"가상 A",B,"가상 B"));
+        check(later.confirmLast(A,START+M) && !later.routeProgress(Map.of()).entire(),
+                "a closed zone alone does not prove the whole route");
+        var rest = new DeliveryZoneSweep.Result(Map.of(B,z(314,null)),true);
+        later.rememberSweepStarts(rest);
+        var whole = later.routeProgress(rest.zones());
+        check(whole.entire() && whole.total() == 327 && whole.remaining() == 314 && whole.completed() == 13,
+                "a complete sweep of the remaining zones keeps finished zones in the route total");
+        var stillOpen = day();
+        watch = new DeliveryProgress.Watch();
+        stable(watch,stillOpen,sample(false,Map.of(A,z(13,null),B,z(314,null))),0);
+        stillOpen.rememberSweepStarts(rest);
+        check(!stillOpen.routeProgress(rest.zones()).entire() && stillOpen.routeProgress(rest.zones()).total() == 314,
+                "an open zone the complete sweep did not see still keeps the route partial");
+
         var unconfirmed = day();
         watch = new DeliveryProgress.Watch();
         stable(watch,unconfirmed,sample(false,Map.of(A,z(3,null),B,z(1,null))),0);
