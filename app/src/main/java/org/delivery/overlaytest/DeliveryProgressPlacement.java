@@ -43,6 +43,19 @@ final class DeliveryProgressPlacement {
                 mid-travel/2,mid+(travel+1)/2,y);
     }
 
+    /**
+     * A quick stroke across the whole safe passage. Some strips spring back after a slow drag of
+     * about one and a half cards, and only page on a fast flick or a drag past half the row.
+     */
+    static Swipe flingSwipe(Swipe drag) {
+        if (drag == null) return null;
+        var passage = drag.passage();
+        int margin = Math.max(1,passage.height()/2);
+        int left = passage.left()+margin, right = passage.right()-margin;
+        if (right-left <= drag.rightX()-drag.leftX()) return null;
+        return new Swipe(passage,left,right,drag.y());
+    }
+
     static List<DeliveryProgressReader.Box> touchGuardPieces(DeliveryProgressReader.Box view, DeliveryProgressReader.Box hole) {
         if (hole.left() <= view.left() || hole.top() <= view.top() || hole.right() >= view.right()
                 || hole.bottom() >= view.bottom() || hole.width() <= 0 || hole.height() <= 0) return List.of();

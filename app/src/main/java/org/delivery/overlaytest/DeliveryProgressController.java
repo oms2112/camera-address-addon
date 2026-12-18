@@ -83,6 +83,8 @@ final class DeliveryProgressController {
     private DeliveryZoneSweep.MotionTrace motionTrace;
     private PendingMove pendingMove;
     private boolean gesturePending;
+    /** Set once a quick flick moved this sweep's strip, so later moves skip the slow drag that did not. */
+    private boolean sweepFling;
     private int scrollX = -1, maxScrollX = -1;
     private DeliveryProgressReader.Box scrollBand;
     private final java.util.Set<GeometryAttempt> geometryRetries = new java.util.HashSet<>();
@@ -97,8 +99,10 @@ final class DeliveryProgressController {
     private long manualPrepareUntil, manualCaptureUntil, manualLastEvent, manualStableSince;
     private DeliverySwipeProbe.Snapshot manualLastFrame;
     private record PendingMove(DeliveryZoneSweep.Move direction, List<String> before, boolean swipe, boolean requested,
-                               DeliveryZoneSweep.MotionTrace.Step step) {}
+                               DeliveryZoneSweep.MotionTrace.Step step, boolean fling) {}
     private static final long SWEEP_LIMIT_MS = 32_000, EMPTY_LIMIT_MS = 2_800;
+    /** The drag moves about 1 px/ms; the flick crosses the row several times faster than paging needs. */
+    private static final long DRAG_MS = 390, FLING_MS = 180;
     private final Runnable expireSweep = () -> finishSweep(true,"전체 갱신 제한 시간");
 
     DeliveryProgressController(DeliveryService service) {
@@ -896,6 +900,7 @@ final class DeliveryProgressController {
                 if (requested && reading.headerBottom() >= 0) {
                     if (guardTouches(viewport)) {
                         sweep = new DeliveryZoneSweep();
+                        sweepFling = false;
                         sweepNames.clear();
                         lastRefresh = null;
                         lastRefreshManual = false;
@@ -1533,7 +1538,7 @@ final class DeliveryProgressController {
                 }
                 if (!changed && !edge && !previous.swipe()) {
                     previous.step().observed(frame,0,sweep.count(),sweep.remaining(),"같은 카드만 조회 · 가로 스와이프 재시도");
-                    beginSwipe(previous.direction(),frame,reading.cards(),viewport,geometry,uptime);
+                    beginSwipe(previous.direction(),frame,reading.cards(),viewport,geometry,uptime,sweepFling);
                     return;
                 }
                 if (!changed && !edge && previous.requested() && previous.swipe()
@@ -1543,9 +1548,17 @@ final class DeliveryProgressController {
                     // The row actually traveled even though no new ID is visible yet. Retry once from
                     // this position. Geometry never adds an ID or proves an endpoint.
                     previous.step().observed(frame,0,sweep.count(),sweep.remaining(),"같은 구역의 가로 좌표 이동 확인 · 한 번 더 판독 시도");
-                    beginSwipe(previous.direction(),frame,reading.cards(),viewport,geometry,uptime);
+                    beginSwipe(previous.direction(),frame,reading.cards(),viewport,geometry,uptime,previous.fling());
                     return;
                 }
+                if (!changed && !edge && previous.requested() && previous.swipe() && !previous.fling()) {
+                    // A slow drag can spring back on a paging strip. Flick once across the row before
+                    // treating this direction as blocked; the flick alone never proves an end.
+                    previous.step().observed(frame,0,sweep.count(),sweep.remaining(),"같은 카드만 확인 · 빠른 넘김으로 한 번 더 시도");
+                    beginSwipe(previous.direction(),frame,reading.cards(),viewport,geometry,uptime,true);
+                    return;
+                }
+                if (changed && previous.swipe() && previous.fling()) sweepFling = true;
                 int added = changed ? sweep.newCards(frame) : 0;
                 move = !changed && !edge ? sweep.blocked(frame) : sweep.accept(frame);
                 endReason = changed ? "새 카드 판독 후 순회 종료" : edge ? "별도 근거로 끝 확인"
@@ -1581,7 +1594,7 @@ final class DeliveryProgressController {
                     var step = motionTrace.start(move,"접근성",frame);
                     initProbe(step,geometry);
                     step.request = "요청 수락";
-                    pendingMove = new PendingMove(move,frame.keys(),false,true,step);
+                    pendingMove = new PendingMove(move,frame.keys(),false,true,step,false);
                     pendingFrame = null;
                     pendingGeometry = null;
                     nextFrameAt = uptime + 500;
@@ -1590,7 +1603,7 @@ final class DeliveryProgressController {
                     var step = motionTrace.start(move,"접근성",frame);
                     step.request = target != null ? "요청 거부" : "가로 대상 없음";
                     step.observed(frame,0,sweep.count(),sweep.remaining(),"가로 스와이프 재시도");
-                    beginSwipe(move,frame,reading.cards(),viewport,geometry,uptime);
+                    beginSwipe(move,frame,reading.cards(),viewport,geometry,uptime,sweepFling);
                 }
             }
         } finally {
@@ -1665,11 +1678,11 @@ final class DeliveryProgressController {
 
     private void beginSwipe(DeliveryZoneSweep.Move direction, DeliveryZoneSweep.Frame frame,
                             List<DeliveryProgressReader.Card> cards, DeliveryProgressReader.Box view,
-                            DeliverySwipeProbe.Snapshot geometry, long uptime) {
+                            DeliverySwipeProbe.Snapshot geometry, long uptime, boolean fling) {
         var band = geometry.band();
-        var step = motionTrace.start(direction,"가로 스와이프",frame);
+        var step = motionTrace.start(direction,fling ? "빠른 가로 넘김" : "가로 스와이프",frame);
         initProbe(step,geometry);
-        pendingMove = new PendingMove(direction,frame.keys(),true,false,step);
+        pendingMove = new PendingMove(direction,frame.keys(),true,false,step,fling);
         pendingFrame = null;
         pendingGeometry = null;
         nextFrameAt = uptime + 450;
@@ -1677,7 +1690,8 @@ final class DeliveryProgressController {
         scrollX = maxScrollX = -1;
         lastStripMotionAt = -1;
         float density = service.getResources().getDisplayMetrics().density;
-        var swipe = DeliveryProgressPlacement.cardSwipe(band,cards,Math.max(5,Math.round(9*density)),Math.round(44*density));
+        var drag = DeliveryProgressPlacement.cardSwipe(band,cards,Math.max(5,Math.round(9*density)),Math.round(44*density));
+        var swipe = fling ? DeliveryProgressPlacement.flingSwipe(drag) : drag;
         if (swipe == null || !setTouchGuards(DeliveryProgressPlacement.touchGuardPieces(view,swipe.passage()))) {
             motionTrace.swipeRejected++;
             step.request = "안전한 스와이프 영역 없음";
@@ -1686,11 +1700,12 @@ final class DeliveryProgressController {
         var current = sweep;
         int window = currentWindow;
         gesturePending = true;
-        service.postDeliveryTimeout(() -> dispatchCardSwipe(swipe,direction,view,current,window),55);
+        service.postDeliveryTimeout(() -> dispatchCardSwipe(swipe,direction,view,current,window,fling),55);
     }
 
     private void dispatchCardSwipe(DeliveryProgressPlacement.Swipe swipe, DeliveryZoneSweep.Move direction,
-                                   DeliveryProgressReader.Box view, DeliveryZoneSweep current, int window) {
+                                   DeliveryProgressReader.Box view, DeliveryZoneSweep current, int window,
+                                   boolean fling) {
         if (sweep != current || !gesturePending) return;
         int start = direction == DeliveryZoneSweep.Move.RIGHT ? swipe.rightX() : swipe.leftX();
         int end = direction == DeliveryZoneSweep.Move.RIGHT ? swipe.leftX() : swipe.rightX();
@@ -1726,7 +1741,7 @@ final class DeliveryProgressController {
             var path = new Path();
             path.moveTo(start,swipe.y());
             path.lineTo(end,swipe.y());
-            var gesture = new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,390)).build();
+            var gesture = new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path,0,fling ? FLING_MS : DRAG_MS)).build();
             var callback = new AccessibilityService.GestureResultCallback() {
                 @Override public void onCompleted(GestureDescription completed) {
                     if (sweep != current || pendingMove == null) return;
@@ -1743,7 +1758,7 @@ final class DeliveryProgressController {
             if (service.dispatchGesture(gesture,callback,null)) {
                 motionTrace.swipeAccepted++;
                 pendingMove.step().request = "요청 수락";
-                pendingMove = new PendingMove(direction,pendingMove.before(),true,true,pendingMove.step());
+                pendingMove = new PendingMove(direction,pendingMove.before(),true,true,pendingMove.step(),fling);
             }
             else {
                 motionTrace.swipeRejected++;

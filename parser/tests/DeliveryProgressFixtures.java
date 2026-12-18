@@ -2605,6 +2605,25 @@ public final class DeliveryProgressFixtures {
                 && DeliveryProgressPlacement.cardSwipe(band,cards.subList(0,1),9,44) == null
                 && !DeliveryProgressPlacement.rowHasNoHole(List.of(cards.get(0),cards.get(2))),
                 "unsafe or gapped rows cannot prove full coverage or authorize swipes without anchors");
+        // Field geometry from a pre-delivery sweep where two 397 px drags left the strip at 0 px.
+        var fieldBand = box(0,222,1080,520);
+        var fieldCards = List.of(new DeliveryProgressReader.Card("가상 A","",23,null,false,box(0,261,261,495),-1),
+                new DeliveryProgressReader.Card("가상 B","",31,null,false,box(255,261,520,495),-1),
+                new DeliveryProgressReader.Card("가상 C","",6,null,false,box(514,261,779,495),-1),
+                new DeliveryProgressReader.Card("가상 D","",53,null,false,box(773,261,1035,495),-1));
+        var drag = DeliveryProgressPlacement.cardSwipe(fieldBand,fieldCards,24,116);
+        var flick = DeliveryProgressPlacement.flingSwipe(drag);
+        check(drag != null && drag.leftX() == 319 && drag.rightX() == 716,
+                "the field drag of 397 px is reproduced from the card coordinates");
+        check(flick != null && flick.y() == drag.y() && flick.passage().equals(drag.passage())
+                && flick.rightX()-flick.leftX() > fieldBand.width()/2
+                && DeliveryProgressPlacement.swipeInsideRow(flick,fieldBand,drag.passage())
+                && DeliveryProgressPlacement.touchGuardPieces(box(0,96,1080,2205),flick.passage()).size() == 4
+                && DeliveryProgressPlacement.touchGuardPieces(box(0,96,1080,2205),flick.passage()).stream().noneMatch(guard -> guard.visibleIn(flick.passage())),
+                "the retry flick crosses more than half the row inside the same guarded corridor");
+        var narrow = new DeliveryProgressPlacement.Swipe(box(100,300,200,348),124,176,324);
+        check(DeliveryProgressPlacement.flingSwipe(narrow) == null && DeliveryProgressPlacement.flingSwipe(null) == null,
+                "no flick is offered when it would not travel farther than the drag");
     }
 
     private static void clippedSiblingCardDoesNotDropVisibleCards() {
