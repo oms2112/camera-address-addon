@@ -388,6 +388,9 @@ final class DeliveryProgress {
     /** Carries one successful photo/sign submission back to the verified delivery list. */
     static final class PhotoCompletionWatch {
         private static final long ENTER_MS = 4_000, PHOTO_MS = 120_000, RETURN_MS = 8_000;
+        /** After a verified receipt the driver may visit another app (camera, gallery, navigation)
+         * before the list is shown again. Only the card disappearing from that baseline can count. */
+        static final long RECEIPT_MS = 600_000;
         private final ServerDeliveryWatch matcher = new ServerDeliveryWatch();
         private ServerDeliveryWatch.Frame candidate, beforePhoto, returning, checked;
         private long candidateAt, openedAt, returningAt, returnedAt = -1, receiptAt = -1;
@@ -425,8 +428,8 @@ final class DeliveryProgress {
 
         boolean active(long uptime) {
             if (beforePhoto == null) return false;
-            if (uptime-openedAt > PHOTO_MS || returnedAt >= 0 && uptime-returnedAt > RETURN_MS
-                    || receiptAt >= 0 && uptime-receiptAt > RETURN_MS) {
+            if (receiptAt < 0 && uptime-openedAt > PHOTO_MS || returnedAt >= 0 && uptime-returnedAt > RETURN_MS
+                    || receiptAt >= 0 && uptime-receiptAt > RECEIPT_MS) {
                 reset();
                 return false;
             }
@@ -439,8 +442,38 @@ final class DeliveryProgress {
                 reset();
                 return false;
             }
-            if (receiptAt < 0) receiptAt = uptime;
+            // A second receipt before the list proves the first would leave two deliveries on one baseline.
+            if (receiptAt >= 0) {
+                reset();
+                return false;
+            }
+            receiptAt = uptime;
             return true;
+        }
+
+        boolean awaitingReturn(long uptime) { return active(uptime) && receiptAt >= 0; }
+
+        /** The delivery list was left without a result: a later visit is judged afresh against the same baseline. */
+        void left(long uptime) {
+            if (!active(uptime) || receiptAt < 0) return;
+            // A settled list that already differs from the baseline answered the receipt another way
+            // (an ordinary decrease is counted by the visible watch): it must not block the next delivery.
+            if (checked != null && !checked.equals(beforePhoto)) {
+                reset();
+                return;
+            }
+            returnedAt = -1;
+            returning = checked = null;
+            matcher.reset();
+        }
+
+        /** Counts only: what the returned list shows next to the kept baseline. */
+        String returnStatus() {
+            if (beforePhoto == null) return "보관된 판독 없음";
+            if (returning == null) return "목록 판독 대기";
+            return "앞 " + beforePhoto.positive().size() + "구역" + (beforePhoto.completeRow() ? "(전체 줄)" : "(일부)")
+                    + " → 지금 " + returning.positive().size() + "구역" + (returning.completeRow() ? "(전체 줄)" : "(일부)")
+                    + (returning.unclipped() ? "" : " · 잘린 카드") + " · " + matcher.completionStatus();
         }
 
         ServerDeliveryWatch.Result observe(ServerDeliveryWatch.Frame frame,long uptime) {
@@ -453,7 +486,8 @@ final class DeliveryProgress {
             }
             if (receiptAt < 0 || uptime-returningAt < STABILITY_MS) return null;
             if (!frame.equals(checked)) {
-                matcher.resumeWithReceipt(beforePhoto,receiptAt);
+                // The receipt is already tied to this baseline; the return can follow other screens.
+                matcher.resumeWithReceipt(beforePhoto,returningAt);
                 checked = frame;
             }
             return matcher.observe(frame,uptime);

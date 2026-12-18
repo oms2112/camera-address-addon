@@ -3189,6 +3189,49 @@ public final class DeliveryProgressFixtures {
         changed.observe(before,1_400);
         changed.observe(new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(1,33),B,z(26,27)),A,false),60_700);
         check(changed.lastSettled() == null,"a frame with a different count drops the kept reading");
+
+        // Field 12-18: three whole cards, no selection. After the send the list showed briefly,
+        // then another app came forward; the last card's vanish was never linked.
+        var row = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(1,null),B,z(26,null),C,z(30,null)),null,true);
+        var rest = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(26,null),C,z(30,null)),null,true);
+        var away = new DeliveryProgress.PhotoCompletionWatch();
+        away.remember(row,1_000);
+        check(away.photoOpened(1_200) && away.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,20_000),
+                "the whole-row baseline and the receipt are linked");
+        check(away.observe(rest,21_000) == null && away.returnStatus().contains("앞 3구역(전체 줄) → 지금 2구역(전체 줄)"),
+                "a single return frame proves nothing and its status holds counts only");
+        away.left(21_300);
+        check(away.awaitingReturn(200_000),"another app between the send and the list keeps the receipt");
+        away.observe(rest,320_000);
+        away.observe(rest,320_400);
+        var late = away.observe(rest,320_800);
+        check(late != null && late.key().equals(A) && late.before() == 1 && late.remaining() == 0,
+                "the vanished last card is confirmed once the list is seen again");
+        var expired = new DeliveryProgress.PhotoCompletionWatch();
+        expired.remember(row,1_000);
+        expired.photoOpened(1_200);
+        expired.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,20_000);
+        check(!expired.awaitingReturn(20_000+DeliveryProgress.PhotoCompletionWatch.RECEIPT_MS+1),
+                "the kept receipt still expires");
+        var twice = new DeliveryProgress.PhotoCompletionWatch();
+        twice.remember(row,1_000);
+        twice.photoOpened(1_200);
+        twice.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,20_000);
+        check(!twice.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,40_000) && !twice.active(40_000)
+                && twice.observe(rest,41_000) == null && twice.observe(rest,41_400) == null && twice.observe(rest,41_800) == null,
+                "a second receipt before the list is seen leaves two deliveries on one baseline and counts nothing");
+        var decreased = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(1,null),B,z(25,null),C,z(30,null)),null,true);
+        var ordinary = new DeliveryProgress.PhotoCompletionWatch();
+        ordinary.remember(row,1_000);
+        ordinary.photoOpened(1_200);
+        ordinary.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,20_000);
+        ordinary.observe(decreased,21_000);
+        ordinary.observe(decreased,21_400);
+        check(ordinary.observe(decreased,21_800) == null,"an ordinary decrease is left to the visible watch");
+        ordinary.left(22_000);
+        ordinary.remember(decreased,22_000);
+        check(!ordinary.active(22_000) && ordinary.photoOpened(22_100),
+                "a list that already changed releases the receipt so the next photo links to a new baseline");
     }
 
     private static void tracking() {

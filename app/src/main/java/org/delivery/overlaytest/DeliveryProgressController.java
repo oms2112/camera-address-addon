@@ -382,7 +382,10 @@ final class DeliveryProgressController {
         service.requestDeliveryRead();
     }
 
+    private boolean photoKeptAway;
+
     void onPhotoSignScreen() {
+        photoKeptAway = false;
         if (awaitingDefaultFilter || sweep != null || manualScan != null
                 || !DeliveryProgress.date(System.currentTimeMillis()).equals(date)) return;
         followupScanWatch.reset();
@@ -399,6 +402,21 @@ final class DeliveryProgressController {
         if (photoCompletion.active(SystemClock.elapsedRealtime()))
             completionDiagnostic("사진/서명 연결 해제 · " + reason);
         photoCompletion.reset();
+    }
+
+    /** Camera, gallery or navigation apps can come between 사진/서명 and the list. The server watch stops,
+     * but a photo submission keeps its baseline until its own time limits; only its card vanishing can count. */
+    void otherAppForeground() {
+        long uptime = SystemClock.elapsedRealtime();
+        if (!photoCompletion.active(uptime)) {
+            stopResultTracking("다른 앱의 화면 확인");
+            return;
+        }
+        resetServerWatch();
+        followupScanWatch.reset();
+        if (!photoKeptAway) completionDiagnostic("다른 앱 화면 · 사진/서명 " + (photoCompletion.awaitingReturn(uptime)
+                ? "전송 확인 유지 · 목록 복귀 시 카드 확인" : "판독 유지"));
+        photoKeptAway = true;
     }
 
     void stopResultTracking(String reason) {
@@ -608,6 +626,11 @@ final class DeliveryProgressController {
         // Hand it over as the screen is left, before the server watch is cleared: opening 사진/서명 next can link to it.
         if (deliveryPage) {
             long uptime = SystemClock.elapsedRealtime();
+            if (photoCompletion.awaitingReturn(uptime)) {
+                completionDiagnostic("사진/서명 전송 후 목록 이탈 · " + photoCompletion.returnStatus() + " · 다음 목록에서 다시 확인");
+                photoCompletion.left(uptime);
+            }
+            photoKeptAway = false;
             photoCompletion.remember(serverWatch.lastSettled(),uptime);
         }
         if (!serverWatchFollowup) resetServerWatch();

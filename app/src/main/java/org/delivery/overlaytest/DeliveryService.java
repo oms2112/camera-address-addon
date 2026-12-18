@@ -492,7 +492,7 @@ public final class DeliveryService extends AccessibilityService {
             } else {
                 if (deliveryProgress != null && owner != null && !isTemporarySystemWindow(owner)
                         && isApplicationWindow(root)) {
-                    deliveryProgress.stopResultTracking("다른 앱의 화면 확인");
+                    deliveryProgress.otherAppForeground();
                 }
                 clearSession();
             }
