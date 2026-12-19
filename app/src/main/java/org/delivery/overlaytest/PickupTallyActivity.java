@@ -26,12 +26,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 
-/** 집하 현황: today's counts, the business list for the 전산집하 banner, and past days. */
+/** 집하 현황: the business list for the 전산집하 banner, pickup records, and banner settings. */
 public final class PickupTallyActivity extends Activity {
     private static final int BACKGROUND = 0xFFF7F8FA, SURFACE = 0xFFFFFFFF, OUTLINE = 0xFFE5E7EB,
             INK = 0xFF1F2937, MUTED = 0xFF4B5563, TONAL = 0xFFF3F4F6,
             SELECTED = 0xFFEAF1FF, RECORD = 0xFF2563EB, SUCCESS = 0xFF166534, WARNING = 0xFF9A430B;
-    private static final int TODAY = 0, LIST = 1, HISTORY = 2;
+    private static final int LIST = 0, HISTORY = 1, SETTINGS = 2;
     private DashboardUi ui;
     private PickupTallyStore store;
     private int tab;
@@ -43,6 +43,8 @@ public final class PickupTallyActivity extends Activity {
     private boolean byCount;
     private java.time.YearMonth shownMonth;
     private boolean dragging;
+    /** The order being edited after 순서 바꾸기; null when the list is not in reorder mode. */
+    private List<PickupTally.Business> draft;
     private final SharedPreferences.OnSharedPreferenceChangeListener changed = (prefs, key) -> {
         // The service saves a send while this screen is open.
         // The slider saves while it moves; rebuilding the page would end the drag.
@@ -57,12 +59,15 @@ public final class PickupTallyActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         store = PickupTallyStore.get(this);
-        tab = state == null ? (store.businesses().isEmpty() ? LIST : TODAY) : state.getInt("tab", TODAY);
+        tab = state == null ? (store.businesses().isEmpty() ? LIST : HISTORY) : state.getInt("tab", HISTORY);
+        if (tab < LIST || tab > SETTINGS) tab = HISTORY;
         openDay = state == null ? null : state.getString("openDay");
         if (state != null) {
             historyMode = state.getInt("historyMode", WEEK);
             anchor = LocalDate.parse(state.getString("anchor", anchor.toString()));
             byCount = state.getBoolean("byCount");
+        } else if (!store.businesses().isEmpty()) {
+            historyMode = DAILY;
         }
     }
 
@@ -108,9 +113,9 @@ public final class PickupTallyActivity extends Activity {
         balance.setVisibility(View.INVISIBLE);
         balance.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         var tabs = row(root);
-        tab(tabs, "오늘 집하", tab == TODAY, () -> { tab = TODAY; render(false); });
         tab(tabs, "업체 목록", tab == LIST, () -> { tab = LIST; render(false); });
-        tab(tabs, "집하 기록", tab == HISTORY, () -> { tab = HISTORY; render(false); });
+        tab(tabs, "집하 기록", tab == HISTORY, () -> { tab = HISTORY; draft = null; render(false); });
+        tab(tabs, "설정", tab == SETTINGS, () -> { tab = SETTINGS; draft = null; render(false); });
         var scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         var page = column();
@@ -118,50 +123,13 @@ public final class PickupTallyActivity extends Activity {
         scroll.addView(page);
         pageScroll = scroll;
         setContentView(root);
-        if (tab == TODAY) today(page);
-        else if (tab == LIST) businesses(page, scroll);
-        else history(page);
+        if (tab == LIST) businesses(page, scroll);
+        else if (tab == HISTORY) history(page);
+        else settings(page);
         if (scrollY != 0) scroll.post(() -> scroll.scrollTo(0, scrollY));
     }
 
-    // ---- 오늘 집하 ----
-
-    private void today(LinearLayout page) {
-        var list = store.businesses();
-        var day = store.day(PickupTallyStore.today());
-        var summary = card(page);
-        text(summary, dateLabel(LocalDate.parse(day.date)), 14, MUTED);
-        var total = text(summary, "오늘 집하 " + day.total() + "건", 26, INK);
-        total.setTypeface(null, Typeface.BOLD);
-        int finished = 0;
-        for (var b : list) if (day.isDone(b.id())) finished++;
-        if (!list.isEmpty())
-            text(summary, "업체 " + finished + "곳 완료 · 남은 업체 " + (list.size() - finished) + "곳", 14, MUTED);
-        var hint = text(summary, "스마일마스터 집하완료 → 전산집하에서 배너의 업체를 선택하고 전송하면 "
-                + "확인창의 건수가 전송 성공 후 자동으로 더해져요. 잘못 저장된 건수는 아래에서 고칠 수 있어요.", 12, MUTED);
-        hint.setPadding(0, ui.dp(6), 0, 0);
-
-        var counts = card(page);
-        bold(counts, "업체별 건수", 17);
-        if (list.isEmpty()) text(counts, "등록한 업체가 없어요. 업체 목록 탭에서 추가하세요.", 14, MUTED);
-        var shown = new LinkedHashSet<String>();
-        for (var b : list) {
-            shown.add(b.id());
-            String status = day.isDone(b.id()) && day.isNone(b.id()) && day.count(b.id()) == 0 ? "집하없음"
-                    : day.count(b.id()) > 0 ? day.count(b.id()) + "건" : "아직 없음";
-            countRow(counts, b.id(), (list.indexOf(b) + 1) + ". " + b.name(), status, day.isDone(b.id()));
-        }
-        for (String key : day.counts.keySet()) {
-            if (shown.contains(key) || !PickupTally.business(key)) continue;
-            countRow(counts, key, PickupTally.name(key, day, list) + " (삭제함)", day.count(key) + "건", true);
-        }
-        countRow(counts, PickupTally.RETURN, PickupTally.RETURN_NAME,
-                day.count(PickupTally.RETURN) + "건", day.count(PickupTally.RETURN) > 0);
-        countRow(counts, PickupTally.OTHER, PickupTally.OTHER_NAME,
-                day.count(PickupTally.OTHER) + "건", day.count(PickupTally.OTHER) > 0);
-    }
-
-    private void countRow(LinearLayout parent, String key, String name, String status, boolean done) {
+    private void countRow(LinearLayout parent, LocalDate date, String key, String name, String status, boolean done) {
         var row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(ui.dp(48));
@@ -181,22 +149,23 @@ public final class PickupTallyActivity extends Activity {
         var edit = new ImageView(this);
         edit.setImageDrawable(ui.icon(R.drawable.ui_edit, RECORD));
         edit.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        edit.setContentDescription(name + " 건수 고치기");
+        edit.setContentDescription(name + " 건수 고치기, 집하없음 또는 미완료로 되돌리기");
         row.addView(edit, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         String plain = name.replace(" (삭제함)", "").replaceFirst("^\\d+\\. ", "");
-        row.setOnClickListener(v -> editCount(key, plain));
-        edit.setOnClickListener(v -> editCount(key, plain));
+        row.setOnClickListener(v -> editCount(date, key, plain));
+        edit.setOnClickListener(v -> editCount(date, key, plain));
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private void editCount(String key, String name) {
-        var day = store.day(PickupTallyStore.today());
+    private void editCount(LocalDate date, String key, String name) {
+        var day = store.day(date);
         var field = new EditText(this);
         field.setInputType(InputType.TYPE_CLASS_NUMBER);
         field.setSingleLine();
         field.setText(String.valueOf(day.count(key)));
         field.setSelectAllOnFocus(true);
-        var builder = new AlertDialog.Builder(this).setTitle(name + " 오늘 건수")
+        boolean today = date.equals(PickupTallyStore.today());
+        var builder = new AlertDialog.Builder(this).setTitle(name + (today ? " 오늘" : " " + date.getMonthValue() + "월 " + date.getDayOfMonth() + "일") + " 건수")
                 .setMessage("자동 저장된 건수가 다를 때만 고쳐 주세요.")
                 .setView(ui.dialogField(field))
                 .setNegativeButton("취소", null)
@@ -204,14 +173,14 @@ public final class PickupTallyActivity extends Activity {
                     int value;
                     try { value = Integer.parseInt(field.getText().toString().trim()); }
                     catch (NumberFormatException blank) { value = 0; }
-                    var current = store.day(PickupTallyStore.today());
+                    var current = store.day(date);
                     current.setCount(key, name, Math.max(0, Math.min(value, 9999)));
                     store.save(current);
                 });
         if (PickupTally.business(key)) {
             boolean finished = day.isDone(key);
             builder.setNeutralButton(finished ? "미완료로 되돌리기" : "집하없음", (d, w) -> {
-                var current = store.day(PickupTallyStore.today());
+                var current = store.day(date);
                 if (finished) current.reopen(key);
                 else current.markNone(key, name);
                 store.save(current);
@@ -223,28 +192,90 @@ public final class PickupTallyActivity extends Activity {
     // ---- 업체 목록 ----
 
     private void businesses(LinearLayout page, ScrollView scroll) {
-        var settings = card(page);
+        boolean reordering = draft != null;
+        var list = reordering ? draft : new ArrayList<>(store.businesses());
+        var box = card(page);
+        var head = row(box);
+        var title = new TextView(this);
+        title.setText(reordering ? "순서 바꾸기" : "업체 " + list.size() + "곳");
+        title.setTextSize(17);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(INK);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!reordering && list.size() > 1) {
+            var start = new Button(this);
+            ui.action(start, RECORD, SELECTED, false);
+            start.setText("순서 바꾸기");
+            start.setTextSize(14);
+            start.setOnClickListener(v -> { draft = new ArrayList<>(store.businesses()); render(true); });
+            head.addView(start, new LinearLayout.LayoutParams(-2, ui.dp(44)));
+        }
+        if (list.isEmpty()) text(box, "아직 업체가 없어요. 아래 버튼으로 추가하세요.", 14, MUTED);
+        else if (reordering) text(box, "왼쪽 손잡이를 끌어 옮기고, 다 옮기면 저장을 누르세요.", 13, RECORD);
+        else text(box, "이 순서대로 배너에 보여요. 이름을 누르면 고칠 수 있어요.", 12, MUTED);
+        var moving = text(box, "", 14, RECORD);
+        moving.setTypeface(null, Typeface.BOLD);
+        moving.setVisibility(View.GONE);
+        var rows = column();
+        box.addView(rows, new LinearLayout.LayoutParams(-1, -2));
+        for (int i = 0; i < list.size(); i++) businessRow(rows, list, i, scroll, reordering, moving);
+        if (reordering) {
+            var actions = row(box);
+            actions.setPadding(0, ui.dp(8), 0, 0);
+            var cancel = new Button(this);
+            ui.action(cancel, INK, TONAL, false);
+            cancel.setText("취소");
+            cancel.setOnClickListener(v -> { draft = null; render(true); });
+            var cancelSize = new LinearLayout.LayoutParams(0, ui.dp(48), 1);
+            cancelSize.rightMargin = ui.dp(6);
+            actions.addView(cancel, cancelSize);
+            var save = new Button(this);
+            ui.action(save, Color.WHITE, RECORD, false);
+            save.setText("저장");
+            save.setOnClickListener(v -> {
+                var order = draft;
+                draft = null;
+                store.saveBusinesses(order);
+                render(true);
+            });
+            actions.addView(save, new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        } else {
+            fullAction(box, "업체 추가", RECORD, Color.WHITE, this::addBusinesses);
+        }
+    }
+
+    // ---- 설정 ----
+
+    private void settings(LinearLayout page) {
+        var about = card(page);
+        bold(about, "집하 현황 사용법", 17);
+        text(about, "스마일마스터 집하완료 → 전산집하에서 배너의 업체를 선택하고 전송하면 확인창의 건수가 "
+                + "전송 성공 후 자동으로 더해져요. 잘못 저장된 건수는 집하 기록 달력보기에서 수정할 수 있어요.", 13, MUTED);
+
+        var banner = card(page);
+        bold(banner, "집하 배너", 17);
         var toggle = new Switch(this);
         toggle.setText("집하완료 화면에 집하 배너 표시");
         ui.toggle(toggle);
         toggle.setTextColor(INK);
         toggle.setChecked(store.enabled());
         toggle.setOnCheckedChangeListener((b, checked) -> store.setEnabled(checked));
-        settings.addView(toggle, new LinearLayout.LayoutParams(-1, ui.dp(56)));
-        text(settings, "배너에는 아래 순서대로 업체가 보이고, 완료한 업체는 맨 끝으로 이동해요. "
+        banner.addView(toggle, new LinearLayout.LayoutParams(-1, ui.dp(56)));
+        text(banner, "배너에는 업체 목록 순서대로 업체가 보이고, 완료한 업체는 맨 끝으로 이동해요. "
                 + "업체를 고르지 않고 전송하면 반품인지 기타 집하인지 물어봐요.", 12, MUTED);
-        transparency(settings);
+        transparency(banner);
 
-        var list = new ArrayList<>(store.businesses());
-        var box = card(page);
-        bold(box, "업체 " + list.size() + "곳", 17);
-        if (list.isEmpty()) text(box, "아직 업체가 없어요. 아래 버튼으로 추가하세요.", 14, MUTED);
-        else text(box, "왼쪽 손잡이를 끌어 순서를 바꾸고, 이름을 누르면 고칠 수 있어요.", 12, MUTED);
-        var rows = column();
-        box.addView(rows, new LinearLayout.LayoutParams(-1, -2));
-        for (int i = 0; i < list.size(); i++) businessRow(rows, list, i, scroll);
-        enableReorder(rows, scroll);
-        fullAction(box, "업체 추가", RECORD, Color.WHITE, this::addBusinesses);
+        var move = card(page);
+        bold(move, "화면 이동", 17);
+        var auto = new Switch(this);
+        auto.setText("자동으로 전산집하로 가기");
+        ui.toggle(auto);
+        auto.setTextColor(INK);
+        auto.setChecked(store.autoComputerTab());
+        auto.setOnCheckedChangeListener((b, checked) -> store.setAutoComputerTab(checked));
+        move.addView(auto, new LinearLayout.LayoutParams(-1, ui.dp(56)));
+        text(move, "집하완료에 들어가 일반집하가 열려 있으면 전산집하 탭을 한 번 대신 눌러요. "
+                + "직접 일반집하로 돌아가면 그 화면에서는 다시 넘기지 않아요. 전송 버튼은 누르지 않아요.", 12, MUTED);
     }
 
     private void transparency(LinearLayout parent) {
@@ -319,119 +350,147 @@ public final class PickupTallyActivity extends Activity {
         });
     }
 
-    private void businessRow(LinearLayout rows, List<PickupTally.Business> list, int index, ScrollView scroll) {
+    private void businessRow(LinearLayout rows, List<PickupTally.Business> list, int index, ScrollView scroll,
+                             boolean reordering, TextView moving) {
         var business = list.get(index);
         var row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(ui.dp(52));
-        row.setBackgroundColor(SURFACE);
-        var handle = new ImageView(this);
-        handle.setImageDrawable(ui.icon(R.drawable.ui_move, MUTED));
-        handle.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        handle.setContentDescription(business.name() + " 순서 이동. 끌어서 옮기세요");
-        row.addView(handle, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        row.setBackground(ui.shape(SURFACE, 10, false));
         var name = new TextView(this);
         name.setText((index + 1) + ". " + business.name());
         name.setTextSize(16);
         name.setTextColor(INK);
         name.setMinHeight(ui.dp(48));
         name.setGravity(Gravity.CENTER_VERTICAL);
-        name.setOnClickListener(v -> renameBusiness(business));
-        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        var delete = new ImageView(this);
-        delete.setImageDrawable(ui.icon(R.drawable.ui_trash, WARNING));
-        delete.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        delete.setContentDescription(business.name() + " 삭제");
-        delete.setOnClickListener(v -> deleteBusiness(business));
-        row.addView(delete, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        handle.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() != MotionEvent.ACTION_DOWN) return false;
-            row.startDragAndDrop(null, new View.DragShadowBuilder(row), index, 0);
-            return true;
-        });
+        if (reordering) {
+            var handle = new ImageView(this);
+            handle.setImageDrawable(ui.icon(R.drawable.ui_move, RECORD));
+            handle.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+            handle.setContentDescription(business.name() + " 순서 이동. 끌어서 옮기세요");
+            row.addView(handle, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+            row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            handle.setOnTouchListener(new Drag(rows, index, scroll, moving, business.name()));
+        } else {
+            name.setPadding(ui.dp(4), 0, 0, 0);
+            name.setOnClickListener(v -> renameBusiness(business));
+            row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            var delete = new ImageView(this);
+            delete.setImageDrawable(ui.icon(R.drawable.ui_trash, WARNING));
+            delete.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+            delete.setContentDescription(business.name() + " 삭제");
+            delete.setOnClickListener(v -> deleteBusiness(business));
+            row.addView(delete, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        }
         rows.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
     /**
-     * Reorders with Android's own drag and drop: the handle starts it, the rows slide aside while it
-     * moves, and the order is saved after the drop has finished dispatching.
+     * Drags a row in reorder mode. The row itself follows the finger, fully readable and raised, the
+     * others slide aside, and a line above the list says what moves where. Only the draft changes,
+     * and the page is rebuilt after the touch has finished dispatching.
      */
-    private void enableReorder(LinearLayout rows, ScrollView scroll) {
-        int[] target = {-1};
-        rows.setOnDragListener((view, event) -> {
-            Object state = event.getLocalState();
-            if (!(state instanceof Integer from)) return false;
-            switch (event.getAction()) {
-                case android.view.DragEvent.ACTION_DRAG_STARTED -> {
+    private final class Drag implements View.OnTouchListener {
+        private final LinearLayout rows;
+        private final int from;
+        private final ScrollView scroll;
+        private final TextView moving;
+        private final String name;
+        private View row;
+        private float startY;
+        private int startScroll, target;
+
+        Drag(LinearLayout rows, int from, ScrollView scroll, TextView moving, String name) {
+            this.rows = rows;
+            this.from = from;
+            this.scroll = scroll;
+            this.moving = moving;
+            this.name = name;
+        }
+
+        @Override public boolean onTouch(View handle, MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    row = rows.getChildAt(from);
+                    if (row == null) return false;
                     dragging = true;
-                    target[0] = from;
-                    View row = rows.getChildAt(from);
-                    if (row != null) row.setAlpha(0.3f);
+                    scroll.requestDisallowInterceptTouchEvent(true);
+                    startY = event.getRawY();
+                    startScroll = scroll.getScrollY();
+                    target = from;
+                    var shape = ui.shape(SELECTED, 10, false);
+                    shape.setStroke(ui.dp(2), RECORD);
+                    row.setBackground(shape);
+                    // Raised above its neighbours so it is drawn on top while it passes them.
+                    row.setElevation(ui.dp(8));
+                    row.setTranslationZ(ui.dp(8));
+                    announce();
                     return true;
                 }
-                case android.view.DragEvent.ACTION_DRAG_LOCATION -> {
-                    target[0] = slot(rows, event.getY());
-                    slide(rows, from, target[0]);
-                    autoScroll(rows, scroll, event.getY());
+                case MotionEvent.ACTION_MOVE -> {
+                    if (row == null) return false;
+                    edgeScroll(event.getRawY());
+                    float dy = event.getRawY() - startY + scroll.getScrollY() - startScroll;
+                    row.setTranslationY(dy);
+                    target = slotFor(dy);
+                    slide();
+                    announce();
                     return true;
                 }
-                case android.view.DragEvent.ACTION_DROP -> {
-                    target[0] = slot(rows, event.getY());
-                    int to = target[0];
-                    rows.post(() -> move(from, to));
-                    return true;
-                }
-                case android.view.DragEvent.ACTION_DRAG_ENDED -> {
-                    for (int i = 0; i < rows.getChildCount(); i++) {
-                        rows.getChildAt(i).setTranslationY(0);
-                        rows.getChildAt(i).setAlpha(1f);
-                    }
-                    rows.post(() -> { if (dragging) { dragging = false; render(true); } });
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (row == null) return false;
+                    scroll.requestDisallowInterceptTouchEvent(false);
+                    int to = target;
+                    row = null;
+                    rows.post(() -> {
+                        dragging = false;
+                        if (draft != null && to != from && from < draft.size() && to < draft.size()) {
+                            var moved = draft.remove(from);
+                            draft.add(to, moved);
+                        }
+                        render(true);
+                    });
                     return true;
                 }
                 default -> { return true; }
             }
-        });
-    }
-
-    private static int slot(LinearLayout rows, float y) {
-        for (int i = 0; i < rows.getChildCount(); i++) {
-            View row = rows.getChildAt(i);
-            if (y < row.getTop() + row.getHeight() / 2f) return i;
         }
-        return Math.max(0, rows.getChildCount() - 1);
-    }
 
-    private static void slide(LinearLayout rows, int from, int to) {
-        View moving = rows.getChildAt(from);
-        int step = moving == null ? 0 : moving.getHeight();
-        for (int i = 0; i < rows.getChildCount(); i++) {
-            View other = rows.getChildAt(i);
-            if (i == from) continue;
-            if (i > from && i <= to) other.setTranslationY(-step);
-            else if (i < from && i >= to) other.setTranslationY(step);
-            else other.setTranslationY(0);
+        private int slotFor(float dy) {
+            float center = row.getTop() + row.getHeight() / 2f + dy;
+            int slot = 0;
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                if (i == from) continue;
+                View other = rows.getChildAt(i);
+                if (center > other.getTop() + other.getHeight() / 2f) slot++;
+            }
+            return slot;
         }
-    }
 
-    private void autoScroll(LinearLayout rows, ScrollView scroll, float y) {
-        int[] rowsAt = new int[2], scrollAt = new int[2];
-        rows.getLocationOnScreen(rowsAt);
-        scroll.getLocationOnScreen(scrollAt);
-        float screenY = rowsAt[1] + y;
-        int edge = ui.dp(56);
-        if (screenY < scrollAt[1] + edge) scroll.scrollBy(0, -ui.dp(12));
-        else if (screenY > scrollAt[1] + scroll.getHeight() - edge) scroll.scrollBy(0, ui.dp(12));
-    }
+        private void slide() {
+            int step = row.getHeight();
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                if (i == from) continue;
+                float shift = 0;
+                if (i > from && i <= target) shift = -step;
+                else if (i < from && i >= target) shift = step;
+                rows.getChildAt(i).setTranslationY(shift);
+            }
+        }
 
-    private void move(int from, int to) {
-        dragging = false;
-        var list = new ArrayList<>(store.businesses());
-        if (from >= 0 && from < list.size() && to >= 0 && to < list.size() && from != to) {
-            var moved = list.remove(from);
-            list.add(to, moved);
-            store.saveBusinesses(list);
-        } else render(true);
+        private void announce() {
+            moving.setVisibility(View.VISIBLE);
+            moving.setText(target == from ? (from + 1) + ". " + name + " 옮기는 중"
+                    : (from + 1) + ". " + name + " → " + (target + 1) + "번 자리로");
+        }
+
+        private void edgeScroll(float rawY) {
+            int[] at = new int[2];
+            scroll.getLocationOnScreen(at);
+            int edge = ui.dp(64);
+            if (rawY < at[1] + edge) scroll.scrollBy(0, -ui.dp(10));
+            else if (rawY > at[1] + scroll.getHeight() - edge) scroll.scrollBy(0, ui.dp(10));
+        }
     }
 
     private void addBusinesses() {
@@ -488,7 +547,7 @@ public final class PickupTallyActivity extends Activity {
         var modes = row(page);
         tab(modes, "주간", historyMode == WEEK, () -> { historyMode = WEEK; render(false); });
         tab(modes, "월간", historyMode == MONTH, () -> { historyMode = MONTH; render(false); });
-        tab(modes, "일별", historyMode == DAILY, () -> { historyMode = DAILY; render(false); });
+        tab(modes, "달력보기", historyMode == DAILY, () -> { historyMode = DAILY; render(false); });
         if (historyMode == DAILY) daily(page);
         else period(page, historyMode == MONTH);
     }
@@ -706,20 +765,24 @@ public final class PickupTallyActivity extends Activity {
         sum.setTypeface(null, Typeface.BOLD);
         sum.setTextColor(SUCCESS);
         head.addView(sum, new LinearLayout.LayoutParams(-2, -2));
-        if (day.isEmpty()) {
-            text(detail, "이날 집하 기록이 없어요.", 14, MUTED);
-            return;
-        }
+        if (day.isEmpty()) text(detail, "이날 집하 기록이 없어요.", 14, MUTED);
         var list = store.businesses();
-        var rows = PickupTally.period(List.of(day), day.date, day.date, list).rows();
-        tableRow(detail, true, "업체", "집하 수량", "상태");
-        for (var r : rows) {
-            boolean business = PickupTally.business(r.key());
-            if (r.count() == 0 && r.noneDays() == 0 && !(business && list.stream().anyMatch(b -> b.id().equals(r.key()))))
-                continue;
-            String status = r.count() > 0 ? "완료" : r.noneDays() > 0 ? "집하없음" : "미완료";
-            tableRow(detail, false, (business ? r.order() + ". " : "") + r.name(), r.count() + "건", status);
+        text(detail, "업체를 누르면 건수 수정, 집하없음, 미완료로 되돌리기를 할 수 있어요.", 12, MUTED);
+        var shown = new LinkedHashSet<String>();
+        for (var b : list) {
+            shown.add(b.id());
+            String status = day.isDone(b.id()) && day.isNone(b.id()) && day.count(b.id()) == 0 ? "집하없음"
+                    : day.count(b.id()) > 0 ? day.count(b.id()) + "건" : "미완료";
+            countRow(detail, selected, b.id(), (list.indexOf(b) + 1) + ". " + b.name(), status, day.isDone(b.id()));
         }
+        for (String key : day.counts.keySet()) {
+            if (shown.contains(key) || !PickupTally.business(key)) continue;
+            countRow(detail, selected, key, PickupTally.name(key, day, list) + " (삭제함)", day.count(key) + "건", true);
+        }
+        countRow(detail, selected, PickupTally.RETURN, PickupTally.RETURN_NAME,
+                day.count(PickupTally.RETURN) + "건", day.count(PickupTally.RETURN) > 0);
+        countRow(detail, selected, PickupTally.OTHER, PickupTally.OTHER_NAME,
+                day.count(PickupTally.OTHER) + "건", day.count(PickupTally.OTHER) > 0);
     }
 
     private static String dateLabel(LocalDate date) {

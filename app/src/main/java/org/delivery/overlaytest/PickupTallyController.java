@@ -54,7 +54,7 @@ final class PickupTallyController {
     }
 
     void onEvent(AccessibilityEvent event) {
-        if (!store.enabled()) {
+        if (!store.enabled() && !store.autoComputerTab()) {
             hide();
             return;
         }
@@ -79,7 +79,8 @@ final class PickupTallyController {
 
     private void read() {
         main.removeCallbacks(read);
-        Screen next = store.enabled() ? readScreen() : null;
+        Screen next = readScreen();
+        if (next != null && !store.enabled()) next = null;
         if (next == null) {
             if (screen != null) hide();
             return;
@@ -102,7 +103,12 @@ final class PickupTallyController {
             // A window shrunk into the recent-apps or pop-up view is not the driver's working screen.
             if (bounds.width() < service.getResources().getDisplayMetrics().widthPixels * 9 / 10) return null;
             var found = new Found();
-            walk(root, found, 0);
+            try {
+                walk(root, found, 0);
+                autoComputerTab(found, bounds);
+            } finally {
+                if (found.computerTab != null) found.computerTab.recycle();
+            }
             if (found.send == null) return null;
             if (found.yes != null) found.dialog = dialogBox(root, found, bounds);
             int listTop = found.list != null ? found.list.top : found.send.top / 2;
@@ -118,6 +124,8 @@ final class PickupTallyController {
     private static final class Found {
         Rect send, yes, dialog, list, message;
         int count = -1, nodes;
+        boolean general;
+        AccessibilityNodeInfo computerTab;
     }
 
     private void walk(AccessibilityNodeInfo node, Found found, int depth) {
@@ -138,13 +146,63 @@ final class PickupTallyController {
                     node.getBoundsInScreen(found.message = new Rect());
                 }
                 case "cldl0301LstUl" -> node.getBoundsInScreen(found.list = new Rect());
+                case "cmptTrsmBtnG" -> found.general |= node.isVisibleToUser();
                 default -> { }
             }
         }
+        CharSequence text = node.getText();
+        if (found.computerTab == null && text != null && "전산집하".contentEquals(text.toString().trim())
+                && node.isVisibleToUser()) found.computerTab = AccessibilityNodeInfo.obtain(node);
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child == null) continue;
             try { walk(child, found, depth + 1); } finally { child.recycle(); }
+        }
+    }
+
+    /** Whether this visit to 집하완료 has already been moved (or left) on 일반집하. */
+    private boolean autoTabUsed;
+
+    /**
+     * Moves 집하완료 from 일반집하 to 전산집하 once per visit. Only the tab is touched; if the driver
+     * goes back to 일반집하 by hand, the visit is left alone until they leave 집하완료.
+     */
+    private void autoComputerTab(Found found, Rect window) {
+        if (found.send == null && !found.general) {
+            autoTabUsed = false;
+            return;
+        }
+        if (found.send != null) {
+            autoTabUsed = true;
+            return;
+        }
+        if (autoTabUsed || !store.autoComputerTab() || found.computerTab == null) return;
+        Rect tab = new Rect();
+        found.computerTab.getBoundsInScreen(tab);
+        if (tab.isEmpty() || tab.top > window.top + window.height() / 3) return;
+        autoTabUsed = true;
+        if (clickable(found.computerTab)) return;
+        var path = new android.graphics.Path();
+        path.moveTo(tab.exactCenterX(), tab.exactCenterY());
+        service.dispatchGesture(new android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 50))
+                .build(), null, null);
+    }
+
+    private static boolean clickable(AccessibilityNodeInfo node) {
+        AccessibilityNodeInfo current = AccessibilityNodeInfo.obtain(node);
+        try {
+            for (int depth = 0; current != null && depth < 4; depth++) {
+                if (current.isClickable()) return current.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                AccessibilityNodeInfo parent = current.getParent();
+                current.recycle();
+                current = parent;
+            }
+            return false;
+        } catch (RuntimeException gone) {
+            return false;
+        } finally {
+            if (current != null) current.recycle();
         }
     }
 
