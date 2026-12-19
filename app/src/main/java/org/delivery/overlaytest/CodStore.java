@@ -14,7 +14,7 @@ import java.util.List;
 final class CodStore {
     static final String PREFS = "cod_ledger";
     static final String ENTRIES = "entries", BUTTON = "trackButton", OVERDUE = "overdueDays",
-            BANK = "bank", ACCOUNT = "account", HOLDER = "holder";
+            BANK = "bank", ACCOUNT = "account", HOLDER = "holder", ALARM = "alarm", ALARM_HOUR = "alarmHour";
     private static final int KEEP_PAID_DAYS = 400;
     private final SharedPreferences prefs;
 
@@ -57,6 +57,10 @@ final class CodStore {
     void setButtonEnabled(boolean on) { prefs.edit().putBoolean(BUTTON, on).apply(); }
     int overdueDays() { return Math.max(1, Math.min(prefs.getInt(OVERDUE, 3), 60)); }
     void setOverdueDays(int days) { prefs.edit().putInt(OVERDUE, Math.max(1, Math.min(days, 60))).apply(); }
+    boolean alarmEnabled() { return prefs.getBoolean(ALARM, false); }
+    void setAlarmEnabled(boolean on) { prefs.edit().putBoolean(ALARM, on).apply(); }
+    int alarmHour() { return Math.floorMod(prefs.getInt(ALARM_HOUR, 18), 24); }
+    void setAlarmHour(int hour) { prefs.edit().putInt(ALARM_HOUR, Math.floorMod(hour, 24)).apply(); }
     String bank() { return prefs.getString(BANK, ""); }
     String account() { return prefs.getString(ACCOUNT, ""); }
     String holder() { return prefs.getString(HOLDER, ""); }

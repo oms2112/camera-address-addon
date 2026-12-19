@@ -215,6 +215,12 @@ final class CodLedger {
         return false;
     }
 
+    /** The next time the daily reminder rings: today at {@code hour} if still ahead, else tomorrow. */
+    static java.time.LocalDateTime nextAlarm(java.time.LocalDateTime now, int hour) {
+        var at = now.toLocalDate().atTime(hour, 0);
+        return at.isAfter(now) ? at : at.plusDays(1);
+    }
+
     static String won(int amount) { return String.format(Locale.KOREA, "%,d원", amount); }
 
     /** The reminder the driver sends from their own messaging app. */

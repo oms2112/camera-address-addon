@@ -10,6 +10,7 @@ public final class MaintenanceReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             ServiceRecovery.request(context, Intent.ACTION_BOOT_COMPLETED.equals(action) ? "휴대폰 재부팅" : "앱 업데이트");
             MaintenanceJob.syncBackup(context);
+            CodReminder.schedule(context);
         }
     }
 }

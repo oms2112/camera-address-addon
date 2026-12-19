@@ -128,6 +128,9 @@ public final class CodLedgerFixtures {
         equal(false, paid.reopen().paid());
         equal(paid, Entry.fromJson(paid.toJson()));
         equal(second, Entry.fromJson(second.toJson()));
+        equal(java.time.LocalDateTime.parse("2026-12-19T18:00"), nextAlarm(java.time.LocalDateTime.parse("2026-12-19T09:30"), 18));
+        equal(java.time.LocalDateTime.parse("2026-12-20T18:00"), nextAlarm(java.time.LocalDateTime.parse("2026-12-19T18:00"), 18));
+        equal(java.time.LocalDateTime.parse("2027-01-01T07:00"), nextAlarm(java.time.LocalDateTime.parse("2026-12-31T23:10"), 7));
         System.out.println("COD ledger checks passed");
     }
 

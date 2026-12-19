@@ -59,6 +59,7 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".CodReminder" android:exported="false" />
         <service android:name=".MaintenanceJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity android:name=".AddressAliasesActivity" android:exported="false" android:theme="@style/DashboardTheme" />

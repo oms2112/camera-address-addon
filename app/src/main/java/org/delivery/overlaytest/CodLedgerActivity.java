@@ -460,6 +460,34 @@ public final class CodLedgerActivity extends Activity {
         step(line, "−", "하루 줄이기", () -> { store.setOverdueDays(store.overdueDays() - 1); show.run(); });
         step(line, "+", "하루 늘리기", () -> { store.setOverdueDays(store.overdueDays() + 1); show.run(); });
         text(late, "지난 미수금은 주황색으로 표시되고, 미수금 목록 맨 위에 와요.", 12, MUTED);
+        var alarm = new Switch(this);
+        ui.toggle(alarm);
+        alarm.setTextColor(INK);
+        Runnable alarmLabel = () -> alarm.setText("매일 " + hourLabel(store.alarmHour()) + "에 착불 미입금 알림");
+        alarmLabel.run();
+        alarm.setChecked(store.alarmEnabled());
+        alarm.setOnCheckedChangeListener((b, checked) -> {
+            store.setAlarmEnabled(checked);
+            if (checked && Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 21);
+            CodReminder.schedule(this);
+        });
+        var alarmSize = new LinearLayout.LayoutParams(-1, ui.dp(56));
+        alarmSize.topMargin = ui.dp(6);
+        late.addView(alarm, alarmSize);
+        var hours = row(late);
+        var hourText = new TextView(this);
+        hourText.setTextSize(16);
+        hourText.setTextColor(INK);
+        hours.addView(hourText, new LinearLayout.LayoutParams(0, -2, 1));
+        Runnable showHour = () -> { hourText.setText("알림 시간 " + hourLabel(store.alarmHour())); alarmLabel.run(); };
+        showHour.run();
+        step(hours, "−", "한 시간 앞당기기", () -> { store.setAlarmHour(store.alarmHour() - 1); showHour.run(); CodReminder.schedule(this); });
+        step(hours, "+", "한 시간 늦추기", () -> { store.setAlarmHour(store.alarmHour() + 1); showHour.run(); CodReminder.schedule(this); });
+        text(late, "알림 시간에 " + "위 날수가 지난 미입금이 있을 때만 건수와 합계를 알려 줘요. 고객 이름은 알림에 나오지 않아요. "
+                + "휴대폰 절전 상태에 따라 몇 분 늦게 올 수 있어요.", 12, MUTED);
 
         var payee = card(page);
         bold(payee, "입금 계좌", 17);
@@ -488,6 +516,10 @@ public final class CodLedgerActivity extends Activity {
         account.addTextChangedListener(watcher);
         holder.addTextChangedListener(watcher);
         text(payee, "적는 대로 저장돼요. 문자는 착불 카드의 문자 버튼을 누르면 문자 앱에 채워지고, 보내기는 직접 눌러요.", 12, MUTED);
+    }
+
+    private static String hourLabel(int hour) {
+        return (hour < 12 ? "오전 " : "오후 ") + (hour % 12 == 0 ? 12 : hour % 12) + "시";
     }
 
     private EditText input(LinearLayout parent, String hint, String value, int type) {
