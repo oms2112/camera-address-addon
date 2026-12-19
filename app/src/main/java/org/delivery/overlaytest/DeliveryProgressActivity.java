@@ -33,9 +33,9 @@ public final class DeliveryProgressActivity extends Activity {
     private DeliveryProgressStore store;
     private SharedPreferences settings;
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsChanged = (prefs, key) -> {
-        if (DeliveryProgressStore.ENABLED.equals(key) && !this.history) render(false, true);
+        if (DeliveryProgressStore.ENABLED.equals(key) && !this.history && !this.settingsTab) render(false, true);
     };
-    private boolean history, weekdayOpen;
+    private boolean history, weekdayOpen, settingsTab;
     private LocalDate selected;
     private YearMonth month;
     private ScrollView pageScroll;
@@ -50,6 +50,7 @@ public final class DeliveryProgressActivity extends Activity {
         store = DeliveryProgressStore.get(this);
         settings = AddonState.preferences(this);
         history = state != null && state.getBoolean("history");
+        settingsTab = state != null && state.getBoolean("settings");
         weekdayOpen = state != null && state.getBoolean("weekdays");
         LocalDate today = DeliveryProgress.date(System.currentTimeMillis());
         selected = state == null ? today : LocalDate.parse(state.getString("selected", today.toString()));
@@ -74,6 +75,7 @@ public final class DeliveryProgressActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean("history", history);
+        state.putBoolean("settings", settingsTab);
         state.putBoolean("weekdays", weekdayOpen);
         state.putString("selected", selected.toString());
     }
@@ -101,8 +103,9 @@ public final class DeliveryProgressActivity extends Activity {
         balance.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         var tabs = row(root);
         tabs.setGravity(Gravity.TOP);
-        tab(tabs, "오늘 배송", !history, () -> { history = false; render(false, false); });
-        tab(tabs, "배송 기록", history, () -> { history = true; render(false, false); });
+        tab(tabs, "오늘 배송", !history && !settingsTab, () -> { history = settingsTab = false; render(false, false); });
+        tab(tabs, "배송 기록", history && !settingsTab, () -> { history = true; settingsTab = false; render(false, false); });
+        tab(tabs, "설정", settingsTab, () -> { settingsTab = true; render(false, false); });
         var scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         var page = column();
@@ -112,7 +115,8 @@ public final class DeliveryProgressActivity extends Activity {
         setContentView(root);
 
         LinearLayout detail = null;
-        if (history) {
+        if (settingsTab) bannerSettings(page);
+        else if (history) {
             periods(page, today, now);
             calendar(page, today, now);
             var day = store.day(selected);
@@ -129,6 +133,106 @@ public final class DeliveryProgressActivity extends Activity {
             View anchor = detail;
             scroll.post(() -> scroll.smoothScrollTo(0, anchor.getTop()));
         } else if (scrollY != 0) scroll.post(() -> scroll.scrollTo(0, scrollY));
+    }
+
+    /** The banner switches and background, moved here from the main screen's 기능 설정. */
+    private void bannerSettings(LinearLayout page) {
+        var box = card(page);
+        bold(box, "배송 현황 표시", 17);
+        text(box, "배송 진행률과 남은 물량을 기록하고 배너로 표시합니다. 끄면 배송 현황 추적과 배너 표시를 중지합니다.", 12, MUTED);
+        setting(box, "배송 현황 사용", DeliveryProgressStore.ENABLED, DeliveryProgressStore.bannerEnabled(settings));
+        setting(box, "배송 완료 시 배너 숨기기", DeliveryProgressStore.HIDE_COMPLETED_BANNER,
+                DeliveryProgressStore.hideCompletedBanner(settings));
+        setting(box, "배달완료 화면에서만 배너 표시", DeliveryProgressStore.DELIVERY_SCREEN_ONLY,
+                DeliveryProgressStore.deliveryScreenOnly(settings));
+
+        var look = card(page);
+        String key = DeliveryProgressStore.BACKGROUND_TRANSPARENCY;
+        int saved = DeliveryProgressText.transparency(settings.getInt(key, DeliveryProgressText.DEFAULT_TRANSPARENCY));
+        var title = text(look, "", 17, INK);
+        title.setTypeface(null, Typeface.BOLD);
+        var slider = new android.widget.SeekBar(this);
+        slider.setMax(DeliveryProgressText.MAX_TRANSPARENCY);
+        slider.setProgress(saved);
+        slider.setMinHeight(ui.dp(48));
+        slider.setContentDescription("배너 배경 투명도");
+        slider.setProgressTintList(android.content.res.ColorStateList.valueOf(RECORD));
+        slider.setThumbTintList(android.content.res.ColorStateList.valueOf(RECORD));
+        look.addView(slider, new LinearLayout.LayoutParams(-1, ui.dp(48)));
+        text(look, "미리보기 · 글씨와 게이지, 버튼은 그대로 보여요.", 12, MUTED);
+        var plate = new LinearLayout(this);
+        plate.setGravity(Gravity.CENTER_VERTICAL);
+        plate.setPadding(ui.dp(9), ui.dp(8), ui.dp(9), ui.dp(8));
+        plate.setBackground(ui.shape(0xFFE5E7EB, 12, false));
+        var ring = new TextView(this);
+        ring.setText("60%");
+        ring.setTextSize(16);
+        ring.setTextColor(0xFFFFD34E);
+        ring.setTypeface(null, Typeface.BOLD);
+        ring.setGravity(Gravity.CENTER);
+        plate.addView(ring, new LinearLayout.LayoutParams(ui.dp(58), ui.dp(58)));
+        var panel = column();
+        panel.setPadding(ui.dp(9), ui.dp(6), ui.dp(9), ui.dp(6));
+        var panelSize = new LinearLayout.LayoutParams(0, -2, 1);
+        panelSize.setMarginStart(ui.dp(8));
+        plate.addView(panel, panelSize);
+        var sample = new TextView(this);
+        sample.setText("24 / 40건 완료");
+        sample.setTextSize(13);
+        sample.setTextColor(0xFFF9FAFB);
+        sample.setTypeface(null, Typeface.BOLD);
+        panel.addView(sample, new LinearLayout.LayoutParams(-2, -2));
+        var gauge = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        gauge.setIndeterminate(false);
+        gauge.setMax(100);
+        gauge.setProgress(60);
+        gauge.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFFFFD34E));
+        gauge.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF66696E));
+        gauge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        panel.addView(gauge, new LinearLayout.LayoutParams(-1, ui.dp(8)));
+        var action = new TextView(this);
+        action.setText("완료 확인");
+        action.setTextSize(12);
+        action.setTextColor(0xFF232524);
+        action.setTypeface(null, Typeface.BOLD);
+        action.setGravity(Gravity.CENTER);
+        action.setPadding(ui.dp(6), ui.dp(3), ui.dp(6), ui.dp(3));
+        action.setBackground(ui.shape(0xFFFFD34E, 6, false));
+        var actionSize = new LinearLayout.LayoutParams(-2, -2);
+        actionSize.topMargin = ui.dp(3);
+        panel.addView(action, actionSize);
+        var plateSize = new LinearLayout.LayoutParams(-1, -2);
+        plateSize.topMargin = ui.dp(4);
+        look.addView(plate, plateSize);
+        java.util.function.IntConsumer preview = value -> {
+            title.setText("배너 배경 투명도 " + value + "%");
+            int color = DeliveryProgressText.bannerBackground(value);
+            var circle = ui.shape(color, 40, false);
+            circle.setStroke(ui.dp(3), 0xFFFFD34E);
+            ring.setBackground(circle);
+            panel.setBackground(ui.shape(color, 10, false));
+        };
+        preview.accept(saved);
+        slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar bar, int value, boolean fromUser) {
+                preview.accept(value);
+                if (fromUser) settings.edit().putInt(key, value).apply();
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar bar) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar bar) {}
+        });
+    }
+
+    private void setting(LinearLayout parent, String label, String key, boolean checked) {
+        var toggle = new android.widget.Switch(this);
+        toggle.setText(label);
+        ui.toggle(toggle);
+        // This screen keeps a light palette in dark mode too.
+        toggle.setTextColor(INK);
+        toggle.setTextSize(16);
+        toggle.setChecked(checked);
+        toggle.setOnCheckedChangeListener((button, on) -> settings.edit().putBoolean(key, on).apply());
+        parent.addView(toggle, new LinearLayout.LayoutParams(-1, ui.dp(56)));
     }
 
     private void confirmDelete(LocalDate date) {

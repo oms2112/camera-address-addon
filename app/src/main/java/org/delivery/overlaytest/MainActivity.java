@@ -187,32 +187,6 @@ public final class MainActivity extends Activity {
                 () -> startActivity(new Intent(this, PickupTallyActivity.class)));
 
         LinearLayout features = section(body, "기능 설정");
-        LinearLayout progressOptions = collapsibleSection(features, "배송 현황 표시",
-                "배송 진행률과 남은 물량을 기록하고 배너로 표시합니다. 끄면 배송 현황 추적과 배너 표시를 중지합니다.",
-                R.drawable.ui_progress_gauge, ui.info, 1, () -> enabledCount(DeliveryProgressStore.bannerEnabled(settings)));
-        Switch showProgress = new Switch(this);
-        showProgress.setText("배송 현황 사용");
-        ui.toggle(showProgress);
-        showProgress.setChecked(DeliveryProgressStore.bannerEnabled(settings));
-        showProgress.setOnCheckedChangeListener((button, checked) ->
-                settings.edit().putBoolean(DeliveryProgressStore.ENABLED, checked).apply());
-        place(progressOptions, showProgress, 2);
-        Switch hideCompleted = new Switch(this);
-        hideCompleted.setText("배송 완료 시 배너 숨기기");
-        ui.toggle(hideCompleted);
-        hideCompleted.setChecked(DeliveryProgressStore.hideCompletedBanner(settings));
-        hideCompleted.setOnCheckedChangeListener((button, checked) ->
-                settings.edit().putBoolean(DeliveryProgressStore.HIDE_COMPLETED_BANNER, checked).apply());
-        place(progressOptions, hideCompleted, 2);
-        Switch deliveryOnly = new Switch(this);
-        deliveryOnly.setText("배달완료 화면에서만 배너 표시");
-        ui.toggle(deliveryOnly);
-        deliveryOnly.setChecked(DeliveryProgressStore.deliveryScreenOnly(settings));
-        deliveryOnly.setOnCheckedChangeListener((button, checked) ->
-                settings.edit().putBoolean(DeliveryProgressStore.DELIVERY_SCREEN_ONLY, checked).apply());
-        place(progressOptions, deliveryOnly, 2);
-        addDeliveryTransparency(progressOptions);
-        divider(features);
         LinearLayout cameraOptions = collapsibleSection(features, "카메라와 주소 안내", "카메라 열기 · 동 확인 · 주소 음성",
                 R.drawable.ui_camera, ui.accent, 3, () -> enabledCount(
                         settings.getBoolean(AddonState.AUTO_CAMERA, false),
@@ -433,70 +407,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void addDeliveryTransparency(LinearLayout options) {
-        String key = DeliveryProgressStore.BACKGROUND_TRANSPARENCY;
-        int saved = DeliveryProgressText.transparency(settings.getInt(key,DeliveryProgressText.DEFAULT_TRANSPARENCY));
-        var title = label("",14,ui.ink,true);
-        place(options,title,10);
-        var slider = new android.widget.SeekBar(this);
-        slider.setMax(DeliveryProgressText.MAX_TRANSPARENCY);
-        slider.setProgress(saved);
-        slider.setMinHeight(dp(48));
-        slider.setContentDescription("배너 배경 투명도");
-        slider.setProgressTintList(ColorStateList.valueOf(ui.info));
-        slider.setThumbTintList(ColorStateList.valueOf(ui.info));
-        place(options,slider,0);
-        place(options,label("미리보기 · 글씨와 게이지, 버튼은 그대로 보여요.",12,ui.muted,false),0);
-
-        var plate = new LinearLayout(this);
-        plate.setGravity(Gravity.CENTER_VERTICAL);
-        plate.setPadding(dp(9),dp(8),dp(9),dp(8));
-        plate.setBackground(ui.shape(0xFFE5E7EB,12,false));
-        var ring = label("60%",16,0xFFFFD34E,true);
-        ring.setGravity(Gravity.CENTER);
-        plate.addView(ring,new LinearLayout.LayoutParams(dp(58),dp(58)));
-        var panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(9),dp(6),dp(9),dp(6));
-        var panelSize = new LinearLayout.LayoutParams(0,-2,1);
-        panelSize.setMarginStart(dp(8));
-        plate.addView(panel,panelSize);
-        place(panel,label("24 / 40건 완료",13,0xFFF9FAFB,true),0);
-        var gauge = new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        gauge.setIndeterminate(false);
-        gauge.setMax(100);
-        gauge.setProgress(60);
-        gauge.setProgressTintList(ColorStateList.valueOf(0xFFFFD34E));
-        gauge.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF66696E));
-        gauge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        panel.addView(gauge,new LinearLayout.LayoutParams(-1,dp(8)));
-        var sampleAction = label("완료 확인",12,0xFF232524,true);
-        sampleAction.setGravity(Gravity.CENTER);
-        sampleAction.setPadding(dp(6),dp(3),dp(6),dp(3));
-        sampleAction.setBackground(ui.shape(0xFFFFD34E,6,false));
-        var sampleSize = new LinearLayout.LayoutParams(-2,-2);
-        sampleSize.topMargin = dp(3);
-        panel.addView(sampleAction,sampleSize);
-        place(options,plate,4);
-
-        java.util.function.IntConsumer preview = value -> {
-            title.setText("배너 배경 투명도 " + value + "%");
-            int color = DeliveryProgressText.bannerBackground(value);
-            var circle = ui.shape(color,40,false);
-            circle.setStroke(dp(3),0xFFFFD34E);
-            ring.setBackground(circle);
-            panel.setBackground(ui.shape(color,10,false));
-        };
-        preview.accept(saved);
-        slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(android.widget.SeekBar bar,int value,boolean fromUser) {
-                preview.accept(value);
-                if (fromUser) settings.edit().putInt(key,value).apply();
-            }
-            @Override public void onStartTrackingTouch(android.widget.SeekBar bar) {}
-            @Override public void onStopTrackingTouch(android.widget.SeekBar bar) {}
-        });
-    }
 
     private void showAppInfo() {
         String source = BuildConfig.SOURCE_COMMIT.matches("[0-9a-f]{40}")
