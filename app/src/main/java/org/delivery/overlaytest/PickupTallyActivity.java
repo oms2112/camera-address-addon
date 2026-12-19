@@ -41,6 +41,7 @@ public final class PickupTallyActivity extends Activity {
     private int historyMode = WEEK;
     private LocalDate anchor = PickupTallyStore.today();
     private boolean byCount;
+    private java.time.YearMonth shownMonth;
     private boolean dragging;
     private final SharedPreferences.OnSharedPreferenceChangeListener changed = (prefs, key) -> {
         // The service saves a send while this screen is open.
@@ -242,6 +243,7 @@ public final class PickupTallyActivity extends Activity {
         var rows = column();
         box.addView(rows, new LinearLayout.LayoutParams(-1, -2));
         for (int i = 0; i < list.size(); i++) businessRow(rows, list, i, scroll);
+        enableReorder(rows, scroll);
         fullAction(box, "업체 추가", RECORD, Color.WHITE, this::addBusinesses);
     }
 
@@ -342,69 +344,94 @@ public final class PickupTallyActivity extends Activity {
         delete.setContentDescription(business.name() + " 삭제");
         delete.setOnClickListener(v -> deleteBusiness(business));
         row.addView(delete, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        handle.setOnTouchListener(new Drag(rows, index, scroll));
+        handle.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() != MotionEvent.ACTION_DOWN) return false;
+            row.startDragAndDrop(null, new View.DragShadowBuilder(row), index, 0);
+            return true;
+        });
         rows.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    /** Moves a row with its handle; the other rows slide aside and the order is saved on release. */
-    private final class Drag implements View.OnTouchListener {
-        private final LinearLayout rows;
-        private final int index;
-        private final ScrollView scroll;
-        private float startY;
-        private int target;
-
-        Drag(LinearLayout rows, int index, ScrollView scroll) {
-            this.rows = rows;
-            this.index = index;
-            this.scroll = scroll;
-        }
-
-        @Override public boolean onTouch(View handle, MotionEvent event) {
-            View row = rows.getChildAt(index);
-            int step = row.getHeight();
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN -> {
+    /**
+     * Reorders with Android's own drag and drop: the handle starts it, the rows slide aside while it
+     * moves, and the order is saved after the drop has finished dispatching.
+     */
+    private void enableReorder(LinearLayout rows, ScrollView scroll) {
+        int[] target = {-1};
+        rows.setOnDragListener((view, event) -> {
+            Object state = event.getLocalState();
+            if (!(state instanceof Integer from)) return false;
+            switch (event.getAction()) {
+                case android.view.DragEvent.ACTION_DRAG_STARTED -> {
                     dragging = true;
-                    startY = event.getRawY();
-                    target = index;
-                    scroll.requestDisallowInterceptTouchEvent(true);
-                    row.setElevation(ui.dp(4));
-                    row.setBackgroundColor(SELECTED);
+                    target[0] = from;
+                    View row = rows.getChildAt(from);
+                    if (row != null) row.setAlpha(0.3f);
                     return true;
                 }
-                case MotionEvent.ACTION_MOVE -> {
-                    float dy = event.getRawY() - startY;
-                    row.setTranslationY(dy);
-                    target = Math.max(0, Math.min(rows.getChildCount() - 1, index + Math.round(dy / Math.max(1, step))));
+                case android.view.DragEvent.ACTION_DRAG_LOCATION -> {
+                    target[0] = slot(rows, event.getY());
+                    slide(rows, from, target[0]);
+                    autoScroll(rows, scroll, event.getY());
+                    return true;
+                }
+                case android.view.DragEvent.ACTION_DROP -> {
+                    target[0] = slot(rows, event.getY());
+                    int to = target[0];
+                    rows.post(() -> move(from, to));
+                    return true;
+                }
+                case android.view.DragEvent.ACTION_DRAG_ENDED -> {
                     for (int i = 0; i < rows.getChildCount(); i++) {
-                        if (i == index) continue;
-                        View other = rows.getChildAt(i);
-                        if (i > index && i <= target) other.setTranslationY(-step);
-                        else if (i < index && i >= target) other.setTranslationY(step);
-                        else other.setTranslationY(0);
+                        rows.getChildAt(i).setTranslationY(0);
+                        rows.getChildAt(i).setAlpha(1f);
                     }
+                    rows.post(() -> { if (dragging) { dragging = false; render(true); } });
                     return true;
                 }
-                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    dragging = false;
-                    scroll.requestDisallowInterceptTouchEvent(false);
-                    for (int i = 0; i < rows.getChildCount(); i++) rows.getChildAt(i).setTranslationY(0);
-                    row.setElevation(0);
-                    if (target != index && event.getActionMasked() == MotionEvent.ACTION_UP) {
-                        var list = new ArrayList<>(store.businesses());
-                        if (index < list.size()) {
-                            var moved = list.remove(index);
-                            list.add(Math.min(target, list.size()), moved);
-                            store.saveBusinesses(list);
-                        }
-                    }
-                    render(true);
-                    return true;
-                }
-                default -> { return false; }
+                default -> { return true; }
             }
+        });
+    }
+
+    private static int slot(LinearLayout rows, float y) {
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            View row = rows.getChildAt(i);
+            if (y < row.getTop() + row.getHeight() / 2f) return i;
         }
+        return Math.max(0, rows.getChildCount() - 1);
+    }
+
+    private static void slide(LinearLayout rows, int from, int to) {
+        View moving = rows.getChildAt(from);
+        int step = moving == null ? 0 : moving.getHeight();
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            View other = rows.getChildAt(i);
+            if (i == from) continue;
+            if (i > from && i <= to) other.setTranslationY(-step);
+            else if (i < from && i >= to) other.setTranslationY(step);
+            else other.setTranslationY(0);
+        }
+    }
+
+    private void autoScroll(LinearLayout rows, ScrollView scroll, float y) {
+        int[] rowsAt = new int[2], scrollAt = new int[2];
+        rows.getLocationOnScreen(rowsAt);
+        scroll.getLocationOnScreen(scrollAt);
+        float screenY = rowsAt[1] + y;
+        int edge = ui.dp(56);
+        if (screenY < scrollAt[1] + edge) scroll.scrollBy(0, -ui.dp(12));
+        else if (screenY > scrollAt[1] + scroll.getHeight() - edge) scroll.scrollBy(0, ui.dp(12));
+    }
+
+    private void move(int from, int to) {
+        dragging = false;
+        var list = new ArrayList<>(store.businesses());
+        if (from >= 0 && from < list.size() && to >= 0 && to < list.size() && from != to) {
+            var moved = list.remove(from);
+            list.add(to, moved);
+            store.saveBusinesses(list);
+        } else render(true);
     }
 
     private void addBusinesses() {
@@ -597,37 +624,101 @@ public final class PickupTallyActivity extends Activity {
     }
 
     private void daily(LinearLayout page) {
-        var days = store.history();
-        if (days.isEmpty()) {
-            var box = card(page);
-            text(box, "아직 집하 기록이 없어요.", 15, MUTED);
+        LocalDate today = PickupTallyStore.today();
+        LocalDate selected = openDay == null ? today : LocalDate.parse(openDay);
+        if (shownMonth == null) shownMonth = java.time.YearMonth.from(selected);
+        var month = shownMonth;
+        var totals = new java.util.HashMap<LocalDate, Integer>();
+        for (var day : store.history()) {
+            LocalDate date = LocalDate.parse(day.date);
+            if (java.time.YearMonth.from(date).equals(month)) totals.put(date, day.total());
+        }
+
+        var box = card(page);
+        var bar = row(box);
+        navButton(bar, "←", "이전 달", () -> { shownMonth = month.minusMonths(1); render(false); });
+        var heading = new TextView(this);
+        heading.setText(month.getYear() + "년 " + month.getMonthValue() + "월");
+        heading.setTextSize(17);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setTextColor(INK);
+        heading.setGravity(Gravity.CENTER);
+        bar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        var next = navButton(bar, "→", "다음 달", () -> { shownMonth = month.plusMonths(1); render(false); });
+        next.setEnabled(month.isBefore(java.time.YearMonth.from(today)));
+        next.setAlpha(next.isEnabled() ? 1f : 0.35f);
+        var weekdays = row(box);
+        for (String weekday : new String[]{"일", "월", "화", "수", "목", "금", "토"}) {
+            var label = new TextView(this);
+            label.setText(weekday);
+            label.setTextSize(12);
+            label.setTextColor(MUTED);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, ui.dp(8), 0, ui.dp(4));
+            weekdays.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        int offset = month.atDay(1).getDayOfWeek().getValue() % 7;
+        LinearLayout line = null;
+        for (int i = 0; i < (offset + month.lengthOfMonth() + 6) / 7 * 7; i++) {
+            if (i % 7 == 0) line = row(box);
+            int n = i - offset + 1;
+            var slot = new LinearLayout.LayoutParams(0, ui.dp(56), 1);
+            if (n < 1 || n > month.lengthOfMonth()) { line.addView(new View(this), slot); continue; }
+            LocalDate date = month.atDay(n);
+            boolean active = date.equals(selected);
+            Integer total = totals.get(date);
+            var cell = column();
+            cell.setGravity(Gravity.CENTER);
+            if (active) cell.setBackground(ui.shape(SELECTED, 12, false));
+            var number = new TextView(this);
+            number.setText(Integer.toString(n));
+            number.setTextSize(14);
+            number.setTextColor(active ? RECORD : date.isAfter(today) ? 0xFFB0B7C3 : INK);
+            if (active) number.setTypeface(null, Typeface.BOLD);
+            number.setGravity(Gravity.CENTER);
+            cell.addView(number, new LinearLayout.LayoutParams(-1, -2));
+            var count = new TextView(this);
+            count.setText(total == null ? "" : total + "건");
+            count.setTextSize(11);
+            count.setTypeface(null, Typeface.BOLD);
+            count.setTextColor(SUCCESS);
+            count.setGravity(Gravity.CENTER);
+            cell.addView(count, new LinearLayout.LayoutParams(-1, -2));
+            cell.setSelected(active);
+            cell.setContentDescription(dateLabel(date) + (total == null ? " 기록 없음" : " 집하 " + total + "건")
+                    + (active ? " 선택됨" : ""));
+            if (!date.isAfter(today)) cell.setOnClickListener(v -> { openDay = date.toString(); render(true); });
+            line.addView(cell, slot);
+        }
+
+        var detail = card(page);
+        var day = store.day(selected);
+        var head = row(detail);
+        var date = new TextView(this);
+        date.setText(dateLabel(selected));
+        date.setTextSize(17);
+        date.setTypeface(null, Typeface.BOLD);
+        date.setTextColor(INK);
+        head.addView(date, new LinearLayout.LayoutParams(0, -2, 1));
+        var sum = new TextView(this);
+        sum.setText("합계 " + day.total() + "건");
+        sum.setTextSize(17);
+        sum.setTypeface(null, Typeface.BOLD);
+        sum.setTextColor(SUCCESS);
+        head.addView(sum, new LinearLayout.LayoutParams(-2, -2));
+        if (day.isEmpty()) {
+            text(detail, "이날 집하 기록이 없어요.", 14, MUTED);
             return;
         }
         var list = store.businesses();
-        for (var day : days) {
-            var box = card(page);
-            var line = row(box);
-            line.setMinimumHeight(ui.dp(48));
-            var date = new TextView(this);
-            date.setText(dateLabel(LocalDate.parse(day.date)));
-            date.setTextSize(16);
-            date.setTextColor(INK);
-            line.addView(date, new LinearLayout.LayoutParams(0, -2, 1));
-            var total = new TextView(this);
-            total.setText(day.total() + "건");
-            total.setTextSize(17);
-            total.setTypeface(null, Typeface.BOLD);
-            total.setTextColor(INK);
-            line.addView(total, new LinearLayout.LayoutParams(-2, -2));
-            boolean open = day.date.equals(openDay);
-            line.setOnClickListener(v -> { openDay = open ? null : day.date; render(true); });
-            line.setContentDescription(dateLabel(LocalDate.parse(day.date)) + " 집하 " + day.total() + "건, "
-                    + (open ? "접기" : "자세히 보기"));
-            if (!open) continue;
-            for (var e : day.counts.entrySet())
-                text(box, PickupTally.name(e.getKey(), day, list) + "  " + e.getValue() + "건", 14, MUTED);
-            for (String id : day.none)
-                if (day.count(id) == 0) text(box, PickupTally.name(id, day, list) + "  집하없음", 14, MUTED);
+        var rows = PickupTally.period(List.of(day), day.date, day.date, list).rows();
+        tableRow(detail, true, "업체", "집하 수량", "상태");
+        for (var r : rows) {
+            boolean business = PickupTally.business(r.key());
+            if (r.count() == 0 && r.noneDays() == 0 && !(business && list.stream().anyMatch(b -> b.id().equals(r.key()))))
+                continue;
+            String status = r.count() > 0 ? "완료" : r.noneDays() > 0 ? "집하없음" : "미완료";
+            tableRow(detail, false, (business ? r.order() + ". " : "") + r.name(), r.count() + "건", status);
         }
     }
 
