@@ -507,13 +507,24 @@ public final class MainActivity extends Activity {
                 + " (" + BuildConfig.VERSION_CODE + ")"
                 + "\n빌드 " + BuildConfig.BUILD_TIME_UTC.replace("T", " ").replace("Z", " UTC")
                 + "\n소스 커밋 " + source;
-        var info = new AlertDialog.Builder(this).setTitle(R.string.app_name).setIcon(R.drawable.ic_brand_badge)
+        var builder = new AlertDialog.Builder(this).setTitle(R.string.app_name).setIcon(R.drawable.ic_brand_badge)
                 .setMessage(heading + "\n\n" + PickupRuleStore.buildInfo())
-                .setPositiveButton("닫기", null).create();
+                .setPositiveButton("닫기", null);
+        if (PickupCompletionProbe.ENABLED) builder.setNeutralButton("집하 진단 복사", (box, which) -> copyPickupProbe());
+        var info = builder.create();
         Runnable refresh = () -> info.setMessage(heading + "\n\n" + PickupRuleStore.buildInfo());
         info.setOnDismissListener(dialog -> PickupRuleStore.unobserve(refresh));
         PickupRuleStore.observe(refresh);
         info.show();
+    }
+
+    private void copyPickupProbe() {
+        var clip = android.content.ClipData.newPlainText("집하 화면 진단", PickupCompletionProbe.report());
+        var metadata = new android.os.PersistableBundle();
+        metadata.putBoolean("android.content.extra.IS_SENSITIVE", true);
+        clip.getDescription().setExtras(metadata);
+        getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+        Toast.makeText(this, "집하 화면 진단을 복사했어요.", Toast.LENGTH_SHORT).show();
     }
 
     private void addManagementAndSupport(LinearLayout body) {

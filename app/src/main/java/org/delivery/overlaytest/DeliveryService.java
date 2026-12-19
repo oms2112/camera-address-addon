@@ -280,7 +280,8 @@ public final class DeliveryService extends AccessibilityService {
                 | AccessibilityEvent.TYPE_WINDOWS_CHANGED | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                 | AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_VIEW_SCROLLED
                 | (DeliveryProgressStore.bannerEnabled(settings)
-                        ? AccessibilityEvent.TYPE_VIEW_SELECTED | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED : 0) : 0;
+                        ? AccessibilityEvent.TYPE_VIEW_SELECTED | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED : 0)
+                | (PickupCompletionProbe.ENABLED ? AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED : 0) : 0;
         setServiceInfo(info);
     }
 
@@ -314,6 +315,7 @@ public final class DeliveryService extends AccessibilityService {
         int type = event.getEventType();
         boolean malpsEvent = owner != null && MALPS.contentEquals(owner);
         boolean cameraEvent = owner != null && SAMSUNG_CAMERA.contentEquals(owner);
+        if (malpsEvent && PickupCompletionProbe.ENABLED) PickupCompletionProbe.onEvent(this, event);
         if (enabled && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 && owner != null && "org.delivery.licenseadmin".contentEquals(owner)) {
             var progress = enabledDeliveryProgress();
