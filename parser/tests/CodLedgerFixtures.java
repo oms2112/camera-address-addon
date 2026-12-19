@@ -63,6 +63,15 @@ public final class CodLedgerFixtures {
         equal(null, parse(page.subList(0, 9)));
         equal(null, parse(page.subList(0, 22)));
 
+        // The heading node spans the row, and the call icon describes itself as 전화번호.
+        var wide = new ArrayList<>(page);
+        wide.set(9, new Item("받는사람", 0, 1040, 1080, 1120));
+        wide.add(13, new Item("전화번호", 930, 1160, 1000, 1230));
+        var read = parse(wide);
+        equal("홍길동", read.name());
+        equal("0502-1234-5678", read.phone1());
+        equal("0502-8765-4321", read.phone2());
+
         equal(12000, money("12,000원"));
         equal(0, money("무료"));
 

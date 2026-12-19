@@ -31,7 +31,9 @@ final class CodLedger {
 
     private static final Set<String> LABELS = Set.of("운송장번호", "보내는 사람", "보내는사람", "받는사람", "받는 사람",
             "전화번호1", "전화번호2", "원본", "지번", "도로", "상품명", "수량", "운임구분", "운임", "요청사항");
-    private static final Set<String> IGNORED = Set.of("주소 번역", "주소번역");
+    /** Button names on the page (the call and text icons describe themselves as 전화번호). */
+    private static final Set<String> IGNORED = Set.of("주소 번역", "주소번역", "전화번호", "전화", "통화", "문자",
+            "전화걸기", "문자보내기");
     private static final Pattern WAYBILL = Pattern.compile("\\d{4}-?\\d{4}-?\\d{4}");
     private static final Pattern MONEY = Pattern.compile("([\\d,]+)\\s*원?");
 
@@ -87,7 +89,8 @@ final class CodLedger {
 
     /**
      * The text right of a label, on its row: from the label's top down to the next label below it.
-     * A node that starts left of the label (a container repeating the whole row) is skipped.
+     * The label's own node may span the whole row, so a value only has to start right of where the
+     * label starts. A container repeating the label with its value is skipped.
      */
     private static String value(List<Item> items, int index) {
         Item label = items.get(index);
@@ -101,7 +104,7 @@ final class CodLedger {
                 if (item.top() >= nextTop) break;
                 continue;
             }
-            if (item.left() < label.right() - 4) continue;
+            if (item.left() <= label.left() + 8 || item.text().contains(label.text())) continue;
             if (item.centerY() < label.top() - 8 || item.top() >= nextTop) continue;
             if (!parts.contains(item.text())) parts.add(item.text());
         }
