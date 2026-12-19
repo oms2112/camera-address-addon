@@ -157,36 +157,71 @@ public final class PickupTallyActivity extends Activity {
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
+    /**
+     * Fixes one business on one day by choosing its state: 집하 N건, 집하없음 or 미완료. 반품 and 기타 집하
+     * only have a count.
+     */
     private void editCount(LocalDate date, String key, String name) {
         var day = store.day(date);
+        boolean business = PickupTally.business(key);
+        boolean today = date.equals(PickupTallyStore.today());
+        var form = column();
+        form.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0);
+        var choices = new android.widget.RadioGroup(this);
+        var collected = new android.widget.RadioButton(this);
+        collected.setId(View.generateViewId());
+        collected.setText("집하 있음");
+        collected.setTextSize(16);
+        var none = new android.widget.RadioButton(this);
+        none.setId(View.generateViewId());
+        none.setText("집하없음");
+        none.setTextSize(16);
+        var open = new android.widget.RadioButton(this);
+        open.setId(View.generateViewId());
+        open.setText("미완료");
+        open.setTextSize(16);
         var field = new EditText(this);
         field.setInputType(InputType.TYPE_CLASS_NUMBER);
         field.setSingleLine();
-        field.setText(String.valueOf(day.count(key)));
+        field.setHint("건수");
+        field.setText(day.count(key) > 0 ? String.valueOf(day.count(key)) : "");
         field.setSelectAllOnFocus(true);
-        boolean today = date.equals(PickupTallyStore.today());
-        var builder = new AlertDialog.Builder(this).setTitle(name + (today ? " 오늘" : " " + date.getMonthValue() + "월 " + date.getDayOfMonth() + "일") + " 건수")
-                .setMessage("자동 저장된 건수가 다를 때만 고쳐 주세요.")
-                .setView(ui.dialogField(field))
+        field.setMinHeight(ui.dp(48));
+        if (business) {
+            choices.addView(collected, new LinearLayout.LayoutParams(-1, ui.dp(48)));
+            form.addView(choices);
+            form.addView(field, new LinearLayout.LayoutParams(-1, -2));
+            // The count field sits under 집하 있음, so the other two options form a second group below it.
+            var rest = new android.widget.RadioGroup(this);
+            form.addView(rest);
+            rest.addView(none, new LinearLayout.LayoutParams(-1, ui.dp(48)));
+            rest.addView(open, new LinearLayout.LayoutParams(-1, ui.dp(48)));
+            // The two groups act as one choice.
+            choices.setOnCheckedChangeListener((g, id) -> { if (id != -1) { rest.clearCheck(); field.setEnabled(true); } });
+            rest.setOnCheckedChangeListener((g, id) -> { if (id != -1) { choices.clearCheck(); field.setEnabled(false); } });
+            if (day.count(key) > 0) choices.check(collected.getId());
+            else if (day.isNone(key)) rest.check(none.getId());
+            else rest.check(open.getId());
+            field.setOnFocusChangeListener((v, focus) -> { if (focus) choices.check(collected.getId()); });
+            field.setOnClickListener(v -> choices.check(collected.getId()));
+        } else {
+            form.addView(field, new LinearLayout.LayoutParams(-1, -2));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(name + (today ? " 오늘" : " " + date.getMonthValue() + "월 " + date.getDayOfMonth() + "일"))
+                .setView(form)
                 .setNegativeButton("취소", null)
                 .setPositiveButton("저장", (d, w) -> {
                     int value;
                     try { value = Integer.parseInt(field.getText().toString().trim()); }
                     catch (NumberFormatException blank) { value = 0; }
+                    value = Math.max(0, Math.min(value, 9999));
                     var current = store.day(date);
-                    current.setCount(key, name, Math.max(0, Math.min(value, 9999)));
+                    if (!business || collected.isChecked()) current.setCount(key, name, value);
+                    else if (none.isChecked()) current.setNone(key, name);
+                    else current.setCount(key, name, 0);
                     store.save(current);
-                });
-        if (PickupTally.business(key)) {
-            boolean finished = day.isDone(key);
-            builder.setNeutralButton(finished ? "미완료로 되돌리기" : "집하없음", (d, w) -> {
-                var current = store.day(date);
-                if (finished) current.reopen(key);
-                else current.markNone(key, name);
-                store.save(current);
-            });
-        }
-        builder.show();
+                }).show();
     }
 
     // ---- 업체 목록 ----

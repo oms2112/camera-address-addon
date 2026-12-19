@@ -63,14 +63,25 @@ final class PickupTally {
             none.remove(id);
         }
 
-        /** A correction from the 집하 현황 screen. */
+        /**
+         * A correction from the 집하 현황 screen. A business set to 0 goes back to 미완료, so a day never
+         * shows a finished business with nothing collected and no 집하없음.
+         */
         void setCount(String key, String name, int count) {
             names.put(key, name);
-            if (count <= 0) counts.remove(key);
-            else {
+            if (count <= 0) {
+                counts.remove(key);
+                if (business(key)) reopen(key);
+            } else {
                 counts.put(key, count);
                 if (business(key)) finish(key);
             }
+        }
+
+        /** 집하없음 chosen on the 집하 현황 screen: any count is dropped. */
+        void setNone(String id, String name) {
+            counts.remove(id);
+            markNone(id, name);
         }
 
         private void finish(String id) {

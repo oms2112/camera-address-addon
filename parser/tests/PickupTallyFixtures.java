@@ -124,6 +124,20 @@ public final class PickupTallyFixtures {
         var month = period(List.of(d3, d2, d1), "2026-12-01", "2026-12-31", list);
         equal(20, month.total());
         equal(14, month.rows().get(0).count());
+        // Corrections: 집하없음 → 1건 → 0건 ends 미완료, and 집하없음 drops a count.
+        var fix = new Day("2026-12-19");
+        fix.markNone("b1", "가나상사");
+        fix.setCount("b1", "가나상사", 1);
+        equal(true, fix.isDone("b1"));
+        equal(false, fix.isNone("b1"));
+        fix.setCount("b1", "가나상사", 0);
+        equal(false, fix.isDone("b1"));
+        equal(false, fix.isNone("b1"));
+        equal(0, fix.count("b1"));
+        fix.setCount("b1", "가나상사", 3);
+        fix.setNone("b1", "가나상사");
+        equal(true, fix.isNone("b1"));
+        equal(0, fix.count("b1"));
         System.out.println("Pickup tally checks passed");
     }
 
