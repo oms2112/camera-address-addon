@@ -48,10 +48,18 @@ final class DeliveryProgressPlacement {
      * about one and a half cards, and only page on a fast flick or a drag past half the row.
      */
     static Swipe flingSwipe(Swipe drag) {
+        return flingSwipe(drag,Integer.MIN_VALUE,Integer.MAX_VALUE);
+    }
+
+    /**
+     * The flick stays between safeLeft and safeRight: with gesture navigation a stroke that starts
+     * at a screen edge is taken as the system back gesture and leaves the delivery list.
+     */
+    static Swipe flingSwipe(Swipe drag, int safeLeft, int safeRight) {
         if (drag == null) return null;
         var passage = drag.passage();
         int margin = Math.max(1,passage.height()/2);
-        int left = passage.left()+margin, right = passage.right()-margin;
+        int left = Math.max(passage.left()+margin,safeLeft), right = Math.min(passage.right()-margin,safeRight);
         if (right-left <= drag.rightX()-drag.leftX()) return null;
         return new Swipe(passage,left,right,drag.y());
     }

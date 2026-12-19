@@ -2644,6 +2644,15 @@ public final class DeliveryProgressFixtures {
         var narrow = new DeliveryProgressPlacement.Swipe(box(100,300,200,348),124,176,324);
         check(DeliveryProgressPlacement.flingSwipe(narrow) == null && DeliveryProgressPlacement.flingSwipe(null) == null,
                 "no flick is offered when it would not travel farther than the drag");
+        // Field 12-19: flicks started at x=50 and x=985/1030; with gesture navigation an edge stroke is "back".
+        int edge = 154;
+        var safe = DeliveryProgressPlacement.flingSwipe(drag,edge,1080-edge);
+        check(safe != null && safe.leftX() >= edge && safe.rightX() <= 1080-edge
+                && safe.rightX()-safe.leftX() > drag.rightX()-drag.leftX()
+                && DeliveryProgressPlacement.swipeInsideRow(safe,fieldBand,drag.passage()),
+                "the flick keeps clear of both screen edges and still travels farther than the drag");
+        check(DeliveryProgressPlacement.flingSwipe(drag,400,700) == null,
+                "no flick is offered when the safe zone leaves it no longer than the drag");
         stoppedShortProvesEnds();
     }
 

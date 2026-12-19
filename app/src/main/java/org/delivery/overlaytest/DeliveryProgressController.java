@@ -1744,7 +1744,8 @@ final class DeliveryProgressController {
         lastStripMotionAt = -1;
         float density = service.getResources().getDisplayMetrics().density;
         var drag = DeliveryProgressPlacement.cardSwipe(band,cards,Math.max(5,Math.round(9*density)),Math.round(44*density));
-        var swipe = fling ? DeliveryProgressPlacement.flingSwipe(drag) : drag;
+        int edge = gestureEdge(density), width = service.getResources().getDisplayMetrics().widthPixels;
+        var swipe = fling ? DeliveryProgressPlacement.flingSwipe(drag,edge,width-edge) : drag;
         lastSwipeTravel = swipe == null ? 0 : swipe.rightX()-swipe.leftX();
         if (swipe == null || !setTouchGuards(DeliveryProgressPlacement.touchGuardPieces(view,swipe.passage()))) {
             motionTrace.swipeRejected++;
@@ -1755,6 +1756,19 @@ final class DeliveryProgressController {
         int window = currentWindow;
         gesturePending = true;
         service.postDeliveryTimeout(() -> dispatchCardSwipe(swipe,direction,view,current,window,fling),55);
+    }
+
+    /** Width kept clear at each screen edge so a stroke is never read as the system back gesture. */
+    private int gestureEdge(float density) {
+        int edge = Math.round(56*density);
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                var insets = service.getSystemService(WindowManager.class).getCurrentWindowMetrics()
+                        .getWindowInsets().getInsets(WindowInsets.Type.systemGestures());
+                edge = Math.max(edge,Math.max(insets.left,insets.right)+Math.round(8*density));
+            } catch (RuntimeException unavailable) { /* Keep the fixed margin. */ }
+        }
+        return edge;
     }
 
     private void dispatchCardSwipe(DeliveryProgressPlacement.Swipe swipe, DeliveryZoneSweep.Move direction,
