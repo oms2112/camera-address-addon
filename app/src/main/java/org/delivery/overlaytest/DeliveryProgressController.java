@@ -580,10 +580,21 @@ final class DeliveryProgressController {
     private void deliveryHidden() {
         boolean shown = banner.showsDelivery();
         clearVisit();
-        service.cancelDeliveryTimeout(confirmOutside);
-        if (shown) service.postDeliveryTimeout(confirmOutside,OUTSIDE_GRACE_MS);
-        else showOutside(currentWindow);
+        // Every later read of the other page lands here again (the home refreshes several times a
+        // second): keep the grace already running, or it restarts forever and the banner never hides.
+        // If the timer was dropped, a read past the grace hides the banner itself.
+        long uptime = SystemClock.elapsedRealtime();
+        if (outsideSince >= 0) {
+            if (uptime - outsideSince >= OUTSIDE_GRACE_MS) confirmOutside();
+            return;
+        }
+        if (shown) {
+            outsideSince = uptime;
+            service.postDeliveryTimeout(confirmOutside,OUTSIDE_GRACE_MS);
+        } else showOutside(currentWindow);
     }
+
+    private long outsideSince = -1;
 
     private static final long OUTSIDE_GRACE_MS = 1_200;
     private long deliveryShownAt = Long.MIN_VALUE / 2;
@@ -596,13 +607,18 @@ final class DeliveryProgressController {
         service.cancelDeliveryTimeout(recheck);
         service.postDeliveryTimeout(recheck,Math.max(20,delay));
     }
-    private final Runnable confirmOutside = () -> {
+    private final Runnable confirmOutside = this::confirmOutside;
+
+    private void confirmOutside() {
+        service.cancelDeliveryTimeout(confirmOutside);
+        outsideSince = -1;
         PickupCompletionProbe.note("배송 배너 · 유예 끝 " + (deliveryPage ? "배달완료 재확인 · 유지" : "숨김 처리"));
         if (!deliveryPage) showOutside(currentWindow);
-    };
+    }
 
     private void deliveryHidden(int windowId) {
         service.cancelDeliveryTimeout(confirmOutside);
+        outsideSince = -1;
         clearVisit();
         showOutside(windowId);
     }
