@@ -139,7 +139,7 @@ final class PickupCompletionProbe {
         count[0]++;
         String text = PickupCompletionText.sanitize(node.getText());
         String desc = PickupCompletionText.sanitize(node.getContentDescription());
-        if ("집하완료".equals(text) || "전산집하".equals(text)) marker[0] = true;
+        if ("집하완료".equals(text) || "전산집하".equals(text) || "화물추적".equals(text)) marker[0] = true;
         String id = node.getViewIdResourceName();
         boolean clickable = node.isClickable();
         if (lines.size() < LINES && (!text.isEmpty() || !desc.isEmpty() || clickable || id != null)) {

@@ -185,6 +185,11 @@ public final class MainActivity extends Activity {
                 () -> startActivity(new Intent(this, DeliveryProgressActivity.class)));
         managementAction(progressGrid, "집하 현황", R.drawable.ui_activity_line, ui.info, getColor(R.color.dashboard_memo_tile),
                 () -> startActivity(new Intent(this, PickupTallyActivity.class)));
+        LinearLayout codGrid = managementRow(management);
+        managementAction(codGrid, "착불 관리", R.drawable.ui_bookmark, ui.info, getColor(R.color.dashboard_memo_tile),
+                () -> startActivity(new Intent(this, CodLedgerActivity.class)));
+        codGrid.addView(new View(this), managementCell(codGrid));
+        codGrid.addView(new View(this), managementCell(codGrid));
 
         LinearLayout features = section(body, "기능 설정");
         LinearLayout cameraOptions = collapsibleSection(features, "카메라와 주소 안내", "카메라 열기 · 동 확인 · 주소 음성",

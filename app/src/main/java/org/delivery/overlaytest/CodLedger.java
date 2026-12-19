@@ -1,0 +1,233 @@
+package org.delivery.overlaytest;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * 착불 관리: reads one parcel from Smile Master's 화물추적 page, keeps unpaid 착불 parcels, and builds
+ * the reminder text. Pure, so it runs in host tests.
+ */
+final class CodLedger {
+    private CodLedger() {}
+
+    /** One text node of the 화물추적 page, in tree order, with its screen bounds. */
+    record Item(String text, int left, int top, int right, int bottom) {
+        int centerY() { return (top + bottom) / 2; }
+    }
+
+    /** What the 화물추적 page shows for the receiver and the parcel. */
+    record Parcel(String waybill, String name, String phone1, String phone2, String address,
+                  String product, String quantity, String fareType, int fare) {
+        boolean cod() { return fareType.replaceAll("\\s+", "").equals("착불"); }
+    }
+
+    private static final Set<String> LABELS = Set.of("운송장번호", "보내는 사람", "보내는사람", "받는사람", "받는 사람",
+            "전화번호1", "전화번호2", "원본", "지번", "도로", "상품명", "수량", "운임구분", "운임", "요청사항");
+    private static final Set<String> IGNORED = Set.of("주소 번역", "주소번역");
+    private static final Pattern WAYBILL = Pattern.compile("\\d{4}-?\\d{4}-?\\d{4}");
+    private static final Pattern MONEY = Pattern.compile("([\\d,]+)\\s*원?");
+
+    static boolean label(String text) { return LABELS.contains(text.trim()); }
+
+    /** The receiver and parcel, or null when the page has not loaded far enough to read them. */
+    static Parcel parse(List<Item> raw) {
+        var items = new ArrayList<Item>();
+        for (var item : raw) {
+            String text = item.text() == null ? "" : item.text().replaceAll("\\s+", " ").trim();
+            if (!text.isEmpty() && !IGNORED.contains(text))
+                items.add(new Item(text, item.left(), item.top(), item.right(), item.bottom()));
+        }
+        int receiver = find(items, 0, "받는사람", "받는 사람");
+        if (receiver < 0) return null;
+        String waybill = "";
+        for (var item : items) {
+            if (WAYBILL.matcher(item.text()).matches()) { waybill = item.text(); break; }
+        }
+        int product = find(items, receiver + 1, "상품명");
+        int end = product < 0 ? items.size() : product;
+        String name = value(items, receiver);
+        String phone1 = valueIn(items, receiver + 1, end, "전화번호1");
+        String phone2 = valueIn(items, receiver + 1, end, "전화번호2");
+        String address = valueIn(items, receiver + 1, end, "원본");
+        if (address.isEmpty()) address = valueIn(items, receiver + 1, end, "도로");
+        if (address.isEmpty()) address = valueIn(items, receiver + 1, end, "지번");
+        String productName = valueIn(items, receiver + 1, items.size(), "상품명");
+        String quantity = valueIn(items, receiver + 1, items.size(), "수량");
+        String fareType = valueIn(items, receiver + 1, items.size(), "운임구분");
+        String fareText = valueIn(items, receiver + 1, items.size(), "운임");
+        if (fareType.isEmpty() || waybill.isEmpty()) return null;
+        return new Parcel(waybill, name, phone1, phone2, address, productName, quantity, fareType, money(fareText));
+    }
+
+    static int money(String text) {
+        var m = MONEY.matcher(text == null ? "" : text.trim());
+        if (!m.matches()) return 0;
+        try { return Integer.parseInt(m.group(1).replace(",", "")); } catch (NumberFormatException big) { return 0; }
+    }
+
+    private static int find(List<Item> items, int from, String... names) {
+        for (int i = Math.max(0, from); i < items.size(); i++)
+            for (String name : names) if (items.get(i).text().equals(name)) return i;
+        return -1;
+    }
+
+    private static String valueIn(List<Item> items, int from, int to, String label) {
+        for (int i = from; i < to && i < items.size(); i++)
+            if (items.get(i).text().equals(label)) return value(items, i);
+        return "";
+    }
+
+    /**
+     * The text right of a label, on its row: from the label's top down to the next label below it.
+     * A node that starts left of the label (a container repeating the whole row) is skipped.
+     */
+    private static String value(List<Item> items, int index) {
+        Item label = items.get(index);
+        int nextTop = Integer.MAX_VALUE;
+        for (var item : items)
+            if (label(item.text()) && item.top() > label.top() + 4 && item.top() < nextTop) nextTop = item.top();
+        var parts = new ArrayList<String>();
+        for (int i = index + 1; i < items.size(); i++) {
+            Item item = items.get(i);
+            if (label(item.text())) {
+                if (item.top() >= nextTop) break;
+                continue;
+            }
+            if (item.left() < label.right() - 4) continue;
+            if (item.centerY() < label.top() - 8 || item.top() >= nextTop) continue;
+            if (!parts.contains(item.text())) parts.add(item.text());
+        }
+        // A wrapper holding all the row's parts is dropped when the parts are also listed.
+        if (parts.size() > 1) {
+            String joined = String.join(" ", parts.subList(1, parts.size()));
+            if (parts.get(0).replace(" ", "").equals(joined.replace(" ", ""))) parts.remove(0);
+        }
+        return String.join(" ", parts).trim();
+    }
+
+    // ---- ledger ----
+
+    /** One 착불 parcel. Collecting it erases the phone numbers, address and product. */
+    record Entry(String waybill, String name, String phone1, String phone2, String address, String product,
+                 int fare, String registered, String collected) {
+        boolean paid() { return !collected.isEmpty(); }
+
+        Entry collect(LocalDate on) {
+            return new Entry(waybill, name, "", "", "", "", fare, registered, on.toString());
+        }
+
+        Entry reopen() { return new Entry(waybill, name, phone1, phone2, address, product, fare, registered, ""); }
+
+        String phone() { return !phone1.isEmpty() ? phone1 : phone2; }
+
+        JSONObject toJson() throws JSONException {
+            return new JSONObject().put("waybill", waybill).put("name", name).put("phone1", phone1)
+                    .put("phone2", phone2).put("address", address).put("product", product).put("fare", fare)
+                    .put("registered", registered).put("collected", collected);
+        }
+
+        static Entry fromJson(JSONObject o) {
+            return new Entry(o.optString("waybill"), o.optString("name"), o.optString("phone1"),
+                    o.optString("phone2"), o.optString("address"), o.optString("product"), o.optInt("fare"),
+                    o.optString("registered"), o.optString("collected"));
+        }
+
+        static Entry of(Parcel parcel, LocalDate on) {
+            return new Entry(parcel.waybill(), parcel.name(), parcel.phone1(), parcel.phone2(), parcel.address(),
+                    parcel.product(), parcel.fare(), on.toString(), "");
+        }
+    }
+
+    static String digits(String waybill) { return waybill.replaceAll("\\D", ""); }
+
+    /** Adds or refreshes a parcel. A paid parcel registered again stays paid. */
+    static List<Entry> register(List<Entry> list, Entry entry) {
+        var out = new ArrayList<Entry>();
+        boolean replaced = false;
+        for (var e : list) {
+            if (!replaced && digits(e.waybill()).equals(digits(entry.waybill()))) {
+                out.add(e.paid() ? e : new Entry(entry.waybill(), entry.name(), entry.phone1(), entry.phone2(),
+                        entry.address(), entry.product(), entry.fare(), e.registered(), ""));
+                replaced = true;
+            } else out.add(e);
+        }
+        if (!replaced) out.add(0, entry);
+        return out;
+    }
+
+    /** Parcels shown as one card: one customer's unpaid parcels, or one customer's parcels paid the same day. */
+    record Group(String key, List<Entry> entries) {
+        Entry first() { return entries.get(0); }
+        boolean paid() { return first().paid(); }
+        int total() { int sum = 0; for (var e : entries) sum += e.fare(); return sum; }
+        String oldest() {
+            String date = first().registered();
+            for (var e : entries) if (e.registered().compareTo(date) < 0) date = e.registered();
+            return date;
+        }
+    }
+
+    static List<Group> groups(List<Entry> list) {
+        var map = new LinkedHashMap<String, List<Entry>>();
+        for (var e : list) {
+            String key = e.paid() ? "paid|" + e.name() + "|" + e.collected()
+                    : "open|" + e.name() + "|" + e.phone().replaceAll("\\D", "");
+            map.computeIfAbsent(key, k -> new ArrayList<>()).add(e);
+        }
+        var out = new ArrayList<Group>();
+        for (var e : map.entrySet()) out.add(new Group(e.getKey(), e.getValue()));
+        return out;
+    }
+
+    /** Days since the oldest parcel of an unpaid card was registered. */
+    static long age(Group group, LocalDate today) {
+        return java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(group.oldest()), today);
+    }
+
+    static boolean overdue(Group group, LocalDate today, int days) {
+        return !group.paid() && age(group, today) >= days;
+    }
+
+    static boolean matches(Group group, String query) {
+        String q = query == null ? "" : query.replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return true;
+        for (var e : group.entries()) {
+            String hay = (e.name() + e.address() + e.phone1() + e.phone2() + e.waybill() + digits(e.waybill()))
+                    .replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+            if (hay.contains(q) || (!q.replaceAll("\\D", "").isEmpty() && q.equals(q.replaceAll("\\D", ""))
+                    && (e.phone1() + e.phone2()).replaceAll("\\D", "").contains(q))) return true;
+        }
+        return false;
+    }
+
+    static String won(int amount) { return String.format(Locale.KOREA, "%,d원", amount); }
+
+    /** The reminder the driver sends from their own messaging app. */
+    static String reminder(Group group, String bank, String account, String holder) {
+        LocalDate date = LocalDate.parse(group.oldest());
+        var first = group.first();
+        // Oldest parcel first, so the date, the product and the waybills read in order.
+        var entries = new ArrayList<>(group.entries());
+        entries.sort((x, y) -> x.registered().equals(y.registered())
+                ? x.waybill().compareTo(y.waybill()) : x.registered().compareTo(y.registered()));
+        String product = "";
+        for (var e : entries) if (!e.product().isEmpty()) { product = e.product(); break; }
+        if (!product.isEmpty() && group.entries().size() > 1) product += " 외 " + (group.entries().size() - 1) + "건";
+        var waybills = new ArrayList<String>();
+        for (var e : entries) waybills.add(e.waybill());
+        String payTo = (bank.trim() + " " + account.trim()).trim();
+        if (!holder.trim().isEmpty()) payTo += " (예금주 " + holder.trim() + ")";
+        return "[롯데택배] 안녕하세요? " + first.name() + " 고객님, " + date.getMonthValue() + "월 " + date.getDayOfMonth()
+                + "일 " + (product.isEmpty() ? "" : product + " ") + "착불비 " + group.entries().size() + "건 "
+                + won(group.total()) + "이 입금되지 않고 있습니다. "
+                + (payTo.isEmpty() ? "" : payTo + "로 ") + "입금 부탁드립니다.\n송장번호 : " + String.join(", ", waybills);
+    }
+}

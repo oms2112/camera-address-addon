@@ -51,6 +51,12 @@ public final class DeliveryService extends AccessibilityService {
     static DeliveryService current;
     private PickupTallyController pickupTally;
 
+    private CodTrackController codTrack;
+    private CodTrackController codTrack() {
+        if (codTrack == null) codTrack = new CodTrackController(this);
+        return codTrack;
+    }
+
     private PickupTallyController pickupTally() {
         if (pickupTally == null) pickupTally = new PickupTallyController(this);
         return pickupTally;
@@ -324,6 +330,7 @@ public final class DeliveryService extends AccessibilityService {
         boolean cameraEvent = owner != null && SAMSUNG_CAMERA.contentEquals(owner);
         if (malpsEvent && PickupCompletionProbe.ENABLED) PickupCompletionProbe.onEvent(this, event);
         if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) pickupTally().onEvent(event);
+        if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) codTrack().onEvent(event);
         if (enabled && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 && owner != null && "org.delivery.licenseadmin".contentEquals(owner)) {
             var progress = enabledDeliveryProgress();
@@ -1414,6 +1421,7 @@ public final class DeliveryService extends AccessibilityService {
 
     private void clearSession() {
         if (pickupTally != null) pickupTally.hide();
+        if (codTrack != null) codTrack.hide();
         leaveDeliveryProgress();
         resetScanList();
         handler.removeCallbacks(contentRefresh);

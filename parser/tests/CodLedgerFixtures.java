@@ -1,0 +1,116 @@
+package org.delivery.overlaytest;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+import static org.delivery.overlaytest.CodLedger.*;
+
+public final class CodLedgerFixtures {
+    public static void main(String[] args) throws Exception {
+        // 화물추적 page as laid out on a 1080-wide screen (made-up customer).
+        var page = new ArrayList<Item>();
+        page.add(new Item("화물추적", 400, 60, 680, 140));
+        page.add(new Item("운송장번호", 30, 220, 200, 270));
+        page.add(new Item("1234-5678-9012", 260, 200, 930, 290));
+        page.add(new Item("보내는 사람", 30, 400, 240, 460));
+        page.add(new Item("보내는상회", 300, 400, 500, 460));
+        page.add(new Item("전화번호1", 30, 520, 200, 570));
+        page.add(new Item("010-1111-2222", 300, 520, 600, 570));
+        page.add(new Item("원본", 30, 700, 120, 750));
+        page.add(new Item("서울 중구 보내는길 1", 300, 700, 860, 750));
+        page.add(new Item("받는사람", 30, 1050, 200, 1110));
+        page.add(new Item("홍길동", 290, 1050, 400, 1110));
+        page.add(new Item("전화번호1", 30, 1170, 200, 1220));
+        page.add(new Item("0502-1234-5678", 290, 1170, 600, 1220));
+        page.add(new Item("전화번호2", 30, 1270, 200, 1320));
+        page.add(new Item("0502-8765-4321", 290, 1270, 600, 1320));
+        page.add(new Item("원본", 30, 1370, 120, 1420));
+        page.add(new Item("경기 시흥시 월곶동 1-2 101동 501호", 290, 1370, 860, 1470));
+        page.add(new Item("주소 번역", 880, 1370, 1050, 1420));
+        page.add(new Item("지번", 30, 1500, 120, 1550));
+        page.add(new Item("경기 시흥시 월곶동 1-2", 290, 1500, 860, 1550));
+        page.add(new Item("상품명", 30, 1830, 160, 1880));
+        page.add(new Item("[브랜드]참깨 드레싱[1개]", 290, 1830, 900, 1880));
+        page.add(new Item("수량", 30, 1920, 120, 1970));
+        page.add(new Item("1", 290, 1920, 320, 1970));
+        page.add(new Item("운임구분", 30, 2010, 200, 2060));
+        page.add(new Item("착불", 290, 2010, 380, 2060));
+        page.add(new Item("운임", 30, 2100, 120, 2150));
+        page.add(new Item("2,500원", 290, 2100, 450, 2150));
+        page.add(new Item("요청사항", 30, 2260, 200, 2310));
+        page.add(new Item("문 앞", 290, 2260, 400, 2310));
+        var parcel = parse(page);
+        equal("1234-5678-9012", parcel.waybill());
+        equal("홍길동", parcel.name());
+        equal("0502-1234-5678", parcel.phone1());
+        equal("0502-8765-4321", parcel.phone2());
+        equal("경기 시흥시 월곶동 1-2 101동 501호", parcel.address());
+        equal("[브랜드]참깨 드레싱[1개]", parcel.product());
+        equal("1", parcel.quantity());
+        equal(true, parcel.cod());
+        equal(2500, parcel.fare());
+
+        // A row wrapper repeating its parts, and 선불.
+        var prepaid = new ArrayList<>(page);
+        prepaid.set(25, new Item("선불", 290, 2010, 380, 2060));
+        prepaid.add(11, new Item("홍길동", 290, 1050, 400, 1110));
+        equal(false, parse(prepaid).cod());
+        equal("홍길동", parse(prepaid).name());
+
+        // Not loaded yet: no receiver section or no fare type.
+        equal(null, parse(page.subList(0, 9)));
+        equal(null, parse(page.subList(0, 22)));
+
+        equal(12000, money("12,000원"));
+        equal(0, money("무료"));
+
+        // Ledger: register, re-register, collect erases contact details, reopen.
+        var today = LocalDate.parse("2026-12-19");
+        var a = Entry.of(parcel, LocalDate.parse("2026-12-15"));
+        var list = register(List.of(), a);
+        list = register(list, Entry.of(parcel, today));
+        equal(1, list.size());
+        equal("2026-12-15", list.get(0).registered());
+        var second = new Entry("1234-5678-9013", "홍길동", "0502-1234-5678", "", "주소", "물건", 3000, "2026-12-18", "");
+        list = register(list, second);
+        var groups = groups(list);
+        equal(1, groups.size());
+        equal(2, groups.get(0).entries().size());
+        equal(5500, groups.get(0).total());
+        equal("2026-12-15", groups.get(0).oldest());
+        equal(4L, age(groups.get(0), today));
+        equal(true, overdue(groups.get(0), today, 3));
+        equal(false, overdue(groups.get(0), today, 5));
+        equal(true, matches(groups.get(0), "월곶동"));
+        equal(true, matches(groups.get(0), "567890"));
+        equal(true, matches(groups.get(0), "12345678"));
+        equal(false, matches(groups.get(0), "김철수"));
+
+        String text = reminder(groups.get(0), "국민은행", "123-45-678", "");
+        equal("[롯데택배] 안녕하세요? 홍길동 고객님, 12월 15일 [브랜드]참깨 드레싱[1개] 외 1건 착불비 2건 5,500원이 "
+                + "입금되지 않고 있습니다. 국민은행 123-45-678로 입금 부탁드립니다.\n송장번호 : 1234-5678-9012, 1234-5678-9013", text);
+
+        equal(second, list.get(0));
+        var paid = list.get(1).collect(today);
+        equal("", paid.phone1());
+        equal("", paid.phone2());
+        equal("", paid.address());
+        equal("", paid.product());
+        equal("홍길동", paid.name());
+        equal(2500, paid.fare());
+        equal(true, paid.paid());
+        equal(false, overdue(groups(List.of(paid)).get(0), today, 0));
+        equal(paid, register(List.of(paid), Entry.of(parcel, today)).get(0));
+        equal(false, paid.reopen().paid());
+        equal(paid, Entry.fromJson(paid.toJson()));
+        equal(second, Entry.fromJson(second.toJson()));
+        System.out.println("COD ledger checks passed");
+    }
+
+    private static void equal(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual))
+            throw new AssertionError("expected <" + expected + "> but was <" + actual + ">");
+    }
+}
