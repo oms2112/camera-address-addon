@@ -46,6 +46,8 @@
   .shots img, .phones img, .banner-img { width:100%; height:auto; border-radius:18px; display:block; border:1px solid var(--line); }
   .phones { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
   .banner-img { max-width:420px; margin:0 auto 18px; }
+  .steps { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),280px)); gap:12px; margin:10px 0 6px; }
+  .steps img { width:100%; height:auto; border-radius:16px; border:1px solid var(--line); display:block; }
   @media (max-width:560px) { header.top nav { display:none; } th { width:40%; }
     .hero { grid-template-columns:minmax(0,1fr); } .hero img { max-width:300px; margin:0 auto; }
     .shots { grid-template-columns:minmax(0,1fr); }
@@ -125,6 +127,9 @@
       <li>위의 <b>최신 버전 내려받기</b>를 누릅니다.</li>
       <li>"유해한 파일일 수 있습니다" 같은 안내가 나오면 <b>다운로드</b>를 누릅니다.</li>
     </ol>
+    <div class="steps">
+      <img src="img/install-1-download.png" width="1080" height="1350" loading="lazy" alt="1단계: 파일이 유해할 수 있다는 안내에서 다운로드 누르기">
+    </div>
     <h3>2. 설치 허용하고 설치하기</h3>
     <ol>
       <li>다운로드가 끝나면 알림이나 <b>내 파일 → 다운로드</b>에서 <b>LotteDeliveryPlus.apk</b>를 누릅니다. 업데이트 연결을 위해 파일 이름은 그대로 두었습니다.</li>
@@ -132,6 +137,11 @@
       <li><b>설치</b>를 누릅니다.</li>
       <li>"Play 프로텍트" 경고가 나오면 <b>세부정보 더보기 → 무시하고 설치</b>(또는 <b>설치</b>)를 누릅니다. 앱 검사 요청은 보내지 않아도 됩니다.</li>
     </ol>
+    <div class="steps">
+      <img src="img/install-2-source.png" width="1080" height="1350" loading="lazy" alt="2단계: 알 수 없는 앱 설치에서 이 출처 허용 켜기">
+      <img src="img/install-3-install.png" width="1080" height="1350" loading="lazy" alt="3단계: SM비서 설치 누르기">
+      <img src="img/install-4-protect.png" width="1080" height="1350" loading="lazy" alt="4단계: Play 프로텍트 경고에서 무시하고 설치 누르기">
+    </div>
     <h3>3. 접근성 권한 켜기</h3>
     <ol>
       <li>앱을 열면 안내에 따라 <b>설정 → 접근성 → 설치된 앱 → SM비서</b>로 이동해 <b>사용</b>을 켜고 <b>허용</b>을 누릅니다.</li>
@@ -143,23 +153,33 @@
         </ul>
       </li>
     </ol>
+    <div class="steps">
+      <img src="img/install-5-access.png" width="1080" height="1350" loading="lazy" alt="5단계: 접근성에서 SM비서 사용 켜기">
+      <img src="img/install-6-restricted.png" width="1080" height="1350" loading="lazy" alt="6단계: 애플리케이션 정보의 더보기 메뉴에서 제한된 설정 허용">
+    </div>
     <h3>4. 알림과 배터리 설정</h3>
     <ol>
       <li>알림 허용을 물으면 <b>허용</b>을 누릅니다.</li>
       <li>배터리 사용 제한 해제를 물으면 <b>허용</b>을 누릅니다. 꺼져 있으면 일하는 중에 앱이 멈출 수 있습니다.<br>
         직접 바꾸려면 <b>설정 → 애플리케이션 → SM비서 → 배터리 → 제한 없음</b>을 선택합니다.</li>
     </ol>
+    <div class="steps">
+      <img src="img/install-7-battery.png" width="1080" height="1350" loading="lazy" alt="7단계: 배터리에서 제한 없음 선택">
+    </div>
     <h3>5. 처음 실행</h3>
     <ol>
       <li>설치하면 <b>5일 무료 체험</b>이 바로 시작됩니다.</li>
       <li>앱 첫 화면의 <b>LP-로 시작하는 사용자 번호</b>는 이용권 구매와 문의에 쓰니 기억해 두세요.</li>
     </ol>
+    <div class="steps">
+      <img src="img/install-8-start.png" width="1080" height="1350" loading="lazy" alt="8단계: 앱 첫 화면에서 5일 남음과 사용자 번호 확인">
+    </div>
     <h3>업데이트</h3>
     <ul>
       <li>새 버전이 나오면 앱에서 알려 줍니다. 안내에 따라 받으면 설정과 등록 주소는 그대로 유지됩니다.</li>
       <li>앱을 지웠다 다시 설치하면 휴대폰 안의 등록 주소와 메모가 지워집니다. 지우기 전에 <b>백업 및 복원</b>으로 백업해 두세요.</li>
     </ul>
-    <p style="color:var(--muted);font-size:14px">휴대폰 기종이나 안드로이드 버전에 따라 메뉴 이름이 조금 다를 수 있습니다. 막히는 곳이 있으면 <a href="https://open.kakao.com/o/squw9MYi" target="_blank" rel="noopener">카카오톡 오픈채팅</a>으로 화면을 찍어 보내 주세요.</p>
+    <p style="color:var(--muted);font-size:14px">그림은 이해를 돕기 위한 예시입니다. 휴대폰 기종이나 안드로이드 버전에 따라 화면과 메뉴 이름이 조금 다를 수 있습니다. 막히는 곳이 있으면 <a href="https://open.kakao.com/o/squw9MYi" target="_blank" rel="noopener">카카오톡 오픈채팅</a>으로 화면을 찍어 보내 주세요.</p>
   </section>
 
   <section id="progress">
