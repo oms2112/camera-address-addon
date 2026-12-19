@@ -243,7 +243,7 @@ public final class OnlineAdminActivity extends Activity {
                 +(member.optBoolean("expiring") ? " · 7일 이내 만료" : ""),13,color);
         long expiry = expiry(member.optString("expires_at"));
         text(card,"남은 "+daysLeft(expiry)+"일 · "+date(expiry)+" 만료",13,INK);
-        text(card,"최근 인증 "+recent(expiry(member.optString("last_auth_at"))),13,MUTED);
+        text(card,"최근 인증 "+recent(expiry(member.optString("last_auth_at")))+appVersion(member),13,MUTED);
         card.setContentDescription(member.optString("alias")+" 이용 관리");
         card.setFocusable(true);
         card.setOnClickListener(view -> { if (!busy) manage(member,expiry); });
@@ -256,7 +256,7 @@ public final class OnlineAdminActivity extends Activity {
         content.setPadding(dp(18),dp(6),dp(18),dp(8));
         text(content,"등록 "+date(expiry(member.optString("registered_at")))
                 +" · 최초 체험 "+dateOrNone(expiry(member.optString("first_trial_at"))),13,MUTED);
-        text(content,"최근 인증 "+recent(expiry(member.optString("last_auth_at")))
+        text(content,"최근 인증 "+recent(expiry(member.optString("last_auth_at")))+appVersion(member)
                 +"\n서버가 보낸 만료일 "+dateOrNone(expiry(member.optString("last_auth_expiry")))
                 +"\n기기에서 저장한 만료일 "+dateOrNone(expiry(member.optString("last_ack_expiry")))
                 +" · "+recent(expiry(member.optString("last_ack_at"))),13,MUTED);
@@ -519,6 +519,13 @@ public final class OnlineAdminActivity extends Activity {
     private LinearLayout column() { return ui.column(); }
     private LinearLayout row() { return ui.row(); }
     private GradientDrawable shape(int color,boolean border) { return ui.shape(color,border ? AdminUi.BORDER : 0); }
+
+    /** The version the device reported at its latest authentication; apps up to 1.4.2 report none. */
+    static String appVersion(JSONObject member) {
+        if (expiry(member.optString("last_auth_at")) <= 0) return "";
+        String name = member.isNull("last_app_version") ? "" : member.optString("last_app_version");
+        return " · 앱 " + (name.matches("[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}") ? name : "1.4.2 이하");
+    }
 
     private static long expiry(String iso) {
         try { return OffsetDateTime.parse(iso).toInstant().toEpochMilli(); }

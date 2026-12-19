@@ -200,7 +200,9 @@ final class TrialAccess {
         if (device.isEmpty()) return UNAVAILABLE;
         long started = SystemClock.elapsedRealtime();
         try {
-            var body = new JSONObject().put("device",device).put("home_profile",true);
+            // The version is shown to the administrator only; it carries no customer data.
+            var body = new JSONObject().put("device",device).put("home_profile",true)
+                    .put("app_version",BuildConfig.VERSION_NAME).put("app_code",BuildConfig.VERSION_CODE);
             if (alias != null) body.put("alias",alias);
             if (offlineCode != null) body.put("offline_code",offlineCode).put("use_assigned",assigned);
             var reply = post(offlineCode == null ? "check" : "migrate",body);

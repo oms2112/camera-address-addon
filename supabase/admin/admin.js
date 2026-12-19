@@ -113,6 +113,9 @@ function card(account) {
   const expiry = Date.parse(account.expires_at);
   get("remaining").textContent = Math.max(0, Math.ceil((expiry - Date.now()) / day)) + "일";
   get("expiry").textContent = date.format(expiry);
+  // Apps up to 1.4.2 authenticate without reporting a version.
+  get("app").textContent = !account.last_auth_at ? "기록 없음"
+    : /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(account.last_app_version ?? "") ? account.last_app_version : "1.4.2 이하";
   const choices = [...node.querySelectorAll("input[type=radio]")];
   choices.forEach(input => input.name = "duration-" + account.id);
   const estimate = get("estimate"), extend = get("extend"), pause = get("pause");

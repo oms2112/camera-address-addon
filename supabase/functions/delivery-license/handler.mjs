@@ -2,6 +2,14 @@ const DEVICE = /^[A-Za-z0-9_-]{16}$/;
 const REQUEST = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const STATES = new Set(["active", "paused", "expired", "transferred", "unregistered"]);
 const MAX_OFFLINE = 12 * 60 * 60_000;
+const APP_VERSION = /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/;
+
+/** The reported app version is display-only: anything malformed is stored as unknown, never refused. */
+function appVersion(body) {
+  const name = typeof body.app_version === "string" && APP_VERSION.test(body.app_version) ? body.app_version : null;
+  const code = Number.isSafeInteger(body.app_code) && body.app_code >= 1 && body.app_code <= 99_999_999 ? body.app_code : null;
+  return { p_app_version: name, p_app_code: name === null ? null : code };
+}
 
 function encoded(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
@@ -118,6 +126,7 @@ export function handler({ backend, signingKey, verifyOffline, adminOrigin, now =
         if (Number.isSafeInteger(result.account))
           await backend.rpc("delivery_record_auth", {
             p_device: device, p_account: result.account, p_issued: issued, p_expiry: result.expiry,
+            ...appVersion(body),
           });
         return json({ grant: signed });
       }

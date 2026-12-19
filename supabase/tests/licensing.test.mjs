@@ -19,6 +19,7 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     await db.exec(await readFile(new URL("../migrations/202612160001_delivery_license_management.sql", import.meta.url), "utf8"));
     await db.exec(await readFile(new URL("../migrations/202612160002_delivery_home_profile.sql", import.meta.url), "utf8"));
     await db.exec(await readFile(new URL("../migrations/202612160003_delivery_number_suffix.sql", import.meta.url), "utf8"));
+    await db.exec(await readFile(new URL("../migrations/202612190001_delivery_app_version.sql", import.meta.url), "utf8"));
     const migrated = (await db.query("select * from public.delivery_license_accounts where alias='기존 기사'")).rows[0];
     assert.deepEqual(migrated.expires_at,old.expires_at);
     assert.deepEqual(migrated.first_trial_at,migrated.registered_at);
@@ -38,7 +39,7 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
       delivery_license_list: ["p_query", "p_offset", "p_filter"],
       delivery_license_manage: ["p_actor", "p_id", "p_action", "p_value", "p_request", "p_expected"],
       delivery_device_license: ["p_device", "p_alias", "p_offline_expiry", "p_use_assigned"],
-      delivery_record_auth: ["p_device", "p_account", "p_issued", "p_expiry"],
+      delivery_record_auth: ["p_device", "p_account", "p_issued", "p_expiry", "p_app_version", "p_app_code"],
       delivery_ack_auth: ["p_device", "p_issued", "p_expiry"],
       delivery_license_provision: ["p_actor", "p_device", "p_alias", "p_expiry", "p_request"],
     };
@@ -148,6 +149,25 @@ test("trial registration, restore, extension, pause, resume, transfer and databa
     assert.equal((await post("ack",{device:next,grant:received.grant+"X"})).status,403);
     assert.equal((await post("ack",{device:next,grant:received.grant})).status,200);
     const afterRefresh = (await (await post("overview", {query:"가상"},auth)).json()).rows[0];
+    assert.equal(afterRefresh.last_app_version,null);
+    assert.equal(afterRefresh.last_app_code,null);
+    const reported = async (extra) => {
+      await new Promise(resolve => setTimeout(resolve,3));
+      assert.equal((await post("check",{device:next,home_profile:true,...extra})).status,200);
+      return (await (await post("overview", {query:"가상"},auth)).json()).rows[0];
+    };
+    const current = await reported({app_version:"1.4.3",app_code:190});
+    assert.equal(current.last_app_version,"1.4.3");
+    assert.equal(current.last_app_code,190);
+    const malformed = await reported({app_version:"1.4.3-test'; drop",app_code:190});
+    assert.equal(malformed.last_app_version,null);
+    assert.equal(malformed.last_app_code,null);
+    const noCode = await reported({app_version:"1.4.4",app_code:"191"});
+    assert.equal(noCode.last_app_version,"1.4.4");
+    assert.equal(noCode.last_app_code,null);
+    const older = await reported({});
+    assert.equal(older.last_app_version,null);
+    assert.ok(Date.parse(older.last_auth_at) > Date.parse(current.last_auth_at));
     assert.equal(Date.parse(afterRefresh.last_auth_expiry),Date.parse(afterRefresh.expires_at));
     assert.equal(Date.parse(afterRefresh.last_ack_expiry),Date.parse(afterRefresh.expires_at));
     assert.equal((await change("deduct","2")).status,200);
