@@ -162,6 +162,10 @@ final class PickupTallyController {
 
     /** Whether this visit to 집하완료 has already been moved (or left) on 일반집하. */
     private boolean autoTabUsed;
+    /** When 일반집하 was first seen on this visit; the tap waits until the page has settled. */
+    private long generalSeenAt;
+    private static final long AUTO_TAB_DELAY_MS = 1000;
+    private final Runnable autoTabRead = this::read;
 
     /**
      * Moves 집하완료 from 일반집하 to 전산집하 once per visit. Only the tab is touched; if the driver
@@ -170,16 +174,29 @@ final class PickupTallyController {
     private void autoComputerTab(Found found, Rect window) {
         if (found.send == null && !found.general) {
             autoTabUsed = false;
+            generalSeenAt = 0;
+            main.removeCallbacks(autoTabRead);
             return;
         }
         if (found.send != null) {
             autoTabUsed = true;
+            generalSeenAt = 0;
+            main.removeCallbacks(autoTabRead);
             return;
         }
         if (autoTabUsed || !store.autoComputerTab() || found.computerTab == null) return;
         Rect tab = new Rect();
         found.computerTab.getBoundsInScreen(tab);
         if (tab.isEmpty() || tab.top > window.top + window.height() / 3) return;
+        long now = SystemClock.uptimeMillis();
+        if (generalSeenAt == 0) generalSeenAt = now;
+        long wait = AUTO_TAB_DELAY_MS - (now - generalSeenAt);
+        if (wait > 0) {
+            // Check again once the page has settled; a fresh read decides whether to tap.
+            main.removeCallbacks(autoTabRead);
+            main.postDelayed(autoTabRead, wait + 50);
+            return;
+        }
         autoTabUsed = true;
         if (clickable(found.computerTab)) return;
         var path = new android.graphics.Path();
