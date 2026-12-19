@@ -3540,9 +3540,24 @@ public final class DeliveryProgressFixtures {
 
         var many = new ServerDeliveryWatch.Frame(Map.of(B,z(2,null),C,z(6,null),d,z(34,null),e,z(27,null)),null,false,false,
                 new ServerDeliveryWatch.RowFront(List.of(B,C,d,e),false,true,known));
+        var three = new DeliveryProgress.PhotoCompletionWatch();
         var two = new ServerDeliveryWatch();
         two.observe(many,0);
-        check(two.settledFrame(400) == null,"a front card with more than one parcel left is no unselected baseline");
+        three.remember(two.settledFrame(400),400);
+        check(three.photoOpened(2_000) && three.received(ServerDeliveryWatch.Notice.SENT,9_000),
+                "a front card with several parcels left is also a baseline");
+        closed = null;
+        for (long t = 9_500; t <= 14_000 && closed == null; t += 500) closed = three.observe(after,t);
+        check(new ServerDeliveryWatch.Result(B,2,0,ServerDeliveryWatch.Notice.SENT).equals(closed),
+                "parcels sent together on one photo close the vanished front card with all of them");
+        var partly = new ServerDeliveryWatch.Frame(Map.of(B,z(1,null),C,z(6,null),d,z(34,null),e,z(27,null)),null,false,false,
+                new ServerDeliveryWatch.RowFront(List.of(B,C,d,e),false,true,known));
+        var some = new ServerDeliveryWatch();
+        some.observe(many,0);
+        some.observe(many,400);
+        some.received(ServerDeliveryWatch.Notice.SENT,500);
+        some.observe(partly,700);
+        check(some.observe(partly,2_000) == null,"an unselected partial decrease of a still visible card is left to the visible watch");
 
         var changed = new ServerDeliveryWatch.Frame(Map.of(C,z(5,null),d,z(34,null),e,z(27,null),f,z(23,null)),null,false,true,
                 new ServerDeliveryWatch.RowFront(List.of(C,d,e,f),false,true,known));

@@ -259,19 +259,19 @@ final class DeliveryProgress {
         private static boolean usable(Frame frame) {
             Zone selected = frame.selected() == null ? null : frame.cards().get(frame.selected());
             return selected != null && selected.remaining() > 0
-                    || frame.completeRow() && !frame.positive().isEmpty() || unselectedLastFront(frame);
+                    || frame.completeRow() && !frame.positive().isEmpty() || unselectedFront(frame);
         }
 
         /**
          * No card reads as selected, but the four visible cards are the front of the five zones left
-         * in a verified full sweep and the front one holds its last parcel. Only that card can vanish
-         * on a single delivery, so it is the one a receipt can close.
+         * in a verified full sweep. A receipt may close the front card with all its parcels (one
+         * photo can carry several), only when it vanishes with every other zone unchanged.
          */
-        private static boolean unselectedLastFront(Frame frame) {
+        private static boolean unselectedFront(Frame frame) {
             var front = frame.front();
             if (frame.selected() != null || front == null || !front.fourOfFiveKnown()) return false;
             Zone first = frame.cards().get(front.order().get(0));
-            return first != null && first.remaining() == 1;
+            return first != null && first.remaining() > 0;
         }
 
         private void resumeWithReceipt(Frame baseline,long receiptAt) {
@@ -350,7 +350,7 @@ final class DeliveryProgress {
             if (before == null) return null;
             String key = before.selected();
             var others = before.positive();
-            if (unselectedLastFront(before)) key = before.front().order().get(0);
+            if (unselectedFront(before)) key = before.front().order().get(0);
             else if (!others.containsKey(key)) {
                 if (!before.completeRow() || !frame.completeRow()) return null;
                 key = null;
@@ -385,7 +385,7 @@ final class DeliveryProgress {
             var next = frame.front();
             if (first == null || next == null || first.order().size() < 3 || next.order().isEmpty()
                     || !key.equals(first.order().get(0))) return false;
-            boolean unselected = unselectedLastFront(before);
+            boolean unselected = unselectedFront(before);
             if (!unselected && !key.equals(before.selected())) return false;
             int size = first.order().size();
             String nextFirst = next.order().get(0);
