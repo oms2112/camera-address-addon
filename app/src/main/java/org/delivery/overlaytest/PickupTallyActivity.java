@@ -37,6 +37,10 @@ public final class PickupTallyActivity extends Activity {
     private int tab;
     private ScrollView pageScroll;
     private String openDay;
+    private static final int WEEK = 0, MONTH = 1, DAILY = 2;
+    private int historyMode = WEEK;
+    private LocalDate anchor = PickupTallyStore.today();
+    private boolean byCount;
     private boolean dragging;
     private final SharedPreferences.OnSharedPreferenceChangeListener changed = (prefs, key) -> {
         // The service saves a send while this screen is open.
@@ -54,6 +58,11 @@ public final class PickupTallyActivity extends Activity {
         store = PickupTallyStore.get(this);
         tab = state == null ? (store.businesses().isEmpty() ? LIST : TODAY) : state.getInt("tab", TODAY);
         openDay = state == null ? null : state.getString("openDay");
+        if (state != null) {
+            historyMode = state.getInt("historyMode", WEEK);
+            anchor = LocalDate.parse(state.getString("anchor", anchor.toString()));
+            byCount = state.getBoolean("byCount");
+        }
     }
 
     @Override protected void onStart() {
@@ -75,6 +84,9 @@ public final class PickupTallyActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putInt("tab", tab);
         state.putString("openDay", openDay);
+        state.putInt("historyMode", historyMode);
+        state.putString("anchor", anchor.toString());
+        state.putBoolean("byCount", byCount);
     }
 
     private void render(boolean keepScroll) {
@@ -136,7 +148,7 @@ public final class PickupTallyActivity extends Activity {
             shown.add(b.id());
             String status = day.isDone(b.id()) && day.isNone(b.id()) && day.count(b.id()) == 0 ? "집하없음"
                     : day.count(b.id()) > 0 ? day.count(b.id()) + "건" : "아직 없음";
-            countRow(counts, b.id(), b.name(), status, day.isDone(b.id()));
+            countRow(counts, b.id(), (list.indexOf(b) + 1) + ". " + b.name(), status, day.isDone(b.id()));
         }
         for (String key : day.counts.keySet()) {
             if (shown.contains(key) || !PickupTally.business(key)) continue;
@@ -170,8 +182,9 @@ public final class PickupTallyActivity extends Activity {
         edit.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
         edit.setContentDescription(name + " 건수 고치기");
         row.addView(edit, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        row.setOnClickListener(v -> editCount(key, name.replace(" (삭제함)", "")));
-        edit.setOnClickListener(v -> editCount(key, name.replace(" (삭제함)", "")));
+        String plain = name.replace(" (삭제함)", "").replaceFirst("^\\d+\\. ", "");
+        row.setOnClickListener(v -> editCount(key, plain));
+        edit.setOnClickListener(v -> editCount(key, plain));
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
@@ -445,6 +458,145 @@ public final class PickupTallyActivity extends Activity {
     // ---- 집하 기록 ----
 
     private void history(LinearLayout page) {
+        var modes = row(page);
+        tab(modes, "주간", historyMode == WEEK, () -> { historyMode = WEEK; render(false); });
+        tab(modes, "월간", historyMode == MONTH, () -> { historyMode = MONTH; render(false); });
+        tab(modes, "일별", historyMode == DAILY, () -> { historyMode = DAILY; render(false); });
+        if (historyMode == DAILY) daily(page);
+        else period(page, historyMode == MONTH);
+    }
+
+    private void period(LinearLayout page, boolean month) {
+        LocalDate today = PickupTallyStore.today();
+        LocalDate from = month ? anchor.withDayOfMonth(1) : DeliveryProgress.firstOfWeek(anchor);
+        LocalDate to = month ? from.plusMonths(1).minusDays(1) : from.plusDays(6);
+        var summary = PickupTally.period(store.history(), from.toString(), to.toString(), store.businesses());
+
+        var head = card(page);
+        bold(head, month ? "월간 통계" : "주간 통계", 20);
+        var nav = row(head);
+        navButton(nav, "←", (month ? "이전 달" : "이전 주"), () -> {
+            anchor = month ? anchor.minusMonths(1) : anchor.minusWeeks(1);
+            render(false);
+        });
+        var label = new TextView(this);
+        label.setText(month ? from.getYear() + "년 " + from.getMonthValue() + "월"
+                : from.getMonthValue() + "월 " + from.getDayOfMonth() + "일 ~ " + to.getMonthValue() + "월 " + to.getDayOfMonth() + "일");
+        label.setTextSize(17);
+        label.setTypeface(null, Typeface.BOLD);
+        label.setTextColor(INK);
+        label.setGravity(Gravity.CENTER);
+        nav.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        var next = navButton(nav, "→", (month ? "다음 달" : "다음 주"), () -> {
+            anchor = month ? anchor.plusMonths(1) : anchor.plusWeeks(1);
+            render(false);
+        });
+        // No future periods.
+        next.setEnabled(to.isBefore(today));
+        next.setAlpha(next.isEnabled() ? 1f : 0.35f);
+        text(head, "업체별 집하 수량을 " + (month ? "월" : "주") + " 단위로 확인합니다.", 12, MUTED);
+
+        var tiles = row(page);
+        tiles.setGravity(Gravity.TOP);
+        tile(tiles, "전체 집하 수량", summary.total(), "건", "반품·기타 포함");
+        tile(tiles, "집하 완료 업체 기록", summary.completions(), "회", "집하가 저장된 업체 수");
+        tile(tiles, "기록한 날짜", summary.recordedDays(), "일", "집하 정보가 저장된 날");
+
+        var table = card(page);
+        var tableHead = row(table);
+        var title = new TextView(this);
+        title.setText("업체별 집하 수량");
+        title.setTextSize(17);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(INK);
+        tableHead.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        var sort = new Button(this);
+        ui.action(sort, RECORD, SELECTED, false);
+        sort.setText(byCount ? "수량 많은 순" : "순번 순");
+        sort.setTextSize(13);
+        sort.setContentDescription("정렬 바꾸기, 지금 " + (byCount ? "수량 많은 순" : "순번 순"));
+        sort.setOnClickListener(v -> { byCount = !byCount; render(true); });
+        tableHead.addView(sort, new LinearLayout.LayoutParams(-2, ui.dp(44)));
+        var rows = new ArrayList<>(summary.rows());
+        if (byCount) rows.sort((a, b) -> a.count() != b.count() ? b.count() - a.count() : a.order() - b.order());
+        tableRow(table, true, "업체", "집하 수량", "방문당 평균", "완료 일수", "집하 없음");
+        for (var r : rows) {
+            boolean business = PickupTally.business(r.key());
+            tableRow(table, false, (business ? r.order() + ". " : "") + r.name(), r.count() + "건",
+                    business ? String.format(Locale.ROOT, "%.1f건", r.average()) : "–",
+                    r.doneDays() + "일", business ? r.noneDays() + "회" : "–");
+        }
+        text(table, "방문당 평균은 집하가 있던 날과 집하없음으로 완료한 날을 합친 날수로 나눈 값이에요.", 12, MUTED);
+    }
+
+    private Button navButton(LinearLayout parent, String arrow, String description, Runnable run) {
+        var button = new Button(this);
+        ui.action(button, INK, SURFACE, false);
+        var shape = ui.shape(SURFACE, 12, false);
+        shape.setStroke(ui.dp(1), OUTLINE);
+        button.setBackground(shape);
+        button.setText(arrow);
+        button.setTextSize(18);
+        button.setContentDescription(description);
+        button.setOnClickListener(v -> run.run());
+        parent.addView(button, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(48)));
+        return button;
+    }
+
+    private void tile(LinearLayout parent, String name, int value, String unit, String hint) {
+        var box = column();
+        var shape = ui.shape(SURFACE, 12, false);
+        shape.setStroke(ui.dp(1), OUTLINE);
+        box.setBackground(shape);
+        box.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
+        var label = new TextView(this);
+        label.setText(name);
+        label.setTextSize(12);
+        label.setTextColor(MUTED);
+        box.addView(label);
+        var number = new TextView(this);
+        number.setText(value + " " + unit);
+        number.setTextSize(22);
+        number.setTypeface(null, Typeface.BOLD);
+        number.setTextColor(INK);
+        number.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        box.addView(number);
+        var note = new TextView(this);
+        note.setText(hint);
+        note.setTextSize(11);
+        note.setTextColor(MUTED);
+        box.addView(note);
+        var size = new LinearLayout.LayoutParams(0, -1, 1);
+        size.setMargins(ui.dp(3), 0, ui.dp(3), ui.dp(10));
+        parent.addView(box, size);
+    }
+
+    private void tableRow(LinearLayout parent, boolean header, String... cells) {
+        var row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(ui.dp(header ? 36 : 48));
+        row.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        if (header) row.setBackgroundColor(TONAL);
+        float[] weights = {2.4f, 1.1f, 1.2f, 1f, 1f};
+        for (int i = 0; i < cells.length; i++) {
+            var cell = new TextView(this);
+            cell.setText(cells[i]);
+            cell.setTextSize(header ? 11 : 13);
+            cell.setTextColor(header ? MUTED : INK);
+            if (!header && i <= 1) cell.setTypeface(null, Typeface.BOLD);
+            cell.setGravity(i == 0 ? Gravity.START | Gravity.CENTER_VERTICAL : Gravity.END | Gravity.CENTER_VERTICAL);
+            cell.setPadding(ui.dp(i == 0 ? 6 : 2), 0, ui.dp(i == cells.length - 1 ? 6 : 2), 0);
+            row.addView(cell, new LinearLayout.LayoutParams(0, -2, weights[i]));
+        }
+        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        if (!header) {
+            var line = new View(this);
+            line.setBackgroundColor(OUTLINE);
+            parent.addView(line, new LinearLayout.LayoutParams(-1, ui.dp(1)));
+        }
+    }
+
+    private void daily(LinearLayout page) {
         var days = store.history();
         if (days.isEmpty()) {
             var box = card(page);

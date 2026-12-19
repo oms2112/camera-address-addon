@@ -92,6 +92,38 @@ public final class PickupTallyFixtures {
         left.observe(true, 4, 0);
         left.leave();
         equal(null, left.sent(100));
+        // Week / month totals: average per checked day (pickup days + 집하없음 days).
+        var d1 = new Day("2026-12-15");
+        d1.add("b1", "가나상사", 4);
+        d1.markNone("b2", "다라마트");
+        d1.add(RETURN, RETURN_NAME, 1);
+        var d2 = new Day("2026-12-16");
+        d2.markNone("b1", "가나상사");
+        d2.add("b2", "다라마트", 2);
+        d2.add("b9", "옛업체", 3);
+        var d3 = new Day("2026-12-22");
+        d3.add("b1", "가나상사", 10);
+        var week = period(List.of(d3, d2, d1), "2026-12-15", "2026-12-21", list);
+        equal(10, week.total());
+        equal(3, week.completions());
+        equal(2, week.recordedDays());
+        var r1 = week.rows().get(0);
+        equal("가나상사", r1.name());
+        equal(4, r1.count());
+        equal(1, r1.doneDays());
+        equal(1, r1.noneDays());
+        equal(2.0, r1.average());
+        equal(0, week.rows().get(2).count());
+        equal(0.0, week.rows().get(2).average());
+        var old = week.rows().get(3);
+        equal("옛업체", old.name());
+        equal(3, old.count());
+        equal(RETURN_NAME, week.rows().get(4).name());
+        equal(1, week.rows().get(4).count());
+        equal(OTHER_NAME, week.rows().get(5).name());
+        var month = period(List.of(d3, d2, d1), "2026-12-01", "2026-12-31", list);
+        equal(20, month.total());
+        equal(14, month.rows().get(0).count());
         System.out.println("Pickup tally checks passed");
     }
 

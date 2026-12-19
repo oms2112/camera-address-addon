@@ -29,7 +29,7 @@ import java.util.List;
 final class PickupTallyController {
     private static final int WHITE = 0xFFF9FAFB, MUTED = 0xFFC9CDD3, DONE = 0xFF9AA0A8,
             YELLOW = 0xFFFFD34E, MINT = 0xFF82F5B7, BUTTON = 0xFF41444A;
-    private static final int VISIBLE_ROWS = 5, ROW_DP = 42;
+    private static final int VISIBLE_ROWS = 3, ROW_DP = 42;
     private static final long READ_DELAY_MS = 120, POLL_MS = 700;
 
     private record Screen(Rect send, Rect dialog, int count, int listTop) {}
@@ -215,7 +215,7 @@ final class PickupTallyController {
         String state = collapsed + "|" + store.transparency() + "|" + send.selected() + "|" + send.choice() + "|" + available + "|"
                 + order + "|" + day.counts + "|" + day.done + "|" + day.none;
         if (banner == null || !state.equals(bannerState)) {
-            var view = buildBanner(order, day, collapsed, available, width - dp(16));
+            var view = buildBanner(list, order, day, collapsed, available);
             int height = measure(view, width - dp(16));
             var params = new WindowManager.LayoutParams(width - dp(16), height,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -242,8 +242,8 @@ final class PickupTallyController {
         }
     }
 
-    private LinearLayout buildBanner(List<PickupTally.Business> order, PickupTally.Day day, boolean collapsed,
-                                     int available, int width) {
+    private LinearLayout buildBanner(List<PickupTally.Business> list, List<PickupTally.Business> order,
+                                     PickupTally.Day day, boolean collapsed, int available) {
         var root = column();
         root.setPadding(dp(10), 0, dp(6), dp(6));
         root.setBackground(shape(DeliveryProgressText.bannerBackground(store.transparency()), 14));
@@ -252,11 +252,22 @@ final class PickupTallyController {
         var header = new LinearLayout(service);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setMinimumHeight(dp(40));
+        var heading = column();
+        heading.setPadding(0, dp(4), 0, dp(4));
         var title = label(13, WHITE, true);
         title.setText("집하 · " + target(order));
         title.setSingleLine();
         title.setEllipsize(TextUtils.TruncateAt.END);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        heading.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        if (!list.isEmpty()) {
+            int finished = 0;
+            for (var b : list) if (day.isDone(b.id())) finished++;
+            var progress = label(12, MUTED, false);
+            progress.setText("업체 " + finished + "곳 완료 · 남은 업체 " + (list.size() - finished) + "곳");
+            progress.setSingleLine();
+            heading.addView(progress, new LinearLayout.LayoutParams(-1, -2));
+        }
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         var total = label(12, MINT, true);
         total.setText("오늘 " + day.total() + "건");
         total.setPadding(dp(6), 0, dp(4), 0);
@@ -282,12 +293,14 @@ final class PickupTallyController {
             root.addView(rows, new LinearLayout.LayoutParams(-1, -2));
             return root;
         }
-        for (var business : order) rows.addView(row(business, day), new LinearLayout.LayoutParams(-1, dp(ROW_DP)));
+        for (var business : order)
+            rows.addView(row(business, list.indexOf(business) + 1, day), new LinearLayout.LayoutParams(-1, dp(ROW_DP)));
         var scroll = new ScrollView(service);
         scroll.setVerticalScrollBarEnabled(true);
         scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
         int natural = order.size() * dp(ROW_DP);
-        int cap = Math.min(dp(ROW_DP) * VISIBLE_ROWS + dp(ROW_DP) / 2, available - dp(52));
+        // Three and a half rows: the cut row shows there is more to scroll.
+        int cap = Math.min(dp(ROW_DP) * VISIBLE_ROWS + dp(ROW_DP) / 2, available - dp(60));
         int height = Math.max(Math.min(natural, cap), Math.min(natural, dp(ROW_DP)));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, height));
         return root;
@@ -301,7 +314,7 @@ final class PickupTallyController {
         return "업체를 선택하세요";
     }
 
-    private View row(PickupTally.Business business, PickupTally.Day day) {
+    private View row(PickupTally.Business business, int number, PickupTally.Day day) {
         var row = new LinearLayout(service);
         row.setGravity(Gravity.CENTER_VERTICAL);
         boolean done = day.isDone(business.id());
@@ -310,7 +323,7 @@ final class PickupTallyController {
         var name = label(13, done ? DONE : chosen ? YELLOW : WHITE, true);
         String status = done ? (day.isNone(business.id()) && count == 0 ? " · 집하없음" : " · " + count + "건")
                 : count > 0 ? " · " + count + "건" : "";
-        name.setText((done ? "✓ " : chosen ? "▶ " : "") + business.name() + status);
+        name.setText((done ? "✓ " : chosen ? "▶ " : "") + number + ". " + business.name() + status);
         name.setSingleLine();
         name.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));

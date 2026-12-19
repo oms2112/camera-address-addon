@@ -177,6 +177,64 @@ final class PickupTally {
         return list;
     }
 
+    /** One business (or 반품 / 기타) over a period. */
+    record PeriodRow(String key, String name, int count, int doneDays, int noneDays, int order) {
+        /** Pickups per checked day: days with a pickup plus days marked 집하없음. */
+        double average() {
+            int visits = doneDays + noneDays;
+            return visits == 0 ? 0 : (double) count / visits;
+        }
+    }
+
+    record Period(int total, int completions, int recordedDays, List<PeriodRow> rows) {}
+
+    /** Totals for the days from {@code from} to {@code to}, inclusive (ISO dates). */
+    static Period period(List<Day> days, String from, String to, List<Business> list) {
+        var rows = new LinkedHashMap<String,int[]>();
+        var names = new LinkedHashMap<String,String>();
+        for (var business : list) {
+            rows.put(business.id(), new int[3]);
+            names.put(business.id(), business.name());
+        }
+        int total = 0, completions = 0, recorded = 0;
+        for (var day : days) {
+            if (day.date.compareTo(from) < 0 || day.date.compareTo(to) > 0 || day.isEmpty()) continue;
+            recorded++;
+            var keys = new LinkedHashSet<String>(day.counts.keySet());
+            keys.addAll(day.none);
+            for (String key : keys) {
+                if (!business(key)) continue;
+                var row = rows.computeIfAbsent(key, k -> new int[3]);
+                names.putIfAbsent(key, name(key, day, list));
+                int count = day.count(key);
+                row[0] += count;
+                if (count > 0) { row[1]++; completions++; }
+                else if (day.isNone(key)) row[2]++;
+            }
+            for (String key : new String[]{RETURN, OTHER}) {
+                int count = day.count(key);
+                if (count == 0) continue;
+                var row = rows.computeIfAbsent(key, k -> new int[3]);
+                row[0] += count;
+                row[1]++;
+            }
+            total += day.total();
+        }
+        var result = new ArrayList<PeriodRow>();
+        int order = 0;
+        for (var e : rows.entrySet()) {
+            String key = e.getKey();
+            if (!business(key)) continue;
+            int[] v = e.getValue();
+            result.add(new PeriodRow(key, names.getOrDefault(key, "삭제한 업체"), v[0], v[1], v[2], ++order));
+        }
+        for (String key : new String[]{RETURN, OTHER}) {
+            int[] v = rows.getOrDefault(key, new int[3]);
+            result.add(new PeriodRow(key, RETURN.equals(key) ? RETURN_NAME : OTHER_NAME, v[0], v[1], 0, ++order));
+        }
+        return new Period(total, completions, recorded, result);
+    }
+
     /**
      * One send on Smile Master's 전산집하. The count comes from its own confirm dialog and is saved
      * only on its success toast. SM비서 never presses 전송 or 예.
