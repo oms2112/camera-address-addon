@@ -29,7 +29,7 @@ import java.util.List;
 final class PickupTallyController {
     private static final int WHITE = 0xFFF9FAFB, MUTED = 0xFFC9CDD3, DONE = 0xFF9AA0A8,
             YELLOW = 0xFFFFD34E, MINT = 0xFF82F5B7, BUTTON = 0xFF41444A;
-    private static final int VISIBLE_ROWS = 5, ROW_DP = 52;
+    private static final int VISIBLE_ROWS = 5, ROW_DP = 42;
     private static final long READ_DELAY_MS = 120, POLL_MS = 700;
 
     private record Screen(Rect send, Rect dialog, int count, int listTop) {}
@@ -104,6 +104,7 @@ final class PickupTallyController {
             var found = new Found();
             walk(root, found, 0);
             if (found.send == null) return null;
+            if (found.yes != null) found.dialog = dialogBox(root, found, bounds);
             int listTop = found.list != null ? found.list.top : found.send.top / 2;
             return new Screen(found.send, found.yes != null ? found.dialog : null,
                     found.yes != null ? found.count : -1, listTop);
@@ -115,7 +116,7 @@ final class PickupTallyController {
     }
 
     private static final class Found {
-        Rect send, yes, dialog, list;
+        Rect send, yes, dialog, list, message;
         int count = -1, nodes;
     }
 
@@ -130,14 +131,12 @@ final class PickupTallyController {
                 case "cmptTrsmYesBtn" -> {
                     if (node.isVisibleToUser()) {
                         node.getBoundsInScreen(found.yes = new Rect());
-                        AccessibilityNodeInfo box = node.getParent();
-                        found.dialog = new Rect(found.yes);
-                        if (box != null) {
-                            try { box.getBoundsInScreen(found.dialog); } finally { box.recycle(); }
-                        }
                     }
                 }
-                case "pop2Txt2" -> found.count = PickupCompletionText.confirmCount(node.getText());
+                case "pop2Txt2" -> {
+                    found.count = PickupCompletionText.confirmCount(node.getText());
+                    node.getBoundsInScreen(found.message = new Rect());
+                }
                 case "cldl0301LstUl" -> node.getBoundsInScreen(found.list = new Rect());
                 default -> { }
             }
@@ -146,6 +145,31 @@ final class PickupTallyController {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child == null) continue;
             try { walk(child, found, depth + 1); } finally { child.recycle(); }
+        }
+    }
+
+    /** Smile Master's dialog card: the smallest node holding both its message and its 예 button. */
+    private Rect dialogBox(AccessibilityNodeInfo root, Found found, Rect window) {
+        Rect fallback = new Rect(found.yes);
+        if (found.message == null) return fallback;
+        fallback.union(found.message);
+        Rect[] best = {null};
+        smallestContaining(root, fallback, window, best, new int[]{0}, 0);
+        return best[0] != null ? best[0] : fallback;
+    }
+
+    private void smallestContaining(AccessibilityNodeInfo node, Rect inner, Rect window, Rect[] best, int[] count, int depth) {
+        if (node == null || ++count[0] > 900 || depth > 40) return;
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        if (!r.contains(inner)) return;
+        // The dimmed backdrop covers the whole window; the card is smaller.
+        if (r.width() * r.height() < window.width() * window.height() * 7 / 10
+                && (best[0] == null || r.width() * r.height() < best[0].width() * best[0].height())) best[0] = r;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            try { smallestContaining(child, inner, window, best, count, depth + 1); } finally { child.recycle(); }
         }
     }
 
@@ -188,7 +212,7 @@ final class PickupTallyController {
         }
         var order = PickupTally.bannerOrder(list, day);
         boolean collapsed = store.collapsed();
-        String state = collapsed + "|" + send.selected() + "|" + send.choice() + "|" + available + "|"
+        String state = collapsed + "|" + store.transparency() + "|" + send.selected() + "|" + send.choice() + "|" + available + "|"
                 + order + "|" + day.counts + "|" + day.done + "|" + day.none;
         if (banner == null || !state.equals(bannerState)) {
             var view = buildBanner(order, day, collapsed, available, width - dp(16));
@@ -221,28 +245,27 @@ final class PickupTallyController {
     private LinearLayout buildBanner(List<PickupTally.Business> order, PickupTally.Day day, boolean collapsed,
                                      int available, int width) {
         var root = column();
-        root.setPadding(dp(10), dp(4), dp(6), dp(8));
-        root.setBackground(shape(DeliveryProgressText.bannerBackground(AddonState.preferences(service)
-                .getInt(DeliveryProgressStore.BACKGROUND_TRANSPARENCY, DeliveryProgressText.DEFAULT_TRANSPARENCY)), 14));
+        root.setPadding(dp(10), 0, dp(6), dp(6));
+        root.setBackground(shape(DeliveryProgressText.bannerBackground(store.transparency()), 14));
         root.setElevation(dp(3));
 
         var header = new LinearLayout(service);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setMinimumHeight(dp(48));
-        var title = label(14, WHITE, true);
+        header.setMinimumHeight(dp(40));
+        var title = label(13, WHITE, true);
         title.setText("집하 · " + target(order));
         title.setSingleLine();
         title.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        var total = label(13, MINT, true);
+        var total = label(12, MINT, true);
         total.setText("오늘 " + day.total() + "건");
         total.setPadding(dp(6), 0, dp(4), 0);
         header.addView(total, new LinearLayout.LayoutParams(-2, -2));
-        var toggle = label(13, WHITE, true);
+        var toggle = label(12, WHITE, true);
         toggle.setText(collapsed ? "펼치기" : "접기");
         toggle.setGravity(Gravity.CENTER);
-        toggle.setMinWidth(dp(64));
-        toggle.setMinHeight(dp(48));
+        toggle.setMinWidth(dp(56));
+        toggle.setMinHeight(dp(40));
         toggle.setContentDescription(collapsed ? "집하 업체 목록 펼치기" : "집하 업체 목록 접기");
         toggle.setOnClickListener(v -> { store.setCollapsed(!collapsed); render(); });
         header.addView(toggle, new LinearLayout.LayoutParams(-2, -2));
@@ -264,7 +287,7 @@ final class PickupTallyController {
         scroll.setVerticalScrollBarEnabled(true);
         scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
         int natural = order.size() * dp(ROW_DP);
-        int cap = Math.min(dp(ROW_DP) * VISIBLE_ROWS + dp(ROW_DP) / 2, available - dp(64));
+        int cap = Math.min(dp(ROW_DP) * VISIBLE_ROWS + dp(ROW_DP) / 2, available - dp(52));
         int height = Math.max(Math.min(natural, cap), Math.min(natural, dp(ROW_DP)));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, height));
         return root;
@@ -284,7 +307,7 @@ final class PickupTallyController {
         boolean done = day.isDone(business.id());
         boolean chosen = business.id().equals(send.selected());
         int count = day.count(business.id());
-        var name = label(14, done ? DONE : chosen ? YELLOW : WHITE, true);
+        var name = label(13, done ? DONE : chosen ? YELLOW : WHITE, true);
         String status = done ? (day.isNone(business.id()) && count == 0 ? " · 집하없음" : " · " + count + "건")
                 : count > 0 ? " · " + count + "건" : "";
         name.setText((done ? "✓ " : chosen ? "▶ " : "") + business.name() + status);
@@ -297,25 +320,25 @@ final class PickupTallyController {
                 today.reopen(business.id());
                 store.save(today);
                 render();
-            }, business.name() + " 다시 열기"), buttonParams(64));
+            }, business.name() + " 다시 열기"), buttonParams(52));
             return row;
         }
         var select = button(chosen ? "선택됨" : "선택", chosen, () -> { send.select(business.id()); render(); },
                 business.name() + (chosen ? " 선택 해제" : " 선택"));
         select.setSelected(chosen);
-        row.addView(select, buttonParams(68));
+        row.addView(select, buttonParams(56));
         row.addView(button("집하없음", false, () -> {
             var today = store.day(PickupTallyStore.today());
             today.markNone(business.id(), business.name());
             store.save(today);
             send.forget(business.id());
             render();
-        }, business.name() + " 집하 없음으로 완료"), buttonParams(84));
+        }, business.name() + " 집하 없음으로 완료"), buttonParams(70));
         return row;
     }
 
     private LinearLayout.LayoutParams buttonParams(int widthDp) {
-        var params = new LinearLayout.LayoutParams(dp(widthDp), dp(46));
+        var params = new LinearLayout.LayoutParams(dp(widthDp), dp(36));
         params.leftMargin = dp(4);
         return params;
     }
@@ -396,7 +419,7 @@ final class PickupTallyController {
     }
 
     private TextView button(String text, boolean primary, Runnable run, String description) {
-        var view = label(13, primary ? 0xFF232524 : WHITE, true);
+        var view = label(12, primary ? 0xFF232524 : WHITE, true);
         view.setText(text);
         view.setGravity(Gravity.CENTER);
         view.setSingleLine();

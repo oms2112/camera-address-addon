@@ -14,7 +14,7 @@ import java.util.List;
 /** Device-local business list and daily pickup counts. */
 final class PickupTallyStore {
     static final String PREFS = "pickup_tally";
-    static final String ENABLED = "enabled", COLLAPSED = "collapsed";
+    static final String ENABLED = "enabled", COLLAPSED = "collapsed", TRANSPARENCY = "transparency";
     private static final String BUSINESSES = "businesses", NEXT_ID = "nextId", DAY = "day.";
     private static final int KEEP_DAYS = 400;
     private final SharedPreferences prefs;
@@ -31,6 +31,10 @@ final class PickupTallyStore {
 
     boolean enabled() { return prefs.getBoolean(ENABLED, true); }
     void setEnabled(boolean enabled) { prefs.edit().putBoolean(ENABLED, enabled).apply(); }
+    int transparency() {
+        return DeliveryProgressText.transparency(prefs.getInt(TRANSPARENCY, DeliveryProgressText.DEFAULT_TRANSPARENCY));
+    }
+    void setTransparency(int value) { prefs.edit().putInt(TRANSPARENCY, value).apply(); }
     boolean collapsed() { return prefs.getBoolean(COLLAPSED, false); }
     void setCollapsed(boolean collapsed) { prefs.edit().putBoolean(COLLAPSED, collapsed).apply(); }
 

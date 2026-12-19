@@ -40,7 +40,8 @@ public final class PickupTallyActivity extends Activity {
     private boolean dragging;
     private final SharedPreferences.OnSharedPreferenceChangeListener changed = (prefs, key) -> {
         // The service saves a send while this screen is open.
-        if (!dragging) render(true);
+        // The slider saves while it moves; rebuilding the page would end the drag.
+        if (!dragging && !PickupTallyStore.TRANSPARENCY.equals(key)) render(true);
     };
 
     @Override protected void onCreate(Bundle state) {
@@ -218,6 +219,7 @@ public final class PickupTallyActivity extends Activity {
         settings.addView(toggle, new LinearLayout.LayoutParams(-1, ui.dp(56)));
         text(settings, "배너에는 아래 순서대로 업체가 보이고, 완료한 업체는 맨 끝으로 이동해요. "
                 + "업체를 고르지 않고 전송하면 반품인지 기타 집하인지 물어봐요.", 12, MUTED);
+        transparency(settings);
 
         var list = new ArrayList<>(store.businesses());
         var box = card(page);
@@ -228,6 +230,78 @@ public final class PickupTallyActivity extends Activity {
         box.addView(rows, new LinearLayout.LayoutParams(-1, -2));
         for (int i = 0; i < list.size(); i++) businessRow(rows, list, i, scroll);
         fullAction(box, "업체 추가", RECORD, Color.WHITE, this::addBusinesses);
+    }
+
+    private void transparency(LinearLayout parent) {
+        int saved = store.transparency();
+        var title = text(parent, "", 14, INK);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setPadding(0, ui.dp(10), 0, 0);
+        var slider = new android.widget.SeekBar(this);
+        slider.setMax(DeliveryProgressText.MAX_TRANSPARENCY);
+        slider.setProgress(saved);
+        slider.setContentDescription("집하 배너 배경 투명도");
+        slider.setProgressTintList(android.content.res.ColorStateList.valueOf(RECORD));
+        slider.setThumbTintList(android.content.res.ColorStateList.valueOf(RECORD));
+        parent.addView(slider, new LinearLayout.LayoutParams(-1, ui.dp(48)));
+        text(parent, "미리보기 · 글씨와 버튼은 그대로 보여요.", 12, MUTED);
+        var plate = new LinearLayout(this);
+        plate.setPadding(ui.dp(9), ui.dp(8), ui.dp(9), ui.dp(8));
+        plate.setBackground(ui.shape(0xFFE5E7EB, 12, false));
+        var panel = column();
+        panel.setPadding(ui.dp(10), ui.dp(6), ui.dp(8), ui.dp(8));
+        plate.addView(panel, new LinearLayout.LayoutParams(-1, -2));
+        var head = row(panel);
+        var headTitle = new TextView(this);
+        headTitle.setText("집하 · 가나상사 선택됨");
+        headTitle.setTextSize(13);
+        headTitle.setTextColor(0xFFF9FAFB);
+        headTitle.setTypeface(null, Typeface.BOLD);
+        head.addView(headTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        var headTotal = new TextView(this);
+        headTotal.setText("오늘 3건");
+        headTotal.setTextSize(12);
+        headTotal.setTextColor(0xFF82F5B7);
+        headTotal.setTypeface(null, Typeface.BOLD);
+        head.addView(headTotal, new LinearLayout.LayoutParams(-2, -2));
+        var sample = row(panel);
+        sample.setPadding(0, ui.dp(6), 0, 0);
+        var sampleName = new TextView(this);
+        sampleName.setText("▶ 가나상사");
+        sampleName.setTextSize(13);
+        sampleName.setTextColor(0xFFFFD34E);
+        sampleName.setTypeface(null, Typeface.BOLD);
+        sample.addView(sampleName, new LinearLayout.LayoutParams(0, -2, 1));
+        for (String label : new String[]{"선택됨", "집하없음"}) {
+            var chip = new TextView(this);
+            chip.setText(label);
+            chip.setTextSize(12);
+            chip.setTypeface(null, Typeface.BOLD);
+            chip.setGravity(Gravity.CENTER);
+            boolean primary = label.equals("선택됨");
+            chip.setTextColor(primary ? 0xFF232524 : 0xFFF9FAFB);
+            chip.setBackground(ui.shape(primary ? 0xFFFFD34E : 0xFF41444A, 8, false));
+            chip.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            var size = new LinearLayout.LayoutParams(ui.dp(primary ? 56 : 70), ui.dp(32));
+            size.leftMargin = ui.dp(4);
+            sample.addView(chip, size);
+        }
+        var plateSize = new LinearLayout.LayoutParams(-1, -2);
+        plateSize.topMargin = ui.dp(4);
+        parent.addView(plate, plateSize);
+        java.util.function.IntConsumer preview = value -> {
+            title.setText("집하 배너 배경 투명도 " + value + "%");
+            panel.setBackground(ui.shape(DeliveryProgressText.bannerBackground(value), 12, false));
+        };
+        preview.accept(saved);
+        slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar bar, int value, boolean fromUser) {
+                preview.accept(value);
+                if (fromUser) store.setTransparency(value);
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar bar) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar bar) {}
+        });
     }
 
     private void businessRow(LinearLayout rows, List<PickupTally.Business> list, int index, ScrollView scroll) {
