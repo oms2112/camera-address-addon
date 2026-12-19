@@ -481,39 +481,6 @@ public final class MainActivity extends Activity {
 
     static final String OPEN_CHAT = "https://open.kakao.com/o/g00lgNYi";
 
-    /**
-     * Joins the SM비서 KakaoTalk open chat; the link opens in KakaoTalk or the browser. A small chip
-     * beside the status line, so the card keeps its rhythm; the touch area stays 40dp tall.
-     */
-    private TextView openChatButton() {
-        TextView chip = new TextView(this);
-        chip.setText("오픈채팅");
-        chip.setTextSize(12);
-        chip.setTypeface(null, android.graphics.Typeface.BOLD);
-        chip.setTextColor(0xFF3C1E1E);
-        chip.setGravity(Gravity.CENTER);
-        chip.setIncludeFontPadding(false);
-        chip.setCompoundDrawablePadding(dp(4));
-        chip.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_chat, 0xFF3C1E1E, 14), null, null, null);
-        chip.setPadding(dp(10), 0, dp(10), 0);
-        var fill = new android.graphics.drawable.GradientDrawable();
-        fill.setColor(0xFFFEE500);
-        fill.setCornerRadius(dp(14));
-        // Drawn 28dp tall inside a 40dp touch area.
-        var inset = new android.graphics.drawable.InsetDrawable(fill, 0, dp(6), 0, dp(6));
-        chip.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x22000000), inset, null));
-        chip.setContentDescription("카카오톡 오픈채팅방 입장");
-        chip.setOnClickListener(view -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(OPEN_CHAT)));
-            } catch (android.content.ActivityNotFoundException none) {
-                Toast.makeText(this, "링크를 열 앱이 없어요.", Toast.LENGTH_SHORT).show();
-            }
-        });
-        return chip;
-    }
-
     private LinearLayout managementRow(LinearLayout parent) {
         var row = new LinearLayout(this);
         row.setBaselineAligned(false);
@@ -741,40 +708,61 @@ public final class MainActivity extends Activity {
         greeting.addView(greetingText);
         place(greeting,label("오늘도 안전배송, 화이팅입니다.",13,ui.muted,false),2);
 
+        boolean stack = getResources().getConfiguration().screenWidthDp < 360
+                || getResources().getConfiguration().fontScale > 1.25f;
+        // Status and expiry share the first line; the days left sit beside 연장 요청 정보 복사, which
+        // stands above 이용 기간 갱신; 카카오톡 오픈채팅 takes the last row's left half.
         onlineStatus = label("",13,ui.muted,true);
+        onlineExpiry = label("",13,ui.muted,false);
         LinearLayout statusRow = new LinearLayout(this);
         statusRow.setBaselineAligned(false);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.addView(onlineStatus,new LinearLayout.LayoutParams(0,-2,1));
-        statusRow.addView(openChatButton(),new LinearLayout.LayoutParams(-2,dp(40)));
+        statusRow.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        statusRow.addView(onlineStatus,stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1));
+        statusRow.addView(onlineExpiry,new LinearLayout.LayoutParams(stack ? -1 : -2,-2));
+        if (!stack) onlineExpiry.setPadding(dp(8),0,0,0);
         place(onlineSummary,statusRow,8);
-        onlineRemaining = label("",22,ui.accent,true);
-        onlineExpiry = label("",13,ui.muted,false);
-        LinearLayout dates = new LinearLayout(this);
-        dates.setBaselineAligned(false);
-        dates.setGravity(Gravity.CENTER_VERTICAL);
-        boolean stack = getResources().getConfiguration().screenWidthDp < 360
-                || getResources().getConfiguration().fontScale > 1.25f;
-        dates.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        dates.addView(onlineRemaining,stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1));
-        dates.addView(onlineExpiry,stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1));
-        if (!stack) onlineExpiry.setGravity(Gravity.END);
-        place(onlineSummary,dates,2);
-        onlineNumber = label("",13,ui.ink,false);
-        place(onlineSummary,onlineNumber,4);
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setBaselineAligned(false);
-        actions.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        place(onlineSummary,actions,4);
+        onlineRemaining = label("",22,ui.accent,true);
+        onlineNumber = label("",13,ui.ink,false);
+        LinearLayout middle = new LinearLayout(this);
+        middle.setBaselineAligned(false);
+        middle.setGravity(Gravity.CENTER_VERTICAL);
+        middle.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        LinearLayout left = column();
+        left.addView(onlineRemaining);
+        place(left,onlineNumber,2);
+        var leftLayout = stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1);
+        if (!stack) leftLayout.setMarginEnd(dp(6));
+        middle.addView(left,leftLayout);
         copyRenewal = new Button(this);
         copyRenewal.setText("연장 요청 정보 복사");
         ui.action(copyRenewal,ui.ink,ui.surface,true);
         copyRenewal.setOnClickListener(view -> copyRenewalInformation());
         var copyLayout = stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1);
-        if (stack) copyLayout.bottomMargin = dp(4);
-        else copyLayout.setMarginEnd(dp(6));
-        actions.addView(copyRenewal,copyLayout);
+        if (stack) copyLayout.topMargin = dp(4);
+        middle.addView(copyRenewal,copyLayout);
+        place(onlineSummary,middle,4);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setBaselineAligned(false);
+        actions.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        place(onlineSummary,actions,6);
+        Button chat = new Button(this);
+        chat.setText("카카오톡 오픈채팅");
+        ui.action(chat,0xFF3C1E1E,0xFFFEE500,true);
+        chat.setContentDescription("카카오톡 오픈채팅방 입장");
+        chat.setOnClickListener(view -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(OPEN_CHAT)));
+            } catch (android.content.ActivityNotFoundException none) {
+                Toast.makeText(this, "링크를 열 앱이 없어요.", Toast.LENGTH_SHORT).show();
+            }
+        });
+        var chatLayout = stack ? new LinearLayout.LayoutParams(-1,-2) : new LinearLayout.LayoutParams(0,-2,1);
+        if (stack) chatLayout.bottomMargin = dp(4);
+        else chatLayout.setMarginEnd(dp(6));
+        actions.addView(chat,chatLayout);
         refreshLicense = new Button(this);
         refreshLicense.setText("이용 기간 갱신");
         ui.action(refreshLicense,ui.info,ui.surface,true);
