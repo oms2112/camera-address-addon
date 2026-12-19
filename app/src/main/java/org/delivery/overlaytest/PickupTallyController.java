@@ -124,7 +124,7 @@ final class PickupTallyController {
     private static final class Found {
         Rect send, yes, dialog, list, message;
         int count = -1, nodes;
-        boolean general;
+        boolean general, emptyList;
         AccessibilityNodeInfo computerTab;
     }
 
@@ -153,6 +153,8 @@ final class PickupTallyController {
         CharSequence text = node.getText();
         if (found.computerTab == null && text != null && "전산집하".contentEquals(text.toString().trim())
                 && node.isVisibleToUser()) found.computerTab = AccessibilityNodeInfo.obtain(node);
+        if (text != null && node.isVisibleToUser()
+                && text.toString().replaceAll("\\s+", "").equals("조회된결과가없습니다.")) found.emptyList = true;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child == null) continue;
@@ -162,9 +164,12 @@ final class PickupTallyController {
 
     /** Whether this visit to 집하완료 has already been moved (or left) on 일반집하. */
     private boolean autoTabUsed;
-    /** When 일반집하 was first seen on this visit; the tap waits until the page has settled. */
+    /**
+     * When 일반집하's empty list was first seen. Load time depends on the data connection, so the tap
+     * waits for 일반집하 to finish loading ("조회된 결과가 없습니다.") rather than for a fixed time.
+     */
     private long generalSeenAt;
-    private static final long AUTO_TAB_DELAY_MS = 1000;
+    private static final long AUTO_TAB_DELAY_MS = 300;
     private final Runnable autoTabRead = this::read;
 
     /**
@@ -184,7 +189,10 @@ final class PickupTallyController {
             main.removeCallbacks(autoTabRead);
             return;
         }
-        if (autoTabUsed || !store.autoComputerTab() || found.computerTab == null) return;
+        if (autoTabUsed || !store.autoComputerTab() || found.computerTab == null || !found.emptyList) {
+            generalSeenAt = 0;
+            return;
+        }
         Rect tab = new Rect();
         found.computerTab.getBoundsInScreen(tab);
         if (tab.isEmpty() || tab.top > window.top + window.height() / 3) return;
