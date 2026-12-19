@@ -124,13 +124,18 @@ final class PickupTallyController {
     private static final class Found {
         Rect send, yes, dialog, list, message;
         int count = -1, nodes;
-        boolean general, emptyList;
+        /** 일반집하 has loaded: its empty-list message or a waybill card is on screen. */
+        boolean general, listLoaded;
         AccessibilityNodeInfo computerTab;
     }
 
     private void walk(AccessibilityNodeInfo node, Found found, int depth) {
         if (node == null || ++found.nodes > 900 || depth > 40) return;
         String id = node.getViewIdResourceName();
+        // A scanned row's view id is its waybill number; only its presence is used, never the number.
+        if (id != null && node.isVisibleToUser()
+                && WAYBILL_CARD.matcher(id.substring(id.indexOf('/') + 1).replaceFirst("_chk$", "")).matches())
+            found.listLoaded = true;
         if (id != null) {
             switch (id.substring(id.indexOf('/') + 1)) {
                 case "cmptTrsmBtnC" -> {
@@ -154,7 +159,8 @@ final class PickupTallyController {
         if (found.computerTab == null && text != null && "전산집하".contentEquals(text.toString().trim())
                 && node.isVisibleToUser()) found.computerTab = AccessibilityNodeInfo.obtain(node);
         if (text != null && node.isVisibleToUser()
-                && text.toString().replaceAll("\\s+", "").equals("조회된결과가없습니다.")) found.emptyList = true;
+                && (text.toString().replaceAll("\\s+", "").equals("조회된결과가없습니다.")
+                    || WAYBILL_CARD.matcher(text.toString().trim()).matches())) found.listLoaded = true;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child == null) continue;
@@ -165,11 +171,13 @@ final class PickupTallyController {
     /** Whether this visit to 집하완료 has already been moved (or left) on 일반집하. */
     private boolean autoTabUsed;
     /**
-     * When 일반집하's empty list was first seen. Load time depends on the data connection, so the tap
-     * waits for 일반집하 to finish loading ("조회된 결과가 없습니다.") rather than for a fixed time.
+     * When 일반집하's list was first seen loaded. Load time depends on the data connection, so the tap
+     * waits for 일반집하 to finish loading (a waybill card or "조회된 결과가 없습니다.") rather than for a
+     * fixed time.
      */
     private long generalSeenAt;
     private static final long AUTO_TAB_DELAY_MS = 300;
+    private static final java.util.regex.Pattern WAYBILL_CARD = java.util.regex.Pattern.compile("\\d{4}-?\\d{4}-?\\d{4}|\\d{10,13}");
     private final Runnable autoTabRead = this::read;
 
     /**
@@ -189,7 +197,7 @@ final class PickupTallyController {
             main.removeCallbacks(autoTabRead);
             return;
         }
-        if (autoTabUsed || !store.autoComputerTab() || found.computerTab == null || !found.emptyList) {
+        if (autoTabUsed || !store.autoComputerTab() || found.computerTab == null || !found.listLoaded) {
             generalSeenAt = 0;
             return;
         }
