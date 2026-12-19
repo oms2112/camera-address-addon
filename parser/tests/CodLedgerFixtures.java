@@ -94,10 +94,12 @@ public final class CodLedgerFixtures {
 
         equal(second, list.get(0));
         var paid = list.get(1).collect(today);
-        equal("", paid.phone1());
-        equal("", paid.phone2());
-        equal("", paid.address());
-        equal("", paid.product());
+        // Collecting keeps the details for later questions from the customer.
+        equal("0502-1234-5678", paid.phone1());
+        equal("0502-8765-4321", paid.phone2());
+        equal("경기 시흥시 월곶동 1-2 101동 501호", paid.address());
+        equal("[브랜드]참깨 드레싱[1개]", paid.product());
+        equal("2026-12-19", paid.collected());
         equal("홍길동", paid.name());
         equal(2500, paid.fare());
         equal(true, paid.paid());

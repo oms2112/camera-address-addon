@@ -115,13 +115,13 @@ final class CodLedger {
 
     // ---- ledger ----
 
-    /** One 착불 parcel. Collecting it erases the phone numbers, address and product. */
+    /** One 착불 parcel. Collecting keeps every detail, so the driver can answer the customer later. */
     record Entry(String waybill, String name, String phone1, String phone2, String address, String product,
                  int fare, String registered, String collected) {
         boolean paid() { return !collected.isEmpty(); }
 
         Entry collect(LocalDate on) {
-            return new Entry(waybill, name, "", "", "", "", fare, registered, on.toString());
+            return new Entry(waybill, name, phone1, phone2, address, product, fare, registered, on.toString());
         }
 
         Entry reopen() { return new Entry(waybill, name, phone1, phone2, address, product, fare, registered, ""); }

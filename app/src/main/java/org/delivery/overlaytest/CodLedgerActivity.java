@@ -324,7 +324,7 @@ public final class CodLedgerActivity extends Activity {
         var first = group.first();
         new AlertDialog.Builder(this).setTitle(first.name() + " " + group.entries().size() + "건 "
                         + CodLedger.won(group.total()) + " 수금할까요?")
-                .setMessage("수금하면 전화번호, 주소, 상품명은 지워지고 이름, 송장번호, 금액만 남아요.")
+                .setMessage("수금완료로 옮겨요. 고객 정보는 그대로 남아서 나중에 문의가 와도 찾아볼 수 있어요.")
                 .setNegativeButton("취소", null)
                 .setPositiveButton("수금", (d, w) -> {
                     LocalDate today = CodStore.today();
@@ -334,7 +334,7 @@ public final class CodLedgerActivity extends Activity {
 
     private void reopen(CodLedger.Group group) {
         new AlertDialog.Builder(this).setTitle("미수금으로 되돌릴까요?")
-                .setMessage("수금할 때 지운 전화번호와 주소는 되돌아오지 않아요. 문자를 보내려면 화물추적에서 착불등록을 다시 눌러 주세요.")
+                .setMessage("미수금 목록으로 다시 옮겨요.")
                 .setNegativeButton("취소", null)
                 .setPositiveButton("되돌리기", (d, w) -> store.save(replace(group, CodLedger.Entry::reopen))).show();
     }
