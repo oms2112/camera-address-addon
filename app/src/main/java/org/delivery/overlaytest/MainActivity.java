@@ -178,18 +178,20 @@ public final class MainActivity extends Activity {
         managementAction(managementGrid, "오류 내역", R.drawable.ui_warning, ui.warning, getColor(R.color.dashboard_error_tile),
                 this::showAddressErrors);
         LinearLayout progressGrid = managementRow(management);
-        managementAction(progressGrid, "택배 접수", R.drawable.ui_box_add, ui.info, getColor(R.color.dashboard_memo_tile),
+        int status = getColor(R.color.dashboard_status), statusTile = getColor(R.color.dashboard_status_tile);
+        managementAction(progressGrid, DeliveryProgressText.TITLE, R.drawable.ui_progress_gauge, status, statusTile,
+                () -> startActivity(new Intent(this, DeliveryProgressActivity.class)));
+        managementAction(progressGrid, "집하 현황", R.drawable.ui_activity_line, status, statusTile,
+                () -> startActivity(new Intent(this, PickupTallyActivity.class)));
+        managementAction(progressGrid, "착불 관리", R.drawable.ui_bookmark, ui.info, getColor(R.color.dashboard_memo_tile),
+                () -> startActivity(new Intent(this, CodLedgerActivity.class)));
+        // A lone last tile sits in the middle column.
+        LinearLayout pickupGrid = managementRow(management);
+        pickupGrid.addView(new View(this), managementCell(pickupGrid));
+        managementAction(pickupGrid, "택배 접수", R.drawable.ui_box_add, ui.info, getColor(R.color.dashboard_memo_tile),
                 () -> startActivity(new Intent(this, BatchPickupActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
-        managementAction(progressGrid, DeliveryProgressText.TITLE, R.drawable.ui_progress_gauge, ui.info, getColor(R.color.dashboard_memo_tile),
-                () -> startActivity(new Intent(this, DeliveryProgressActivity.class)));
-        managementAction(progressGrid, "집하 현황", R.drawable.ui_activity_line, ui.info, getColor(R.color.dashboard_memo_tile),
-                () -> startActivity(new Intent(this, PickupTallyActivity.class)));
-        LinearLayout codGrid = managementRow(management);
-        managementAction(codGrid, "착불 관리", R.drawable.ui_bookmark, ui.info, getColor(R.color.dashboard_memo_tile),
-                () -> startActivity(new Intent(this, CodLedgerActivity.class)));
-        codGrid.addView(new View(this), managementCell(codGrid));
-        codGrid.addView(new View(this), managementCell(codGrid));
+        pickupGrid.addView(new View(this), managementCell(pickupGrid));
 
         LinearLayout features = section(body, "기능 설정");
         LinearLayout cameraOptions = collapsibleSection(features, "카메라와 주소 안내", "카메라 열기 · 동 확인 · 주소 음성",

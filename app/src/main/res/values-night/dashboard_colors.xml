@@ -13,4 +13,6 @@
     <color name="dashboard_error_tile">#44341F</color>
     <color name="dashboard_contact_tile">#D9BC64</color>
     <color name="dashboard_dismiss_tile">#303A45</color>
+    <color name="dashboard_status">#4ADE80</color>
+    <color name="dashboard_status_tile">#1F3A2A</color>
 </resources>
