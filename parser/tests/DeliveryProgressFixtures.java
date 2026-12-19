@@ -2717,6 +2717,40 @@ public final class DeliveryProgressFixtures {
         check(single.accept(whole) == DeliveryZoneSweep.Move.NONE && single.result().entire()
                 && single.result().remaining() == 109 && single.restored(),
                 "a whole visible row completes the sweep without moving the strip");
+
+        // Field sweep 12-19: six zones. Slow drags never moved; a flick that left everything in place
+        // showed the first card flush left, and later the last card flush right. Both stayed unproven.
+        String e = "private-test-zone-e", f = "private-test-zone-f";
+        var restCards = List.of(card(A,0,261),card(B,255,520),card(C,514,779),card(d,773,1035));
+        var restClip = List.of(card(e,1035,1080));
+        var endCards = List.of(card(C,45,306),card(d,300,565),card(e,559,824),card(f,818,1080));
+        var endClip = List.of(card(B,0,45));
+        check(DeliveryProgressPlacement.flushEnd(restCards,restClip,band,left,8)
+                && !DeliveryProgressPlacement.flushEnd(restCards,restClip,band,right,8)
+                && DeliveryProgressPlacement.flushEnd(endCards,endClip,band,right,8)
+                && !DeliveryProgressPlacement.flushEnd(endCards,endClip,band,left,8)
+                && !DeliveryProgressPlacement.flushEnd(List.of(card(C,45,306),card(d,300,565),card(e,559,824),card(f,818,1072)),
+                        endClip,band,right,2),
+                "a still flick proves only the side whose outer card is flush with no clipped card beyond");
+        var six = new DeliveryZoneSweep();
+        var ra = new DeliveryZoneSweep.Entry(A,z(17,null),-1);
+        var rb = new DeliveryZoneSweep.Entry(B,z(24,null),-1);
+        var rc = new DeliveryZoneSweep.Entry(C,z(6,null),-1);
+        var rd = new DeliveryZoneSweep.Entry(d,z(34,null),-1);
+        var re = new DeliveryZoneSweep.Entry(e,z(27,null),-1);
+        var rf = new DeliveryZoneSweep.Entry(f,z(23,null),-1);
+        var opening = new DeliveryZoneSweep.Frame(List.of(ra,rb,rc,rd),false,false,-1,true,true,true);
+        check(six.accept(opening) == left,"the sweep first looks for the left end");
+        var leftProven = new DeliveryZoneSweep.Frame(List.of(ra,rb,rc,rd),true,false,-1,true,true,true);
+        check(six.accept(leftProven) == right,"the still flick at the flush first card proves the left end");
+        var farRight = new DeliveryZoneSweep.Frame(List.of(rc,rd,re,rf),false,false,-1,true,false,true);
+        check(six.accept(farRight) == right,"the flick that moved the row reveals two new zones");
+        var rightProven = new DeliveryZoneSweep.Frame(List.of(rc,rd,re,rf),false,true,-1,true,false,true);
+        check(six.accept(rightProven) == left,"the still flick at the flush last card proves the right end");
+        var home = new DeliveryZoneSweep.Frame(List.of(ra,rb,rc,rd),true,false,-1,true,true,true);
+        check(six.accept(home) == DeliveryZoneSweep.Move.NONE && six.result().entire()
+                && six.result().remaining() == 131 && six.result().zones().size() == 6 && six.restored(),
+                "the field row of six zones becomes a complete list of 131");
     }
 
     private static DeliveryProgressReader.Card card(String key,int left,int right) {

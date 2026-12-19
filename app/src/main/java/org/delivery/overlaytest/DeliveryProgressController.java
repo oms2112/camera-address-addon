@@ -1527,6 +1527,15 @@ final class DeliveryProgressController {
                 if (pendingMove.direction() == DeliveryZoneSweep.Move.LEFT) left = true;
                 else right = true;
             }
+            if (pendingMove != null && pendingMove.swipe() && pendingMove.requested() && pendingMove.fling()
+                    && DeliverySwipeProbe.sameGeometry(pendingMove.step().probe.before(),geometry,geometryTolerance())
+                    && DeliveryProgressPlacement.flushEnd(reading.cards(),reading.clippedCards(),railBox,
+                    pendingMove.direction(),geometryTolerance())) {
+                // A flick left every card in place and the outermost card is flush with the rail: this side is the end.
+                shortEnd = true;
+                if (pendingMove.direction() == DeliveryZoneSweep.Move.LEFT) left = true;
+                else right = true;
+            }
             var entries = new ArrayList<DeliveryZoneSweep.Entry>();
             var keys = new ArrayList<>(sample.zones().keySet());
             for (int i=0;i<reading.cards().size() && i<keys.size();i++) {

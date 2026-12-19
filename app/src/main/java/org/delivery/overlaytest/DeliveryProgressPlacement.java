@@ -102,6 +102,28 @@ final class DeliveryProgressPlacement {
     }
 
     /**
+     * After a flick across the row left every card in place, the side flicked toward is the end when
+     * its outermost card sits flush with the rail and no clipped card lies beyond it. A strip that is
+     * not at its end moves under a flick; a flush card alone is never enough.
+     */
+    static boolean flushEnd(List<DeliveryProgressReader.Card> cards, List<DeliveryProgressReader.Card> clipped,
+                            DeliveryProgressReader.Box rail, DeliveryZoneSweep.Move side, int tolerance) {
+        if (rail == null || cards.isEmpty()) return false;
+        var boxes = cards.stream().map(DeliveryProgressReader.Card::box).toList();
+        if (side == DeliveryZoneSweep.Move.RIGHT) {
+            var last = boxes.stream().max(java.util.Comparator.comparingInt(DeliveryProgressReader.Box::right)).get();
+            return clipped.stream().noneMatch(card -> card.box().left() >= last.left())
+                    && Math.abs(rail.right()-last.right()) <= tolerance;
+        }
+        if (side == DeliveryZoneSweep.Move.LEFT) {
+            var first = boxes.stream().min(java.util.Comparator.comparingInt(DeliveryProgressReader.Box::left)).get();
+            return clipped.stream().noneMatch(card -> card.box().right() <= first.right())
+                    && Math.abs(first.left()-rail.left()) <= tolerance;
+        }
+        return false;
+    }
+
+    /**
      * With today's whole zone list known from a complete sweep, a row that starts at the left edge,
      * has no clipped card and leaves a tail wider than a peeking card would need shows every
      * remaining zone, even when the tail is narrower than half a card.
