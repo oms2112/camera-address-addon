@@ -49,6 +49,12 @@ public final class DeliveryService extends AccessibilityService {
     private static final int MAX_ATTEMPTS = 2;
 
     static DeliveryService current;
+    private PickupTallyController pickupTally;
+
+    private PickupTallyController pickupTally() {
+        if (pickupTally == null) pickupTally = new PickupTallyController(this);
+        return pickupTally;
+    }
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::scan;
     private final Runnable retryOverlayRemoval = this::hideOverlay;
@@ -281,7 +287,8 @@ public final class DeliveryService extends AccessibilityService {
                 | AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_VIEW_SCROLLED
                 | (DeliveryProgressStore.bannerEnabled(settings)
                         ? AccessibilityEvent.TYPE_VIEW_SELECTED | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED : 0)
-                | (PickupCompletionProbe.ENABLED ? AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED : 0) : 0;
+                // Smile Master's success toasts confirm a pickup send.
+                | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED : 0;
         setServiceInfo(info);
     }
 
@@ -316,6 +323,7 @@ public final class DeliveryService extends AccessibilityService {
         boolean malpsEvent = owner != null && MALPS.contentEquals(owner);
         boolean cameraEvent = owner != null && SAMSUNG_CAMERA.contentEquals(owner);
         if (malpsEvent && PickupCompletionProbe.ENABLED) PickupCompletionProbe.onEvent(this, event);
+        if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) pickupTally().onEvent(event);
         if (enabled && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 && owner != null && "org.delivery.licenseadmin".contentEquals(owner)) {
             var progress = enabledDeliveryProgress();
@@ -1405,6 +1413,7 @@ public final class DeliveryService extends AccessibilityService {
     }
 
     private void clearSession() {
+        if (pickupTally != null) pickupTally.hide();
         leaveDeliveryProgress();
         resetScanList();
         handler.removeCallbacks(contentRefresh);

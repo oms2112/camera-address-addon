@@ -27,7 +27,7 @@ $source = Join-Path $repo 'app/src/main/java/org/delivery/overlaytest'
 $classes = @('PickupText','PickupRules','PickupRulePatterns','PickupRuleManifest','BatchPickupParser',
     'PickupBatchCommon','PickupRecipientList','PickupImportText','PickupBatch','PickupBatchItem',
     'PickupBatchResult','PickupAddress','PickupRegions','PickupFare','PickupBatchRunState','PickupRuleSignature','PickupCargoDraft','PickupPartyEdit',
-    'PickupDeliveryTable','PickupPhotoImport','DeliveryProgress','DeliveryProgressReader','DeliveryProgressText','DeliveryProgressPlacement','DeliveryProgressDashboard','DeliveryZoneSweep','DeliveryCardDiagnostic','DeliverySwipeProbe','DeliveryWindowReadAudit','DeliveryManualZoneScan','PickupCompletionText')
+    'PickupDeliveryTable','PickupPhotoImport','DeliveryProgress','DeliveryProgressReader','DeliveryProgressText','DeliveryProgressPlacement','DeliveryProgressDashboard','DeliveryZoneSweep','DeliveryCardDiagnostic','DeliverySwipeProbe','DeliveryWindowReadAudit','DeliveryManualZoneScan','PickupCompletionText','PickupTally')
 $production = $classes | ForEach-Object { Join-Path $source "$_.java" }
 $production += @('Address','AddressAliases','BusinessName','OcrAddress','SelectedAddresses','PostalAddressDisplay') |
     ForEach-Object { Join-Path $source "$_.java" }
@@ -69,6 +69,7 @@ Check-Fixtures 'DeliveryProgressFixtures'
 Check-Fixtures 'DeliveryProgressDashboardFixtures'
 Check-Fixtures 'PostalAddressDisplayFixtures'
 Check-Fixtures 'PickupCompletionFixtures'
+Check-Fixtures 'PickupTallyFixtures'
 Check-Review $bundled
 foreach ($channel in @(@($LiveBundle, 'parser-live'), @($StagingBundle, 'parser-staging'))) {
     if (!$channel[0]) { continue }

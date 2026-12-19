@@ -1,0 +1,434 @@
+package org.delivery.overlaytest;
+
+import android.content.res.ColorStateList;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
+
+/**
+ * The 집하 banner on Smile Master's 집하완료 → 전산집하 screen. It reads the screen and Smile Master's own
+ * confirm dialog and success toast; it never presses 전송, 예 or any other driver-app control.
+ */
+final class PickupTallyController {
+    private static final int WHITE = 0xFFF9FAFB, MUTED = 0xFFC9CDD3, DONE = 0xFF9AA0A8,
+            YELLOW = 0xFFFFD34E, MINT = 0xFF82F5B7, BUTTON = 0xFF41444A;
+    private static final int VISIBLE_ROWS = 5, ROW_DP = 52;
+    private static final long READ_DELAY_MS = 120, POLL_MS = 700;
+
+    private record Screen(Rect send, Rect dialog, int count, int listTop) {}
+
+    private final DeliveryService service;
+    private final PickupTallyStore store;
+    private final WindowManager windows;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final PickupTally.Send send = new PickupTally.Send();
+    private final Runnable read = this::read;
+    private Screen screen;
+    private LinearLayout banner;
+    private WindowManager.LayoutParams bannerParams;
+    private String bannerState;
+    private View question;
+    private String questionState;
+
+    PickupTallyController(DeliveryService service) {
+        this.service = service;
+        store = PickupTallyStore.get(service);
+        windows = service.getSystemService(WindowManager.class);
+    }
+
+    void onEvent(AccessibilityEvent event) {
+        if (!store.enabled()) {
+            hide();
+            return;
+        }
+        int type = event.getEventType();
+        if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            CharSequence source = event.getClassName();
+            if (source != null && "android.widget.Toast".contentEquals(source)
+                    && PickupCompletionText.sentToast(TextUtils.join(" ", event.getText()))) onSent();
+            return;
+        }
+        main.removeCallbacks(read);
+        main.postDelayed(read, READ_DELAY_MS);
+    }
+
+    void hide() {
+        main.removeCallbacks(read);
+        screen = null;
+        send.leave();
+        removeQuestion();
+        removeBanner();
+    }
+
+    private void read() {
+        main.removeCallbacks(read);
+        Screen next = store.enabled() ? readScreen() : null;
+        if (next == null) {
+            if (screen != null) hide();
+            return;
+        }
+        screen = next;
+        send.observe(next.dialog() != null, next.count(), SystemClock.elapsedRealtime());
+        render();
+        main.postDelayed(read, POLL_MS);
+    }
+
+    private Screen readScreen() {
+        AccessibilityNodeInfo root;
+        try { root = service.getRootInActiveWindow(); } catch (RuntimeException unavailable) { return null; }
+        if (root == null) return null;
+        try {
+            CharSequence owner = root.getPackageName();
+            if (owner == null || !DeliveryService.MALPS.contentEquals(owner)) return null;
+            Rect bounds = new Rect();
+            root.getBoundsInScreen(bounds);
+            // A window shrunk into the recent-apps or pop-up view is not the driver's working screen.
+            if (bounds.width() < service.getResources().getDisplayMetrics().widthPixels * 9 / 10) return null;
+            var found = new Found();
+            walk(root, found, 0);
+            if (found.send == null) return null;
+            int listTop = found.list != null ? found.list.top : found.send.top / 2;
+            return new Screen(found.send, found.yes != null ? found.dialog : null,
+                    found.yes != null ? found.count : -1, listTop);
+        } catch (RuntimeException unavailable) {
+            return null;
+        } finally {
+            root.recycle();
+        }
+    }
+
+    private static final class Found {
+        Rect send, yes, dialog, list;
+        int count = -1, nodes;
+    }
+
+    private void walk(AccessibilityNodeInfo node, Found found, int depth) {
+        if (node == null || ++found.nodes > 900 || depth > 40) return;
+        String id = node.getViewIdResourceName();
+        if (id != null) {
+            switch (id.substring(id.indexOf('/') + 1)) {
+                case "cmptTrsmBtnC" -> {
+                    if (node.isVisibleToUser()) node.getBoundsInScreen(found.send = new Rect());
+                }
+                case "cmptTrsmYesBtn" -> {
+                    if (node.isVisibleToUser()) {
+                        node.getBoundsInScreen(found.yes = new Rect());
+                        AccessibilityNodeInfo box = node.getParent();
+                        found.dialog = new Rect(found.yes);
+                        if (box != null) {
+                            try { box.getBoundsInScreen(found.dialog); } finally { box.recycle(); }
+                        }
+                    }
+                }
+                case "pop2Txt2" -> found.count = PickupCompletionText.confirmCount(node.getText());
+                case "cldl0301LstUl" -> node.getBoundsInScreen(found.list = new Rect());
+                default -> { }
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            try { walk(child, found, depth + 1); } finally { child.recycle(); }
+        }
+    }
+
+    private void onSent() {
+        var commit = send.sent(SystemClock.elapsedRealtime());
+        if (commit == null) return;
+        var list = store.businesses();
+        var day = store.day(PickupTallyStore.today());
+        String name = PickupTally.name(commit.key(), day, list);
+        String key = commit.key();
+        // A business deleted while selected is kept under its saved name.
+        day.add(key, name, commit.count());
+        store.save(day);
+        Toast.makeText(service, name + " " + commit.count() + "건 저장 · 오늘 집하 " + day.total() + "건",
+                Toast.LENGTH_SHORT).show();
+        render();
+    }
+
+    private void render() {
+        if (screen == null) return;
+        var list = store.businesses();
+        var day = store.day(PickupTallyStore.today());
+        String selected = send.selected();
+        if (selected != null && list.stream().noneMatch(b -> b.id().equals(selected))) send.forget(selected);
+        if (send.asking() && screen.dialog() != null) showQuestion(screen.dialog(), screen.count());
+        else removeQuestion();
+        showBanner(list, day);
+    }
+
+    // ---- banner ----
+
+    private void showBanner(List<PickupTally.Business> list, PickupTally.Day day) {
+        int width = service.getResources().getDisplayMetrics().widthPixels;
+        int bottom = screen.send().top - dp(6);
+        int ceiling = Math.max(screen.listTop(), screen.dialog() != null ? screen.dialog().bottom + dp(6) : 0);
+        int available = bottom - ceiling;
+        if (available < dp(56)) {
+            removeBanner();
+            return;
+        }
+        var order = PickupTally.bannerOrder(list, day);
+        boolean collapsed = store.collapsed();
+        String state = collapsed + "|" + send.selected() + "|" + send.choice() + "|" + available + "|"
+                + order + "|" + day.counts + "|" + day.done + "|" + day.none;
+        if (banner == null || !state.equals(bannerState)) {
+            var view = buildBanner(order, day, collapsed, available, width - dp(16));
+            int height = measure(view, width - dp(16));
+            var params = new WindowManager.LayoutParams(width - dp(16), height,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
+            params.gravity = Gravity.LEFT | Gravity.TOP;
+            params.x = dp(8);
+            params.y = bottom - height;
+            removeBanner();
+            try {
+                windows.addView(view, params);
+            } catch (RuntimeException unavailable) {
+                return;
+            }
+            banner = view;
+            bannerParams = params;
+            bannerState = state;
+        } else {
+            int y = bottom - bannerParams.height;
+            if (bannerParams.y != y) {
+                bannerParams.y = y;
+                try { windows.updateViewLayout(banner, bannerParams); } catch (RuntimeException ignored) { }
+            }
+        }
+    }
+
+    private LinearLayout buildBanner(List<PickupTally.Business> order, PickupTally.Day day, boolean collapsed,
+                                     int available, int width) {
+        var root = column();
+        root.setPadding(dp(10), dp(4), dp(6), dp(8));
+        root.setBackground(shape(DeliveryProgressText.bannerBackground(AddonState.preferences(service)
+                .getInt(DeliveryProgressStore.BACKGROUND_TRANSPARENCY, DeliveryProgressText.DEFAULT_TRANSPARENCY)), 14));
+        root.setElevation(dp(3));
+
+        var header = new LinearLayout(service);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(dp(48));
+        var title = label(14, WHITE, true);
+        title.setText("집하 · " + target(order));
+        title.setSingleLine();
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        var total = label(13, MINT, true);
+        total.setText("오늘 " + day.total() + "건");
+        total.setPadding(dp(6), 0, dp(4), 0);
+        header.addView(total, new LinearLayout.LayoutParams(-2, -2));
+        var toggle = label(13, WHITE, true);
+        toggle.setText(collapsed ? "펼치기" : "접기");
+        toggle.setGravity(Gravity.CENTER);
+        toggle.setMinWidth(dp(64));
+        toggle.setMinHeight(dp(48));
+        toggle.setContentDescription(collapsed ? "집하 업체 목록 펼치기" : "집하 업체 목록 접기");
+        toggle.setOnClickListener(v -> { store.setCollapsed(!collapsed); render(); });
+        header.addView(toggle, new LinearLayout.LayoutParams(-2, -2));
+        root.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        if (collapsed) return root;
+
+        var rows = column();
+        if (order.isEmpty()) {
+            var empty = label(13, MUTED, false);
+            empty.setText("등록한 업체가 없어요. SM비서 → 집하 현황 → 업체 목록에서 추가하세요. "
+                    + "선택 없이 전송하면 반품이나 기타 집하로 저장할지 물어봐요.");
+            empty.setPadding(0, dp(2), dp(4), dp(4));
+            rows.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            root.addView(rows, new LinearLayout.LayoutParams(-1, -2));
+            return root;
+        }
+        for (var business : order) rows.addView(row(business, day), new LinearLayout.LayoutParams(-1, dp(ROW_DP)));
+        var scroll = new ScrollView(service);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
+        int natural = order.size() * dp(ROW_DP);
+        int cap = Math.min(dp(ROW_DP) * VISIBLE_ROWS + dp(ROW_DP) / 2, available - dp(64));
+        int height = Math.max(Math.min(natural, cap), Math.min(natural, dp(ROW_DP)));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, height));
+        return root;
+    }
+
+    private String target(List<PickupTally.Business> order) {
+        String selected = send.selected();
+        if (selected != null) for (var b : order) if (b.id().equals(selected)) return b.name() + " 선택됨";
+        if (PickupTally.RETURN.equals(send.choice())) return "반품으로 저장";
+        if (PickupTally.OTHER.equals(send.choice())) return "기타 집하로 저장";
+        return "업체를 선택하세요";
+    }
+
+    private View row(PickupTally.Business business, PickupTally.Day day) {
+        var row = new LinearLayout(service);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        boolean done = day.isDone(business.id());
+        boolean chosen = business.id().equals(send.selected());
+        int count = day.count(business.id());
+        var name = label(14, done ? DONE : chosen ? YELLOW : WHITE, true);
+        String status = done ? (day.isNone(business.id()) && count == 0 ? " · 집하없음" : " · " + count + "건")
+                : count > 0 ? " · " + count + "건" : "";
+        name.setText((done ? "✓ " : chosen ? "▶ " : "") + business.name() + status);
+        name.setSingleLine();
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        if (done) {
+            row.addView(button("수정", false, () -> {
+                var today = store.day(PickupTallyStore.today());
+                today.reopen(business.id());
+                store.save(today);
+                render();
+            }, business.name() + " 다시 열기"), buttonParams(64));
+            return row;
+        }
+        var select = button(chosen ? "선택됨" : "선택", chosen, () -> { send.select(business.id()); render(); },
+                business.name() + (chosen ? " 선택 해제" : " 선택"));
+        select.setSelected(chosen);
+        row.addView(select, buttonParams(68));
+        row.addView(button("집하없음", false, () -> {
+            var today = store.day(PickupTallyStore.today());
+            today.markNone(business.id(), business.name());
+            store.save(today);
+            send.forget(business.id());
+            render();
+        }, business.name() + " 집하 없음으로 완료"), buttonParams(84));
+        return row;
+    }
+
+    private LinearLayout.LayoutParams buttonParams(int widthDp) {
+        var params = new LinearLayout.LayoutParams(dp(widthDp), dp(46));
+        params.leftMargin = dp(4);
+        return params;
+    }
+
+    // ---- question over Smile Master's confirm dialog ----
+
+    private void showQuestion(Rect dialog, int count) {
+        String state = dialog.toShortString() + "|" + count;
+        if (question != null && state.equals(questionState)) return;
+        removeQuestion();
+        var root = column();
+        root.setGravity(Gravity.CENTER);
+        root.setPadding(dp(18), dp(14), dp(18), dp(14));
+        root.setBackground(shape(0xFF1F2933, 14));
+        root.setElevation(dp(6));
+        // Touches on the card must not reach Smile Master's dialog below.
+        root.setClickable(true);
+        var title = label(19, WHITE, true);
+        title.setGravity(Gravity.CENTER);
+        title.setText("업체가 선택되지 않았습니다.\n어떤 건인가요?");
+        root.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        var detail = label(14, MUTED, false);
+        detail.setGravity(Gravity.CENTER);
+        detail.setText("스캔된 데이터 " + count + "건\n고른 뒤 스마일마스터의 '예'를 직접 눌러 주세요.");
+        detail.setPadding(0, dp(8), 0, dp(14));
+        root.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+        var buttons = new LinearLayout(service);
+        buttons.addView(button(PickupTally.RETURN_NAME, true, () -> { send.choose(PickupTally.RETURN); render(); },
+                "반품으로 저장"), weighted());
+        buttons.addView(button(PickupTally.OTHER_NAME, true, () -> { send.choose(PickupTally.OTHER); render(); },
+                "기타 집하로 저장"), weighted());
+        buttons.addView(button("취소", false, () -> { send.dismiss(); render(); },
+                "닫고 업체 선택하기"), weighted());
+        root.addView(buttons, new LinearLayout.LayoutParams(-1, -2));
+        var params = new WindowManager.LayoutParams(dialog.width(), dialog.height(),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.LEFT | Gravity.TOP;
+        params.x = dialog.left;
+        params.y = dialog.top;
+        try {
+            windows.addView(root, params);
+        } catch (RuntimeException unavailable) {
+            return;
+        }
+        question = root;
+        questionState = state;
+    }
+
+    private LinearLayout.LayoutParams weighted() {
+        var params = new LinearLayout.LayoutParams(0, dp(56), 1);
+        params.leftMargin = params.rightMargin = dp(3);
+        return params;
+    }
+
+    private void removeQuestion() {
+        if (question == null) return;
+        try { windows.removeViewImmediate(question); } catch (RuntimeException ignored) { }
+        question = null;
+        questionState = null;
+    }
+
+    private void removeBanner() {
+        if (banner == null) return;
+        try { windows.removeViewImmediate(banner); } catch (RuntimeException ignored) { }
+        banner = null;
+        bannerParams = null;
+        bannerState = null;
+    }
+
+    // ---- views ----
+
+    private int measure(View view, int width) {
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        return view.getMeasuredHeight();
+    }
+
+    private TextView button(String text, boolean primary, Runnable run, String description) {
+        var view = label(13, primary ? 0xFF232524 : WHITE, true);
+        view.setText(text);
+        view.setGravity(Gravity.CENTER);
+        view.setSingleLine();
+        view.setPadding(dp(4), 0, dp(4), 0);
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), shape(primary ? YELLOW : BUTTON, 8), null));
+        view.setContentDescription(description);
+        view.setOnClickListener(v -> run.run());
+        return view;
+    }
+
+    private TextView label(int size, int color, boolean bold) {
+        var view = new TextView(service);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        if (bold) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return view;
+    }
+
+    private LinearLayout column() {
+        var layout = new LinearLayout(service);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private GradientDrawable shape(int color, int radius) {
+        var shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radius));
+        return shape;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * service.getResources().getDisplayMetrics().density);
+    }
+}

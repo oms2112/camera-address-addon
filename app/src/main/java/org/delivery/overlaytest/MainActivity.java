@@ -183,9 +183,8 @@ public final class MainActivity extends Activity {
                         .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
         managementAction(progressGrid, DeliveryProgressText.TITLE, R.drawable.ui_progress_gauge, ui.info, getColor(R.color.dashboard_memo_tile),
                 () -> startActivity(new Intent(this, DeliveryProgressActivity.class)));
-        View blankColumn = new View(this);
-        blankColumn.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        progressGrid.addView(blankColumn, managementCell(progressGrid));
+        managementAction(progressGrid, "집하 현황", R.drawable.ui_activity_line, ui.info, getColor(R.color.dashboard_memo_tile),
+                () -> startActivity(new Intent(this, PickupTallyActivity.class)));
 
         LinearLayout features = section(body, "기능 설정");
         LinearLayout progressOptions = collapsibleSection(features, "배송 현황 표시",

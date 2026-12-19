@@ -27,6 +27,7 @@
         </activity>
         <activity android:name=".DeliveryMemosActivity" android:exported="false" android:theme="@style/DashboardTheme" />
         <activity android:name=".DeliveryProgressActivity" android:exported="false" android:theme="@style/DashboardTheme" />
+        <activity android:name=".PickupTallyActivity" android:exported="false" android:theme="@style/DashboardTheme" />
         <activity android:name=".BackupActivity" android:exported="false" android:theme="@style/DashboardTheme" />
         <activity android:name=".BatchPickupActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" android:theme="@style/DashboardTheme" />
