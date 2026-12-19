@@ -2654,6 +2654,7 @@ public final class DeliveryProgressFixtures {
         check(DeliveryProgressPlacement.flingSwipe(drag,400,700) == null,
                 "no flick is offered when the safe zone leaves it no longer than the drag");
         stoppedShortProvesEnds();
+        clippedMiddleCardJoinsLongRow();
     }
 
     /** Field sweep of 2026-12-18: four zones, a 397 px drag moved the strip 212 px each way. */
@@ -3476,5 +3477,34 @@ public final class DeliveryProgressFixtures {
     private static void check(boolean success,String message) {
         if (!success) throw new AssertionError(message);
         checks++;
+    }
+    /** Field sweep of 2026-12-19: nine zones; the fifth was clipped at the right, then at the left, never whole. */
+    private static void clippedMiddleCardJoinsLongRow() {
+        int[] counts = {14,11,13,5,41,22,21,6,36};
+        var cards = new java.util.ArrayList<DeliveryZoneSweep.Entry>();
+        for (int i=0;i<counts.length;i++)
+            cards.add(new DeliveryZoneSweep.Entry(Integer.toString(i+1).repeat(64),z(counts[i],null),-1));
+        var middle = List.of(cards.get(4));
+        var start = new DeliveryZoneSweep.Frame(cards.subList(0,4),true,false,-1,true,true,false,middle);
+        var end = new DeliveryZoneSweep.Frame(cards.subList(5,9),false,true,-1,true,false,true,middle);
+        var sweep = new DeliveryZoneSweep();
+        check(start.keys().size() == 4 && sweep.accept(start) == DeliveryZoneSweep.Move.RIGHT
+                        && sweep.accept(end) == DeliveryZoneSweep.Move.LEFT
+                        && sweep.accept(start) == DeliveryZoneSweep.Move.NONE
+                        && sweep.result().entire() && sweep.result().zones().size() == 9 && sweep.result().remaining() == 169,
+                "a card clipped at both ends of a one-flick row joins the frames and the sweep is entire 9 zones 169");
+        var blind = new DeliveryZoneSweep();
+        blind.accept(new DeliveryZoneSweep.Frame(cards.subList(0,4),true,false,-1,true,true,false));
+        blind.accept(new DeliveryZoneSweep.Frame(cards.subList(5,9),false,true,-1,true,false,true));
+        check(!blind.result().entire() && blind.result().zones().size() == 8,
+                "without the clipped reading the disjoint frames stay partial");
+        var duplicate = new DeliveryZoneSweep.Frame(cards.subList(0,4),true,false,-1,true,true,false,List.of(cards.get(3)));
+        check(duplicate.reach().size() == 4,
+                "a clipped reading of a visible card is not counted twice");
+        var manual = new DeliveryManualZoneScan();
+        manual.observe(start,0); manual.observe(start,400);
+        manual.observe(end,500); manual.observe(end,900);
+        check(manual.result().zones().size() == 9 && manual.result().remaining() == 169,
+                "a manual browse collects the clipped middle card");
     }
 }

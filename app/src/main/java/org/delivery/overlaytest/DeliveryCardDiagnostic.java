@@ -17,6 +17,11 @@ final class DeliveryCardDiagnostic {
             if (upperRow == null || !box.visibleIn(upperRow) || box.left() < upperRow.left()
                     || box.right() > upperRow.right() || box.top() < upperRow.top()
                     || box.bottom() > upperRow.bottom()) return null;
+            return fromText(card);
+        }
+
+        /** A card clipped at a side of the row: its parsed text only, never its box. */
+        static ZoneLabel fromText(DeliveryProgressReader.Card card) {
             String name = card.name().replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+"," ").strip();
             if (name.isBlank() || IDENTIFIER.matcher(name).find()) return null;
             var time = TIME.matcher(card.schedule());

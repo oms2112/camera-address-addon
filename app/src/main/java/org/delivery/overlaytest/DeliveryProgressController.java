@@ -59,6 +59,8 @@ final class DeliveryProgressController {
     private DeliveryZoneSweep.Result lastRefresh;
     private boolean lastRefreshManual;
     private final Map<String,DeliveryCardDiagnostic.ZoneLabel> manualLabels = new LinkedHashMap<>();
+    /** Every label read today in this process, so a kept manual result still names its zones. */
+    private final Map<String,DeliveryCardDiagnostic.ZoneLabel> seenLabels = new LinkedHashMap<>();
     private final Map<String,String> sweepNames = new LinkedHashMap<>();
     private java.util.Set<String> lastVisibleZoneKeys = java.util.Set.of();
     private Map<String,DeliveryProgressText.ZoneRow> lastReviewRows = Map.of();
@@ -735,6 +737,7 @@ final class DeliveryProgressController {
                 lastRefreshManual = saved.manualSweepSnapshot();
                 finishedManualLabels = Map.of();
                 finishedManualDiagnostic = null;
+                seenLabels.clear();
                 completionDiagnostics.clear();
             }
             date = today;
@@ -856,12 +859,28 @@ final class DeliveryProgressController {
                 if (card.selected()) { selections++; selectedKey = key; selectedName = card.name(); schedule = card.schedule(); }
             }
             var sample = new DeliveryProgress.Sample(keys, reading.allZones() && !reader.missingNodes, reading.explicitZero());
+            // Cards clipped at a side of the row, parsed in full: ledger evidence for sweeps only.
+            var edges = new ArrayList<DeliveryZoneSweep.Entry>();
+            var edgeLabels = new LinkedHashMap<String,DeliveryCardDiagnostic.ZoneLabel>();
+            for (var card : reading.clippedCards()) {
+                String scanned = store.token(today,card.name(),card.schedule());
+                String key = scanned == null ? null : day.canonicalZoneKey(scanned);
+                if (key == null || keys.containsKey(key) || edgeLabels.containsKey(key)) continue;
+                var label = DeliveryCardDiagnostic.ZoneLabel.fromText(card);
+                if (label == null) continue;
+                var quantity = new DeliveryProgress.Zone(card.remaining(), card.initial());
+                edges.add(new DeliveryZoneSweep.Entry(key,followup ? quantity : day.applyDriverConfirmation(key,quantity),card.column()));
+                edgeLabels.put(key,label);
+            }
             boolean comparePassive = sweep == null && passiveComparison != null && passiveComparison.capturing(uptime);
             boolean needGeometry = sweep != null || requestedUntil != 0 || manualPrepareUntil != 0 || manualCaptureUntil != 0
                     || comparePassive || manualScan != null || manualStartUntil != 0;
             var labels = cardLabels(reading,keys,band);
             var names = new LinkedHashMap<String,String>();
             labels.forEach((key,label) -> names.put(key,label.name()));
+            var reachLabels = new LinkedHashMap<>(labels);
+            edgeLabels.forEach(reachLabels::putIfAbsent);
+            if (seenLabels.size() < 200) seenLabels.putAll(reachLabels);
             var geometry = needGeometry ? geometry(band,reading.cards(),keys.keySet()) : null;
             if (auditWindow) {
                 var checkBand = band == null ? scrollBand : band;
@@ -902,10 +921,10 @@ final class DeliveryProgressController {
                 }
             }
             if (manualScan != null) {
-                boolean settled = manualScan.observe(manualFrame(root,reading,viewport,sample,band),uptime);
+                boolean settled = manualScan.observe(manualFrame(root,reading,viewport,sample,band).withEdges(edges),uptime);
                 var result = manualScan.result();
                 if (settled)
-                    labels.forEach((key,label) -> {
+                    reachLabels.forEach((key,label) -> {
                         if (result.zones().containsKey(key)) manualLabels.put(key,label);
                     });
                 if (manualEndRequested && settled && !DeliveryProgressReader.reloadVisible(tree,viewport)) {
@@ -957,8 +976,11 @@ final class DeliveryProgressController {
             if (sweep != null) {
                 // Never send sweep observations into the completion watcher.
                 // A recycled card's selected flag is not evidence of a tap. Guard and click events cancel the sweep.
-                if (sweepNames.size() < 200) sweepNames.putAll(names);
-                advanceSweep(root, reading, viewport, sample, geometry,uptime);
+                if (sweepNames.size() < 200) {
+                    sweepNames.putAll(names);
+                    edgeLabels.forEach((key,label) -> sweepNames.putIfAbsent(key,label.name()));
+                }
+                advanceSweep(root, reading, viewport, sample, geometry,edges,uptime);
                 if (sweep == null) {
                     var kept = day.currentSweep(lastRefresh);
                     if (kept == null) showWhileLoading(day,reading,viewport,now);
@@ -1309,8 +1331,15 @@ final class DeliveryProgressController {
             long sum = current.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum();
             var report = audit.report(build,band != null,trace,reading,sum,current.size(),state);
             var manualResult = manualScan != null ? manualScan.result() : finishedManualDiagnostic;
-            report += DeliveryCardDiagnostic.zoneLists(current,cardLabels(reading,current,band),manualResult,
-                    manualScan != null ? manualLabels : finishedManualLabels);
+            var kept = new LinkedHashMap<>(manualScan != null ? manualLabels : finishedManualLabels);
+            seenLabels.forEach(kept::putIfAbsent);
+            if (manualResult != null) {
+                var stored = store.today(System.currentTimeMillis()).zoneNames();
+                for (String key : manualResult.zones().keySet())
+                    if (!kept.containsKey(key) && stored.containsKey(key))
+                        kept.put(key,new DeliveryCardDiagnostic.ZoneLabel(stored.get(key),"예정시간 확인 불가"));
+            }
+            report += DeliveryCardDiagnostic.zoneLists(current,cardLabels(reading,current,band),manualResult,kept);
             if (!completionDiagnostics.isEmpty()) {
                 long now = System.currentTimeMillis();
                 report += "\n\n배송완료 기록 진단\n" + String.join("\n",completionDiagnostics.lines())
@@ -1493,7 +1522,7 @@ final class DeliveryProgressController {
 
     private void advanceSweep(AccessibilityNodeInfo root, DeliveryProgressReader.Reading reading,
                               DeliveryProgressReader.Box viewport, DeliveryProgress.Sample sample,
-                              DeliverySwipeProbe.Snapshot geometry, long uptime) {
+                              DeliverySwipeProbe.Snapshot geometry, List<DeliveryZoneSweep.Entry> edges, long uptime) {
         var band = geometry.band();
         if (uptime >= deadline) { finishSweep(true,"전체 갱신 제한 시간"); return; }
         if (gesturePending || uptime < nextFrameAt) return;
@@ -1550,7 +1579,7 @@ final class DeliveryProgressController {
             boolean atLeft = rail != null && first.left()-rail.left() <= first.width()/2 || wholeRow;
             boolean atRight = rail != null && rail.right()-last.right() <= last.width()/2
                     || shortEnd && pendingMove.direction() == DeliveryZoneSweep.Move.RIGHT || wholeRow;
-            var frame = new DeliveryZoneSweep.Frame(entries,left,right,columns,coveredRow,atLeft,atRight);
+            var frame = new DeliveryZoneSweep.Frame(entries,left,right,columns,coveredRow,atLeft,atRight,edges);
             if (!frame.equals(pendingFrame)) pendingSince = uptime;
             if (!DeliverySwipeProbe.sameGeometry(geometry,pendingGeometry,2)) {
                 pendingGeometrySince = uptime;

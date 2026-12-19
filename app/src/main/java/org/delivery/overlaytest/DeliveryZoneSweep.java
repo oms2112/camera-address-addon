@@ -138,13 +138,38 @@ final class DeliveryZoneSweep {
     }
     private enum Phase { LEFT_EDGE, READ_RIGHT, RESTORE, DONE }
     record Entry(String key, DeliveryProgress.Zone zone, int column) {}
+    /**
+     * edges are cards parsed in full but clipped at a side of the rail. On a long row a flick can jump
+     * from one end to the other so that a middle card is never wholly on screen; the clipped reading
+     * is then the only one of it. Edges join the ledger and the overlap between frames, never the
+     * visible keys used to detect movement.
+     */
     record Frame(List<Entry> entries, boolean leftEdge, boolean rightEdge, int columns, boolean coveredRow,
-                 boolean marginAtLeft, boolean marginAtRight) {
-        Frame { entries = List.copyOf(entries); }
+                 boolean marginAtLeft, boolean marginAtRight, List<Entry> edges) {
+        Frame {
+            entries = List.copyOf(entries);
+            var seen = new java.util.HashSet<String>();
+            entries.forEach(entry -> seen.add(entry.key()));
+            edges = edges.stream().filter(edge -> seen.add(edge.key())).toList();
+        }
+        Frame(List<Entry> entries, boolean leftEdge, boolean rightEdge, int columns, boolean coveredRow,
+              boolean marginAtLeft, boolean marginAtRight) {
+            this(entries,leftEdge,rightEdge,columns,coveredRow,marginAtLeft,marginAtRight,List.of());
+        }
         Frame(List<Entry> entries, boolean leftEdge, boolean rightEdge, int columns) {
             this(entries,leftEdge,rightEdge,columns,false,false,false);
         }
+        Frame withEdges(List<Entry> clipped) {
+            return new Frame(entries,leftEdge,rightEdge,columns,coveredRow,marginAtLeft,marginAtRight,clipped);
+        }
         List<String> keys() { return entries.stream().map(Entry::key).toList(); }
+        /** Every card read in full on this frame, clipped edges included. */
+        List<Entry> reach() {
+            var all = new ArrayList<>(entries);
+            all.addAll(edges);
+            return all;
+        }
+        List<String> reachKeys() { return reach().stream().map(Entry::key).toList(); }
         boolean samePlacement(Frame other) {
             return other != null && keys().equals(other.keys()) && leftEdge == other.leftEdge
                     && rightEdge == other.rightEdge && columns == other.columns && coveredRow == other.coveredRow
@@ -183,7 +208,7 @@ final class DeliveryZoneSweep {
     int count() { return collected.size(); }
     long remaining() { return collected.values().stream().mapToLong(DeliveryProgress.Zone::remaining).sum(); }
     int newCards(Frame frame) {
-        return (int)frame.entries().stream().filter(e -> !collected.containsKey(e.key())).count();
+        return (int)frame.reach().stream().filter(e -> !collected.containsKey(e.key())).count();
     }
     boolean done() { return phase == Phase.DONE; }
     Result result() { return result; }
@@ -195,7 +220,7 @@ final class DeliveryZoneSweep {
 
     /** Repeated cards can have fresh quantities even when no movement was confirmed. */
     void updateKnown(Frame frame) {
-        for (Entry entry : frame.entries())
+        for (Entry entry : frame.reach())
             if (collected.containsKey(entry.key())) collected.put(entry.key(),entry.zone());
         if (result != null) result = new Result(collected,result.entire());
     }
@@ -208,12 +233,12 @@ final class DeliveryZoneSweep {
         if (phase == Phase.LEFT_EDGE) {
             phase = Phase.READ_RIGHT;
             verifiedStart = false;
-            boolean onlyThisPage = collected.keySet().equals(new java.util.HashSet<>(frame.keys()));
+            boolean onlyThisPage = collected.keySet().equals(new java.util.HashSet<>(frame.reachKeys()));
             contiguous = onlyThisPage;
             expectedColumns = frame.columns();
             rowCoverage = onlyThisPage && frame.coveredRow() && frame.marginAtLeft();
             unverifiedStart = onlyThisPage ? frame.keys() : null;
-            previous = frame.keys();
+            previous = frame.reachKeys();
             forwardKeys.addAll(previous);
             merge(frame);
             return done() ? Move.NONE : move(Move.RIGHT,frame.keys());
@@ -266,12 +291,14 @@ final class DeliveryZoneSweep {
             verifiedStart = true;
             rowCoverage = frame.coveredRow() && frame.marginAtLeft();
             phase = Phase.READ_RIGHT;
-        } else if (previous != null && Collections.disjoint(previous, keys)) contiguous = false;
-        for (String key : keys) {
+        }
+        var reach = frame.reachKeys();
+        if (previous != null && Collections.disjoint(previous, reach)) contiguous = false;
+        for (String key : reach) {
             if (forwardKeys.contains(key) && previous != null && !previous.contains(key)) contiguous = false;
         }
-        forwardKeys.addAll(keys);
-        previous = keys;
+        forwardKeys.addAll(reach);
+        previous = reach;
         rowCoverage &= frame.coveredRow();
         merge(frame);
         if (done()) return Move.NONE;
@@ -290,7 +317,7 @@ final class DeliveryZoneSweep {
 
     private void merge(Frame frame) {
         if (phase == Phase.READ_RIGHT && expectedColumns != frame.columns()) contiguous = false;
-        for (Entry entry : frame.entries()) {
+        for (Entry entry : frame.reach()) {
             if (!collected.containsKey(entry.key()) && collected.size() == MAX_ZONES) { stop(); return; }
             collected.put(entry.key(), entry.zone());
             if (phase == Phase.READ_RIGHT && entry.column() >= 0 && entry.column() < expectedColumns) {

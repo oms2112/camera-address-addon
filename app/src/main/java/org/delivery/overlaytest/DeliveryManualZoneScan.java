@@ -35,7 +35,7 @@ final class DeliveryManualZoneScan {
         if (frame.leftEdge() && frame.rightEdge() && frame.columns() == frame.entries().size()
                 && frame.entries().size() == new HashSet<>(frame.keys()).size())
             entireViewport = new HashSet<>(frame.keys()).containsAll(zones.keySet());
-        for (var entry : frame.entries()) {
+        for (var entry : frame.reach()) {
             if (!zones.containsKey(entry.key()) && zones.size() == MAX_ZONES) {
                 contradictory = true;
                 continue;
