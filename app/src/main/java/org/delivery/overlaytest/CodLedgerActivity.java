@@ -166,6 +166,7 @@ public final class CodLedgerActivity extends Activity {
             openSum += g.total();
             if (CodLedger.overdue(g, today, days)) { lateCount += g.entries().size(); lateSum += g.total(); }
         }
+        if (tab == ALL) monthly(listBox, today);
         if (tab != PAID) {
             var summary = card(listBox);
             var line = row(summary);
@@ -206,6 +207,89 @@ public final class CodLedgerActivity extends Activity {
                     : "등록한 착불이 없어요. 스마일마스터 화물추적 화면 오른쪽 위의 착불등록을 누르면 여기에 들어와요.", 14, MUTED);
         }
         for (var g : shown) groupCard(listBox, g, today, days);
+        if (tab != OPEN) {
+            var note = text(listBox, "수금완료 기록은 수금일로부터 " + CodStore.KEEP_PAID_DAYS + "일이 지나면 자동으로 삭제돼요.", 12, MUTED);
+            note.setGravity(Gravity.CENTER);
+        }
+    }
+
+    private boolean allMonths;
+
+    /** 월별 정산 내역: this month first, earlier months behind 지난 달 보기. */
+    private void monthly(LinearLayout parent, LocalDate today) {
+        var months = CodLedger.months(store.entries());
+        String current = today.toString().substring(0, 7);
+        var box = card(parent);
+        var head = row(box);
+        var title = new TextView(this);
+        title.setText("월별 정산 내역");
+        title.setTextSize(17);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(INK);
+        title.setCompoundDrawablePadding(ui.dp(8));
+        title.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_activity_line, INK, 18), null, null, null);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        if (months.isEmpty() || !months.get(0).month().equals(current))
+            months.add(0, new CodLedger.Month(current, 0, 0, 0));
+        int shown = allMonths ? months.size() : 1;
+        for (int i = 0; i < shown; i++) monthBox(box, months.get(i), months.get(i).month().equals(current));
+        if (months.size() > 1) {
+            var more = new Button(this);
+            ui.action(more, RECORD, Color.TRANSPARENT, false);
+            more.setText(allMonths ? "지난 달 접기" : "지난 달 보기 (" + (months.size() - 1) + ")");
+            more.setTextSize(14);
+            more.setOnClickListener(v -> { allMonths = !allMonths; fillList(); });
+            box.addView(more, new LinearLayout.LayoutParams(-1, ui.dp(48)));
+        }
+    }
+
+    private void monthBox(LinearLayout parent, CodLedger.Month month, boolean current) {
+        var box = column();
+        box.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
+        var shape = ui.shape(current ? 0xFFFFF5F5 : TONAL, 12, false);
+        if (current) shape.setStroke(ui.dp(1), 0xFFB42318);
+        box.setBackground(shape);
+        var slot = new LinearLayout.LayoutParams(-1, -2);
+        slot.topMargin = ui.dp(8);
+        parent.addView(box, slot);
+        var head = row(box);
+        var label = new TextView(this);
+        label.setText(month.month());
+        label.setTextSize(18);
+        label.setTypeface(null, Typeface.BOLD);
+        label.setTextColor(INK);
+        head.addView(label);
+        if (current) chip(head, "이번 달", 0xFFD92D20, Color.WHITE);
+        var cells = row(box);
+        cells.setPadding(0, ui.dp(8), 0, 0);
+        monthCell(cells, "합계", month.total(), INK);
+        monthCell(cells, "수금액", month.paid(), SUCCESS);
+        monthCell(cells, "미수금", month.open(), month.open() > 0 ? 0xFFB42318 : MUTED);
+    }
+
+    private void monthCell(LinearLayout parent, String name, int amount, int color) {
+        var cell = column();
+        cell.setGravity(Gravity.CENTER);
+        cell.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
+        cell.setBackground(ui.shape(SURFACE, 10, false));
+        var label = new TextView(this);
+        label.setText(name);
+        label.setTextSize(13);
+        label.setTextColor(MUTED);
+        label.setGravity(Gravity.CENTER);
+        cell.addView(label);
+        var value = new TextView(this);
+        value.setText(CodLedger.won(amount));
+        value.setTextSize(16);
+        value.setTypeface(null, Typeface.BOLD);
+        value.setTextColor(color);
+        value.setGravity(Gravity.CENTER);
+        value.setSingleLine();
+        value.setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        cell.addView(value, new LinearLayout.LayoutParams(-1, -2));
+        var params = new LinearLayout.LayoutParams(0, -2, 1);
+        if (parent.getChildCount() > 0) params.leftMargin = ui.dp(6);
+        parent.addView(cell, params);
     }
 
     private void groupCard(LinearLayout parent, CodLedger.Group group, LocalDate today, int days) {
@@ -516,6 +600,11 @@ public final class CodLedgerActivity extends Activity {
         account.addTextChangedListener(watcher);
         holder.addTextChangedListener(watcher);
         text(payee, "적는 대로 저장돼요. 문자는 착불 카드의 문자 버튼을 누르면 문자 앱에 채워지고, 보내기는 직접 눌러요.", 12, MUTED);
+
+        var keep = card(page);
+        bold(keep, "기록 보관", 17);
+        text(keep, "착불 기록은 이 폰에만 저장돼요. 수금완료 기록은 수금일로부터 " + CodStore.KEEP_PAID_DAYS
+                + "일이 지나면 자동으로 삭제돼요. 미수금은 수금할 때까지 지워지지 않아요.", 13, MUTED);
     }
 
     private static String hourLabel(int hour) {

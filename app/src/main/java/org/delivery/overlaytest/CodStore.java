@@ -15,7 +15,7 @@ final class CodStore {
     static final String PREFS = "cod_ledger";
     static final String ENTRIES = "entries", BUTTON = "trackButton", OVERDUE = "overdueDays",
             BANK = "bank", ACCOUNT = "account", HOLDER = "holder", ALARM = "alarm", ALARM_HOUR = "alarmHour";
-    private static final int KEEP_PAID_DAYS = 400;
+    static final int KEEP_PAID_DAYS = 400;
     private final SharedPreferences prefs;
 
     private CodStore(Context context) {

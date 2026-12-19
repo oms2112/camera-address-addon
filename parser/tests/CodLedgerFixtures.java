@@ -131,6 +131,12 @@ public final class CodLedgerFixtures {
         equal(java.time.LocalDateTime.parse("2026-12-19T18:00"), nextAlarm(java.time.LocalDateTime.parse("2026-12-19T09:30"), 18));
         equal(java.time.LocalDateTime.parse("2026-12-20T18:00"), nextAlarm(java.time.LocalDateTime.parse("2026-12-19T18:00"), 18));
         equal(java.time.LocalDateTime.parse("2027-01-01T07:00"), nextAlarm(java.time.LocalDateTime.parse("2026-12-31T23:10"), 7));
+        var months = months(List.of(
+                new Entry("1", "가", "", "", "", "", 4000, "2026-12-01", "2026-12-02"),
+                new Entry("2", "나", "", "", "", "", 2500, "2026-12-18", ""),
+                new Entry("3", "다", "", "", "", "", 3000, "2026-11-30", "2026-12-01")));
+        equal(new Month("2026-12", 6500, 4000, 2500), months.get(0));
+        equal(new Month("2026-11", 3000, 3000, 0), months.get(1));
         System.out.println("COD ledger checks passed");
     }
 

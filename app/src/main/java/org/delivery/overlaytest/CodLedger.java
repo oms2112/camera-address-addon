@@ -215,6 +215,23 @@ final class CodLedger {
         return false;
     }
 
+    /** One month of 착불 by registration date: everything, what was collected, and what is still open. */
+    record Month(String month, int total, int paid, int open) {}
+
+    /** Months that have 착불, newest first ("2026-12"). */
+    static List<Month> months(List<Entry> list) {
+        var map = new java.util.TreeMap<String, int[]>(java.util.Comparator.reverseOrder());
+        for (var e : list) {
+            if (e.registered().length() < 7) continue;
+            int[] v = map.computeIfAbsent(e.registered().substring(0, 7), k -> new int[3]);
+            v[0] += e.fare();
+            if (e.paid()) v[1] += e.fare(); else v[2] += e.fare();
+        }
+        var out = new ArrayList<Month>();
+        for (var e : map.entrySet()) out.add(new Month(e.getKey(), e.getValue()[0], e.getValue()[1], e.getValue()[2]));
+        return out;
+    }
+
     /** The next time the daily reminder rings: today at {@code hour} if still ahead, else tomorrow. */
     static java.time.LocalDateTime nextAlarm(java.time.LocalDateTime now, int hour) {
         var at = now.toLocalDate().atTime(hour, 0);
