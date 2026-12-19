@@ -481,27 +481,37 @@ public final class MainActivity extends Activity {
 
     static final String OPEN_CHAT = "https://open.kakao.com/o/g00lgNYi";
 
-    /** Joins the SM비서 KakaoTalk open chat; the link opens in KakaoTalk or the browser. */
-    private Button openChatButton() {
-        Button button = new Button(this);
-        ui.action(button, 0xFF3C1E1E, 0xFFFEE500, false);
-        button.setText("카톡 오픈채팅");
-        button.setTextSize(13);
-        button.setAllCaps(false);
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
-        button.setMinHeight(dp(40));
-        button.setMinimumHeight(dp(40));
-        button.setPadding(dp(12), 0, dp(12), 0);
-        button.setContentDescription("카카오톡 오픈채팅방 입장");
-        button.setOnClickListener(view -> {
+    /**
+     * Joins the SM비서 KakaoTalk open chat; the link opens in KakaoTalk or the browser. A small chip
+     * beside the status line, so the card keeps its rhythm; the touch area stays 40dp tall.
+     */
+    private TextView openChatButton() {
+        TextView chip = new TextView(this);
+        chip.setText("오픈채팅");
+        chip.setTextSize(12);
+        chip.setTypeface(null, android.graphics.Typeface.BOLD);
+        chip.setTextColor(0xFF3C1E1E);
+        chip.setGravity(Gravity.CENTER);
+        chip.setIncludeFontPadding(false);
+        chip.setCompoundDrawablePadding(dp(4));
+        chip.setCompoundDrawablesRelative(ui.smallIcon(R.drawable.ui_chat, 0xFF3C1E1E, 14), null, null, null);
+        chip.setPadding(dp(10), 0, dp(10), 0);
+        var fill = new android.graphics.drawable.GradientDrawable();
+        fill.setColor(0xFFFEE500);
+        fill.setCornerRadius(dp(14));
+        // Drawn 28dp tall inside a 40dp touch area.
+        var inset = new android.graphics.drawable.InsetDrawable(fill, 0, dp(6), 0, dp(6));
+        chip.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x22000000), inset, null));
+        chip.setContentDescription("카카오톡 오픈채팅방 입장");
+        chip.setOnClickListener(view -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(OPEN_CHAT)));
             } catch (android.content.ActivityNotFoundException none) {
                 Toast.makeText(this, "링크를 열 앱이 없어요.", Toast.LENGTH_SHORT).show();
             }
         });
-        return button;
+        return chip;
     }
 
     private LinearLayout managementRow(LinearLayout parent) {
