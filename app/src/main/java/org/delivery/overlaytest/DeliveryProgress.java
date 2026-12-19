@@ -253,9 +253,25 @@ final class DeliveryProgress {
 
         Frame settledFrame(long uptime) {
             if (pending == null || uptime-pendingAt < STABILITY_MS) return null;
-            var selected = pending.selected() == null ? null : pending.cards().get(pending.selected());
+            return usable(pending) ? pending : null;
+        }
+
+        private static boolean usable(Frame frame) {
+            Zone selected = frame.selected() == null ? null : frame.cards().get(frame.selected());
             return selected != null && selected.remaining() > 0
-                    || pending.completeRow() && !pending.positive().isEmpty() ? pending : null;
+                    || frame.completeRow() && !frame.positive().isEmpty() || unselectedLastFront(frame);
+        }
+
+        /**
+         * No card reads as selected, but the four visible cards are the front of the five zones left
+         * in a verified full sweep and the front one holds its last parcel. Only that card can vanish
+         * on a single delivery, so it is the one a receipt can close.
+         */
+        private static boolean unselectedLastFront(Frame frame) {
+            var front = frame.front();
+            if (frame.selected() != null || front == null || !front.fourOfFiveKnown()) return false;
+            Zone first = frame.cards().get(front.order().get(0));
+            return first != null && first.remaining() == 1;
         }
 
         private void resumeWithReceipt(Frame baseline,long receiptAt) {
@@ -297,9 +313,7 @@ final class DeliveryProgress {
                 change = null;
             }
             if (before != null && !before.equals(frame)) clearNotice();
-            Zone selected = frame.selected() == null ? null : frame.cards().get(frame.selected());
-            boolean usableBaseline = selected != null && selected.remaining() > 0
-                    || frame.completeRow() && !frame.positive().isEmpty();
+            boolean usableBaseline = usable(frame);
             before = usableBaseline ? frame : null;
             beforeAt = uptime;
             if (usableBaseline) settled = frame;
@@ -336,7 +350,8 @@ final class DeliveryProgress {
             if (before == null) return null;
             String key = before.selected();
             var others = before.positive();
-            if (!others.containsKey(key)) {
+            if (unselectedLastFront(before)) key = before.front().order().get(0);
+            else if (!others.containsKey(key)) {
                 if (!before.completeRow() || !frame.completeRow()) return null;
                 key = null;
                 for (var entry : others.entrySet()) {
@@ -369,12 +384,16 @@ final class DeliveryProgress {
             var first = before.front();
             var next = frame.front();
             if (first == null || next == null || first.order().size() < 3 || next.order().isEmpty()
-                    || !key.equals(before.selected()) || !key.equals(first.order().get(0))) return false;
+                    || !key.equals(first.order().get(0))) return false;
+            boolean unselected = unselectedLastFront(before);
+            if (!unselected && !key.equals(before.selected())) return false;
             int size = first.order().size();
             String nextFirst = next.order().get(0);
             boolean allOtherCards = frame.unclipped() && next.showsAllExcept(key);
-            // With no indexed left edge, a real hand-off of selection to the successor is required.
-            if (!(next.indexedLeft() && (first.indexedLeft() || allOtherCards)) && !nextFirst.equals(frame.selected())) return false;
+            // With no indexed left edge, a real hand-off of selection to the successor is required,
+            // unless nothing was selected and every other zone of the full sweep is visible unchanged.
+            if (!(next.indexedLeft() && (first.indexedLeft() || allOtherCards)) && !nextFirst.equals(frame.selected())
+                    && !(unselected && allOtherCards)) return false;
             var survivors = first.order().subList(1,size);
             if (allOtherCards && survivors.equals(next.order()) && others.equals(nextOthers)) return true;
             if (next.order().size() != size || !next.lastAlreadyKnown()

@@ -69,6 +69,7 @@ public final class DeliveryProgressFixtures {
         serverToastClosesOnlyTheSelectedDisappearingZone();
         serverReceiptClosesLeadingCardOnWideStrip();
         serverReceiptClosesLeadingCardWithFourRemaining();
+        unselectedLastFrontCardClosesAfterPhoto();
         photoScreenReceiptSurvivesDeliveryListReturn();
         scanCancelledToastChangesOnlyRemaining();
         serverResultsCanUseACompleteRowWithoutSelection();
@@ -3506,5 +3507,50 @@ public final class DeliveryProgressFixtures {
         manual.observe(end,500); manual.observe(end,900);
         check(manual.result().zones().size() == 9 && manual.result().remaining() == 169,
                 "a manual browse collects the clipped middle card");
+    }
+    /**
+     * Field 2026-12-19 10:57: five zones left, the fifth clipped, no card read as selected. The front
+     * zone's last parcel went out by photo/sign and its card vanished; the clipped fifth slid into view.
+     */
+    private static void unselectedLastFrontCardClosesAfterPhoto() throws Exception {
+        String d = "d".repeat(64), e = "e".repeat(64), f = "f".repeat(64);
+        var known = Set.of(B,C,d,e,f);
+        var before = new ServerDeliveryWatch.Frame(Map.of(B,z(1,null),C,z(6,null),d,z(34,null),e,z(27,null)),null,false,false,
+                new ServerDeliveryWatch.RowFront(List.of(B,C,d,e),false,true,known));
+        var after = new ServerDeliveryWatch.Frame(Map.of(C,z(6,null),d,z(34,null),e,z(27,null),f,z(23,null)),null,false,true,
+                new ServerDeliveryWatch.RowFront(List.of(C,d,e,f),false,true,known));
+        var server = new ServerDeliveryWatch();
+        server.observe(before,0);
+        check(server.settledFrame(400) == before,
+                "an unselected four-card front of a five-zone full sweep, front card at its last parcel, is a usable baseline");
+        var photo = new DeliveryProgress.PhotoCompletionWatch();
+        photo.remember(server.settledFrame(400),400);
+        check(photo.photoOpened(2_000) && photo.received(ServerDeliveryWatch.Notice.SENT,9_000),
+                "opening photo/sign links to that baseline and keeps the receipt");
+        ServerDeliveryWatch.Result closed = null;
+        for (long t = 9_500; t <= 14_000 && closed == null; t += 500) closed = photo.observe(after,t);
+        check(new ServerDeliveryWatch.Result(B,1,0,ServerDeliveryWatch.Notice.SENT).equals(closed),
+                "the vanished front card closes its last parcel once the four survivors are unchanged");
+
+        var blind = new ServerDeliveryWatch();
+        blind.observe(before,0);
+        blind.observe(before,400);
+        blind.observe(after,700);
+        check(blind.observe(after,2_000) == null,"without a success notice the vanished card records nothing");
+
+        var many = new ServerDeliveryWatch.Frame(Map.of(B,z(2,null),C,z(6,null),d,z(34,null),e,z(27,null)),null,false,false,
+                new ServerDeliveryWatch.RowFront(List.of(B,C,d,e),false,true,known));
+        var two = new ServerDeliveryWatch();
+        two.observe(many,0);
+        check(two.settledFrame(400) == null,"a front card with more than one parcel left is no unselected baseline");
+
+        var changed = new ServerDeliveryWatch.Frame(Map.of(C,z(5,null),d,z(34,null),e,z(27,null),f,z(23,null)),null,false,true,
+                new ServerDeliveryWatch.RowFront(List.of(C,d,e,f),false,true,known));
+        var other = new ServerDeliveryWatch();
+        other.observe(before,0);
+        other.observe(before,400);
+        other.received(ServerDeliveryWatch.Notice.SENT,500);
+        other.observe(changed,700);
+        check(other.observe(changed,2_000) == null,"another zone changing at the same time blocks the record");
     }
 }
