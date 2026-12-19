@@ -1974,10 +1974,7 @@ final class DeliveryProgressController {
     }
 
     private static boolean hasDeliveryHeading(DeliveryProgressReader.Node node, DeliveryProgressReader.Box viewport) {
-        if (node.box().top() < viewport.top() + viewport.height() / 4
-                && node.text().replaceAll("\\s+", "").equals("배달완료")) return true;
-        for (var child : node.children()) if (hasDeliveryHeading(child, viewport)) return true;
-        return false;
+        return DeliveryProgressReader.deliveryHeading(node, viewport);
     }
 
     @SuppressWarnings("deprecation")

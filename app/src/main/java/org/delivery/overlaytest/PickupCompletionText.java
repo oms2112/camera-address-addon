@@ -10,7 +10,8 @@ final class PickupCompletionText {
     private static final Set<String> LABELS = Set.of(
             "집하완료", "일반집하", "전산집하", "서비스 구분", "일반", "해외직구", "문자", "스캔",
             "전체스캔취소", "전송", "예", "아니오", "확인", "취소", "집하완료 전송",
-            "조회된 결과가 없습니다.", SENT_TOAST, "스캔성공", "스캔 성공");
+            "조회된 결과가 없습니다.", SENT_TOAST, "스캔성공", "스캔 성공",
+            "롯데택배", "배달완료", "집배달 출발", "집배달출발", "집배달예정", "사진촬영/서명");
     private static final Pattern CONFIRM = Pattern.compile("스캔된\\s*데이터\\s*(\\d{1,4})\\s*건");
     private static final Pattern CONFIRM_TAIL = Pattern.compile("\\s*집하완료를\\s*전송합니다\\.?\\s*");
     private static final Pattern WAYBILL = Pattern.compile("\\d{4}-?\\d{4}-?\\d{4,5}");

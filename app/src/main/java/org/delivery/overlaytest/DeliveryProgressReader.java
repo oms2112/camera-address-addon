@@ -17,6 +17,38 @@ final class DeliveryProgressReader {
                     && top < other.bottom && bottom > other.top;
         }
     }
+    /**
+     * Whether the 배달완료 heading is the page on top. Smile Master is a web page: after the driver
+     * goes back to its home or opens another menu, the old 배달완료 page can stay in the tree and
+     * report itself visible. A wide title drawn later over the same header row (롯데택배, 집하완료 ...)
+     * is the page actually shown.
+     */
+    static boolean deliveryHeading(Node root, Box viewport) {
+        var nodes = new java.util.ArrayList<Node>();
+        flatten(root, nodes);
+        int limit = viewport.top() + viewport.height() / 4;
+        int heading = -1;
+        for (int i = 0; i < nodes.size(); i++) {
+            var n = nodes.get(i);
+            if (n.box().top() < limit && n.text().replaceAll("\\s+", "").equals("배달완료")) heading = i;
+        }
+        if (heading < 0) return false;
+        Box title = nodes.get(heading).box();
+        for (int i = heading + 1; i < nodes.size(); i++) {
+            var n = nodes.get(i);
+            Box b = n.box();
+            if (n.text().isBlank() || n.text().replaceAll("\\s+", "").equals("배달완료")) continue;
+            if (b.top() >= limit || b.width() < viewport.width() / 2) continue;
+            if (b.top() < title.bottom() && b.bottom() > title.top()) return false;
+        }
+        return true;
+    }
+
+    private static void flatten(Node node, java.util.List<Node> out) {
+        out.add(node);
+        for (var child : node.children()) flatten(child, out);
+    }
+
     record Node(String text, Box box, boolean selected, boolean horizontal,
                 int columns, int column, List<Node> children) {}
     record Card(String name, String schedule, int remaining, Integer initial, boolean selected, Box box, int column) {}

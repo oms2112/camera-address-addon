@@ -84,6 +84,7 @@ public final class DeliveryProgressFixtures {
         briefWindowTransitions();
         pauseAndHistory();
         reconciliation();
+        staleDeliveryPageUnderAnotherTitle();
         preview(args);
         System.out.println(checks + " delivery progress checks passed");
     }
@@ -3475,6 +3476,26 @@ public final class DeliveryProgressFixtures {
     private static DeliveryProgressReader.Node root(DeliveryProgressReader.Node... nodes) {
         return new DeliveryProgressReader.Node("",VIEW,false,false,-1,-1,List.of(nodes));
     }
+    private static void staleDeliveryPageUnderAnotherTitle() {
+        var heading = text("배달완료",5,40,405,70);
+        var back = text("뒤로",5,40,40,70);
+        var search = text("검색",370,40,405,70);
+        var deliveryPage = group(0,20,410,800,back,heading,search,
+                strip(1,card("C","14~16시","1",false,0,5)),text("전체",60,150,360,170));
+        check(DeliveryProgressReader.deliveryHeading(root(deliveryPage),VIEW),"the delivery page keeps its heading");
+        // Back on the driver app's home, the old page stays in the tree under the home header.
+        check(!DeliveryProgressReader.deliveryHeading(root(deliveryPage,text("롯데택배",5,40,405,72)),VIEW),
+                "a later home title over the header row hides a stale delivery heading");
+        check(!DeliveryProgressReader.deliveryHeading(root(deliveryPage,text("집하완료",5,40,405,70)),VIEW),
+                "another menu page over the header row is not 배달완료");
+        // A stale page left earlier in the tree does not hide the delivery page drawn over it.
+        check(DeliveryProgressReader.deliveryHeading(root(text("롯데택배",5,40,405,72),deliveryPage),VIEW),
+                "the delivery page drawn last keeps its heading");
+        // The home menu tile further down is not a heading.
+        check(!DeliveryProgressReader.deliveryHeading(root(text("롯데택배",5,40,405,72),text("배달완료",210,600,400,640)),VIEW),
+                "a 배달완료 menu tile is not the heading");
+    }
+
     private static void check(boolean success,String message) {
         if (!success) throw new AssertionError(message);
         checks++;

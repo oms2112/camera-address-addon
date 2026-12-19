@@ -25,7 +25,7 @@ final class PickupCompletionProbe {
     private static final ArrayDeque<String> frames = new ArrayDeque<>();
     private static final ArrayDeque<String> events = new ArrayDeque<>();
     private static AccessibilityService service;
-    private static String lastShape;
+    private static String lastShape, lastTitles;
     private static boolean onScreen;
     private static long startedAt = -1;
     private static final Runnable SNAPSHOT = PickupCompletionProbe::snapshot;
@@ -70,6 +70,7 @@ final class PickupCompletionProbe {
         List<AccessibilityWindowInfo> windows;
         try { windows = owner.getWindows(); } catch (RuntimeException unavailable) { return; }
         var body = new StringBuilder();
+        var titles = new ArrayList<String>();
         boolean pickup = false;
         try {
             for (AccessibilityWindowInfo window : windows) {
@@ -82,6 +83,7 @@ final class PickupCompletionProbe {
                     int[] count = {0};
                     boolean[] marker = {false};
                     walk(root, 0, lines, count, marker);
+                    headerTitles(root, owner.getResources().getDisplayMetrics(), titles);
                     pickup |= marker[0];
                     Rect bounds = new Rect();
                     window.getBoundsInScreen(bounds);
@@ -96,6 +98,12 @@ final class PickupCompletionProbe {
         } finally {
             for (AccessibilityWindowInfo window : windows) window.recycle();
         }
+        // Which wide titles share the header row, in tree order (the delivery banner's page test).
+        String header = titles.isEmpty() ? "없음" : String.join(" → ", titles);
+        if (!header.equals(lastTitles)) {
+            event("제목 칸 " + header);
+            lastTitles = header;
+        }
         if (!pickup) {
             if (onScreen) event("집하완료 화면 벗어남");
             onScreen = false;
@@ -109,6 +117,21 @@ final class PickupCompletionProbe {
         lastShape = shape;
         if (frames.size() == FRAMES) frames.removeFirst();
         frames.addLast(stamp() + body);
+    }
+
+    private static void headerTitles(AccessibilityNodeInfo node, android.util.DisplayMetrics metrics, List<String> out) {
+        if (node == null || out.size() >= 8) return;
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        String text = PickupCompletionText.sanitize(node.getText() != null && node.getText().length() > 0
+                ? node.getText() : node.getContentDescription());
+        if (!text.isEmpty() && r.top < metrics.heightPixels / 4 && r.width() >= metrics.widthPixels / 2)
+            out.add("'" + text + "'" + (node.isVisibleToUser() ? "" : "(숨김)") + " " + r.top + "–" + r.bottom);
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            try { headerTitles(child, metrics, out); } finally { child.recycle(); }
+        }
     }
 
     private static void walk(AccessibilityNodeInfo node, int depth, List<String> lines, int[] count, boolean[] marker) {
