@@ -26,6 +26,14 @@ public final class PickupCompletionFixtures {
         equal("[글자 13자]", sanitize("010-1234-5678"));
         equal("[글자 11자]", sanitize("서울시 중구 세종대로"));
         equal("", sanitize("  "));
+        // Smile Master's web ids carry the waybill and the business name.
+        equal("[번호]", sanitizeId("261100369176"));
+        equal("[번호]_chk", sanitizeId("261100369176_chk"));
+        equal("subBoxBtnDiv_[번호]", sanitizeId("subBoxBtnDiv_261100369176"));
+        equal("timeCnt_P_[글자]", sanitizeId("timeCnt_P_\uD48D\uB9BC2\uCC28(2)"));
+        equal("cmptTrsmYesBtn", sanitizeId("com.ldcc.lemp.smapp:id/cmptTrsmYesBtn"));
+        equal("CLDL0301", sanitizeId("CLDL0301"));
+        equal(null, sanitizeId(null));
         System.out.println("Pickup completion checks passed");
     }
 

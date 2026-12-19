@@ -46,6 +46,16 @@ final class PickupCompletionText {
         return "[글자 " + text.length() + "자]";
     }
 
+    /** Web view ids embed waybills and place names; keep only the ASCII scaffold. */
+    static String sanitizeId(String id) {
+        if (id == null) return null;
+        String name = id.substring(id.indexOf('/') + 1);
+        int foreign = 0;
+        while (foreign < name.length() && name.charAt(foreign) < 0x80) foreign++;
+        String head = name.substring(0, foreign).replaceAll("\\d{6,}", "[번호]");
+        return foreign < name.length() ? head + "[글자]" : head;
+    }
+
     private static String compact(String text) {
         return text.replace('\u00a0', ' ').replaceAll("\\s+", " ").trim();
     }

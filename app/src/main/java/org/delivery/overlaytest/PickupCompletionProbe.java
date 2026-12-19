@@ -124,7 +124,7 @@ final class PickupCompletionProbe {
             node.getBoundsInScreen(r);
             var line = new StringBuilder("  ".repeat(Math.min(depth, 12)))
                     .append(shortName(node.getClassName()));
-            if (id != null) line.append(" #").append(id.substring(id.indexOf('/') + 1));
+            if (id != null) line.append(" #").append(PickupCompletionText.sanitizeId(id));
             line.append(' ').append(r.toShortString());
             if (clickable) line.append(" 누름가능");
             if (node.isSelected()) line.append(" 선택됨");
@@ -152,7 +152,7 @@ final class PickupCompletionProbe {
             Rect r = new Rect();
             source.getBoundsInScreen(r);
             String id = source.getViewIdResourceName();
-            return (id == null ? "" : "#" + id.substring(id.indexOf('/') + 1) + " ")
+            return (id == null ? "" : "#" + PickupCompletionText.sanitizeId(id) + " ")
                     + r.toShortString() + (desc.isEmpty() ? "" : " 설명'" + desc + "'");
         } finally {
             source.recycle();
