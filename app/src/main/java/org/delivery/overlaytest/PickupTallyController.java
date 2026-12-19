@@ -27,8 +27,8 @@ import java.util.List;
  * confirm dialog and success toast; it never presses 전송, 예 or any other driver-app control.
  */
 final class PickupTallyController {
-    private static final int WHITE = 0xFFF9FAFB, MUTED = 0xFFC9CDD3, DONE = 0xFF9AA0A8,
-            YELLOW = 0xFFFFD34E, MINT = 0xFF82F5B7, BUTTON = 0xFF41444A;
+    private static final int WHITE = 0xFFF9FAFB, MUTED = 0xFFC9CDD3,
+            YELLOW = 0xFFFFD34E, MINT = 0xFF82F5B7, BUTTON = 0xFF41444A, NONE = 0xFFFFB38A;
     private static final int VISIBLE_ROWS = 3, ROW_DP = 42;
     private static final long READ_DELAY_MS = 120, POLL_MS = 700;
 
@@ -262,7 +262,7 @@ final class PickupTallyController {
         if (!list.isEmpty()) {
             int finished = 0;
             for (var b : list) if (day.isDone(b.id())) finished++;
-            var progress = label(12, MUTED, false);
+            var progress = label(12, YELLOW, true);
             progress.setText("업체 " + finished + "곳 완료 · 남은 업체 " + (list.size() - finished) + "곳");
             progress.setSingleLine();
             heading.addView(progress, new LinearLayout.LayoutParams(-1, -2));
@@ -320,7 +320,9 @@ final class PickupTallyController {
         boolean done = day.isDone(business.id());
         boolean chosen = business.id().equals(send.selected());
         int count = day.count(business.id());
-        var name = label(13, done ? DONE : chosen ? YELLOW : WHITE, true);
+        boolean none = done && day.isNone(business.id()) && count == 0;
+        // Bright colours with a shadow stay readable when the background is made transparent.
+        var name = label(13, none ? NONE : done ? MINT : chosen ? YELLOW : WHITE, true);
         String status = done ? (day.isNone(business.id()) && count == 0 ? " · 집하없음" : " · " + count + "건")
                 : count > 0 ? " · " + count + "건" : "";
         name.setText((done ? "✓ " : chosen ? "▶ " : "") + number + ". " + business.name() + status);
@@ -433,6 +435,7 @@ final class PickupTallyController {
 
     private TextView button(String text, boolean primary, Runnable run, String description) {
         var view = label(12, primary ? 0xFF232524 : WHITE, true);
+        if (primary) view.setShadowLayer(0, 0, 0, 0);
         view.setText(text);
         view.setGravity(Gravity.CENTER);
         view.setSingleLine();
@@ -447,6 +450,7 @@ final class PickupTallyController {
         var view = new TextView(service);
         view.setTextSize(size);
         view.setTextColor(color);
+        view.setShadowLayer(dp(2), 0, dp(1) / 2f, 0xB3000000);
         if (bold) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         return view;
     }
