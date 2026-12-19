@@ -477,6 +477,31 @@ public final class MainActivity extends Activity {
         return row;
     }
 
+    static final String OPEN_CHAT = "https://open.kakao.com/o/g00lgNYi";
+
+    /** Joins the SM비서 KakaoTalk open chat; the link opens in KakaoTalk or the browser. */
+    private Button openChatButton() {
+        Button button = new Button(this);
+        ui.action(button, 0xFF3C1E1E, 0xFFFEE500, false);
+        button.setText("카톡 오픈채팅");
+        button.setTextSize(13);
+        button.setAllCaps(false);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(dp(40));
+        button.setMinimumHeight(dp(40));
+        button.setPadding(dp(12), 0, dp(12), 0);
+        button.setContentDescription("카카오톡 오픈채팅방 입장");
+        button.setOnClickListener(view -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(OPEN_CHAT)));
+            } catch (android.content.ActivityNotFoundException none) {
+                Toast.makeText(this, "링크를 열 앱이 없어요.", Toast.LENGTH_SHORT).show();
+            }
+        });
+        return button;
+    }
+
     private LinearLayout managementRow(LinearLayout parent) {
         var row = new LinearLayout(this);
         row.setBaselineAligned(false);
@@ -705,7 +730,12 @@ public final class MainActivity extends Activity {
         place(greeting,label("오늘도 안전배송, 화이팅입니다.",13,ui.muted,false),2);
 
         onlineStatus = label("",13,ui.muted,true);
-        place(onlineSummary,onlineStatus,8);
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setBaselineAligned(false);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.addView(onlineStatus,new LinearLayout.LayoutParams(0,-2,1));
+        statusRow.addView(openChatButton(),new LinearLayout.LayoutParams(-2,dp(40)));
+        place(onlineSummary,statusRow,8);
         onlineRemaining = label("",22,ui.accent,true);
         onlineExpiry = label("",13,ui.muted,false);
         LinearLayout dates = new LinearLayout(this);
