@@ -219,6 +219,44 @@ final class DeliveryProgressStore {
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Progress directory unavailable");
     }
 
+    /** Every saved day as JSON, by date, for the settings backup. */
+    synchronized org.json.JSONObject exportDays() throws Exception {
+        var out = new JSONObject();
+        File[] files = directory.listFiles((dir, name) -> name.matches("\\d{4}-\\d{2}-\\d{2}\\.json"));
+        if (files == null) return out;
+        for (File f : files) {
+            byte[] bytes = new AtomicFile(f).readFully();
+            if (bytes.length > 4 * 1024 * 1024) continue;
+            out.put(f.getName().substring(0, 10), new JSONObject(new String(bytes, StandardCharsets.UTF_8)));
+        }
+        return out;
+    }
+
+    /** The local key behind the stored area digests, or null before any was made. */
+    synchronized byte[] exportKey() {
+        try { return new AtomicFile(new File(directory, "area.key")).readFully(); }
+        catch (IOException missing) { return null; }
+    }
+
+    /**
+     * Writes restored days. Replace takes every day in the backup and the backup's key; merge only adds
+     * days this phone does not have, and takes the key only when this phone has none.
+     */
+    synchronized void importDays(JSONObject days, byte[] backupKey, boolean merge) throws Exception {
+        makeDirectory();
+        AtomicFile keyFile = new AtomicFile(new File(directory, "area.key"));
+        boolean hasKey = new File(directory, "area.key").exists();
+        if (backupKey != null && backupKey.length == 32 && (!merge || !hasKey)) write(keyFile, backupKey);
+        for (var it = days.keys(); it.hasNext(); ) {
+            String date = it.next();
+            LocalDate day = LocalDate.parse(date);
+            if (merge && file(day).getBaseFile().exists()) continue;
+            write(file(day), days.getJSONObject(date).toString().getBytes(StandardCharsets.UTF_8));
+        }
+        key = null;
+        current = null;
+    }
+
     private AtomicFile file(LocalDate date) { return new AtomicFile(new File(directory, date + ".json")); }
 
     private static void write(AtomicFile file, byte[] bytes) throws IOException {

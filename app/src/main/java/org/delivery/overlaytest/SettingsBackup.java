@@ -26,7 +26,8 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 
 final class SettingsBackup {
-    static final int MAX_BYTES = 2 * 1024 * 1024;
+    // 배송 현황 daily records made backups larger in 1.4.4.
+    static final int MAX_BYTES = 32 * 1024 * 1024;
     static final String AUTO = "automaticSettingsBackup";
     private static final String KEY_ALIAS = "camera-addon-backup-v1";
     private static final int SCHEMA = 1;
@@ -42,21 +43,23 @@ final class SettingsBackup {
         SWITCHES.put(ServiceRecovery.ENABLED, true);
     }
 
+    /** {@code extra} holds 배송 현황, 집하 현황 and 착불 관리; null in backups made before 1.4.4. */
     record Snapshot(long date, String version, List<AddressAliases.Entry> addresses, List<DeliveryMemo> memos,
-                    Map<String, Boolean> switches, int region, int delay) {}
+                    Map<String, Boolean> switches, int region, int delay, JSONObject extra) {}
 
     static SharedPreferences metadata(Context context) {
         return context.getSharedPreferences("backup_metadata", Context.MODE_PRIVATE);
     }
 
-    static Snapshot capture(Context context) {
+    static Snapshot capture(Context context) throws Exception {
         var prefs = AddonState.preferences(context);
         Map<String, Boolean> switches = new LinkedHashMap<>();
         SWITCHES.keySet().stream().sorted().forEach(key -> switches.put(key, prefs.getBoolean(key, SWITCHES.get(key))));
         return new Snapshot(System.currentTimeMillis(), BuildConfig.VERSION_NAME,
                 AddressAliasStore.read(prefs), DeliveryMemoStore.read(prefs), switches,
                 prefs.getInt(OfflineAddressDb.REGION, -1),
-                prefs.getInt(AddressPhoto.CONFIRM_DELAY, AddressPhoto.DEFAULT_CONFIRM_DELAY_MS));
+                prefs.getInt(AddressPhoto.CONFIRM_DELAY, AddressPhoto.DEFAULT_CONFIRM_DELAY_MS),
+                BackupExtras.capture(context));
     }
 
     private static JSONArray addresses(List<AddressAliases.Entry> entries) throws org.json.JSONException {
@@ -74,9 +77,11 @@ final class SettingsBackup {
     }
 
     private static JSONObject payload(Snapshot snapshot) throws org.json.JSONException {
-        return new JSONObject().put("addresses", addresses(snapshot.addresses())).put("memos", memos(snapshot.memos()))
+        var out = new JSONObject().put("addresses", addresses(snapshot.addresses())).put("memos", memos(snapshot.memos()))
                 .put("settings", new JSONObject(snapshot.switches()))
                 .put("region", snapshot.region()).put("confirmDelay", snapshot.delay());
+        if (snapshot.extra() != null) out.put("extra", snapshot.extra());
+        return out;
     }
 
     static byte[] encode(Snapshot snapshot, char[] password, SecretKey key) throws Exception {
@@ -126,7 +131,9 @@ final class SettingsBackup {
         int delay = data.getInt("confirmDelay");
         if (region < -1 || region >= OfflineAddressDb.NAMES.length || delay < 0
                 || delay > AddressPhoto.MAX_CONFIRM_DELAY_MS) throw new IOException("Invalid setting");
-        return new Snapshot(date, version, aliases, notes, switches, region, delay);
+        JSONObject extra = data.optJSONObject("extra");
+        if (extra != null) BackupExtras.validate(extra);
+        return new Snapshot(date, version, aliases, notes, switches, region, delay, extra);
     }
 
     static byte[] read(InputStream input) throws IOException {
@@ -177,6 +184,7 @@ final class SettingsBackup {
             if (!rollback.commit()) throw new IOException("Rollback write failed");
             throw new IOException("Restore write failed");
         }
+        if (incoming.extra() != null) BackupExtras.restore(context, incoming.extra(), merge);
     }
 
     static synchronized void automatic(Context context) throws Exception {

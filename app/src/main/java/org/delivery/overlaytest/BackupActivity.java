@@ -40,8 +40,10 @@ public final class BackupActivity extends Activity {
         ui.listTitle(body, "백업 상태");
         status = (TextView) ui.listItem(body, "", null, null);
         ui.listTitle(body, "백업 대상");
-        ui.listItem(body, "등록 주소, 배송 메모, 선택한 지역, 카메라·스캔·주소 사진 저장 설정",
-                "인증 정보, 사진, 오류 내역은 제외됩니다. 다른 기기에서는 공식 지역 DB를 다시 내려받으세요.", null);
+        ui.listItem(body, "등록 주소, 배송 메모, 선택한 지역, 카메라·스캔·주소 사진 저장 설정, 배송 현황 기록과 배너 설정, "
+                        + "집하 현황(업체 목록·기록·설정), 착불 관리(고객 정보 포함)",
+                "인증 정보, 사진, 오류 내역은 제외됩니다. 착불 고객 정보가 들어 있으니 백업 비밀번호를 남에게 알려 주지 마세요. "
+                        + "다른 기기에서는 공식 지역 DB를 다시 내려받으세요.", null);
         ui.listTitle(body, "백업과 복원");
         ui.pageAction(body, "암호화 백업 내보내기", R.drawable.ui_database_restore, true, () -> chooseDocument(EXPORT));
         ui.pageAction(body, "백업 파일 불러오기", 0, false, () -> chooseDocument(IMPORT));
@@ -202,13 +204,15 @@ public final class BackupActivity extends Activity {
         String summary = "백업 날짜  " + date(snapshot.date()) + "\n앱 버전  " + snapshot.version()
                 + "\n등록 주소  " + snapshot.addresses().size() + "건\n배송 메모  " + snapshot.memos().size()
                 + "건\n스캔 지역  " + region + "\n기능 옵션  " + snapshot.switches().size()
-                + "개 및 자동 확인 시간\n\n병합은 기존 중복 항목을 유지합니다. 두 방식 모두 백업의 기능 설정을 적용합니다.";
+                + "개 및 자동 확인 시간" + BackupExtras.summary(snapshot.extra())
+                + (snapshot.extra() == null ? "\n(1.4.4 이전 백업이라 배송·집하·착불 기록은 없어요.)" : "")
+                + "\n\n병합은 기존 중복 항목을 유지하고 없는 기록만 더합니다. 두 방식 모두 백업의 기능 설정을 적용합니다.";
         new AlertDialog.Builder(this).setTitle("복원할 백업 확인").setMessage(summary)
                 .setNegativeButton("취소", null)
                 .setNeutralButton("병합", (dialog, which) -> restore(snapshot, true))
                 .setPositiveButton("덮어쓰기", (dialog, which) ->
                         new AlertDialog.Builder(this).setTitle("덮어쓰기")
-                                .setMessage("현재 등록 주소와 배송 메모를 백업 내용으로 바꿀까요?")
+                                .setMessage("현재 등록 주소, 배송 메모, 집하 현황, 착불 관리를 백업 내용으로 바꿀까요? 배송 현황은 백업에 있는 날짜만 바뀌어요.")
                                 .setNegativeButton("취소", null)
                                 .setPositiveButton("덮어쓰기", (confirm, action) -> restore(snapshot, false)).show())
                 .show();
