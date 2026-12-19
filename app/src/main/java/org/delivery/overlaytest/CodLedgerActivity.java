@@ -270,6 +270,7 @@ public final class CodLedgerActivity extends Activity {
         box.addView(dates);
 
         var actions = row(box);
+        action(actions, "수정", TONAL, INK, () -> edit(group));
         if (group.paid()) {
             action(actions, "수금 취소", TONAL, INK, () -> reopen(group));
         } else {
@@ -330,6 +331,59 @@ public final class CodLedgerActivity extends Activity {
                     LocalDate today = CodStore.today();
                     store.save(replace(group, e -> e.collect(today)));
                 }).show();
+    }
+
+    /** Corrects a card: customer details for all its parcels, and each parcel's fare. */
+    private void edit(CodLedger.Group group) {
+        var first = group.first();
+        var form = column();
+        form.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), 0);
+        var name = labeled(form, "고객명", first.name(), InputType.TYPE_CLASS_TEXT);
+        var phone1 = labeled(form, "전화번호1", first.phone1(), InputType.TYPE_CLASS_PHONE);
+        var phone2 = labeled(form, "전화번호2", first.phone2(), InputType.TYPE_CLASS_PHONE);
+        var address = labeled(form, "주소", first.address(),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        address.setSingleLine(false);
+        address.setMaxLines(3);
+        var product = labeled(form, "상품명", first.product(), InputType.TYPE_CLASS_TEXT);
+        var fares = new ArrayList<EditText>();
+        for (var e : group.entries())
+            fares.add(labeled(form, "운임 · " + e.waybill(), String.valueOf(e.fare()), InputType.TYPE_CLASS_NUMBER));
+        var scroll = new ScrollView(this);
+        scroll.addView(form);
+        new AlertDialog.Builder(this).setTitle("착불 정보 수정")
+                .setView(scroll)
+                .setNegativeButton("취소", null)
+                .setPositiveButton("저장", (d, w) -> {
+                    var out = new ArrayList<CodLedger.Entry>();
+                    for (var e : store.entries()) {
+                        int index = group.entries().indexOf(e);
+                        if (index < 0) { out.add(e); continue; }
+                        out.add(e.edit(name.getText().toString(), phone1.getText().toString(),
+                                phone2.getText().toString(), address.getText().toString(),
+                                index == 0 || e.product().equals(first.product()) ? product.getText().toString() : e.product(),
+                                CodLedger.money(fares.get(index).getText().toString())));
+                    }
+                    store.save(out);
+                }).show();
+    }
+
+    private EditText labeled(LinearLayout parent, String label, String value, int type) {
+        var title = new TextView(this);
+        title.setText(label);
+        title.setTextSize(13);
+        title.setTextColor(MUTED);
+        title.setPadding(0, ui.dp(10), 0, ui.dp(2));
+        parent.addView(title);
+        var field = new EditText(this);
+        field.setSingleLine();
+        field.setInputType(type);
+        field.setText(value);
+        field.setTextSize(16);
+        field.setTextColor(INK);
+        field.setMinHeight(ui.dp(48));
+        parent.addView(field, new LinearLayout.LayoutParams(-1, -2));
+        return field;
     }
 
     private void reopen(CodLedger.Group group) {

@@ -61,7 +61,10 @@ final class CodTrackController {
             removeButton();
             return;
         }
-        show(title);
+        // Only a parcel whose 운임구분 reads 착불 gets the button.
+        CodLedger.Parcel parcel = readParcel();
+        if (parcel != null && parcel.cod()) show(title);
+        else removeButton();
         main.postDelayed(read, POLL_MS);
     }
 
@@ -166,12 +169,12 @@ final class CodTrackController {
             return;
         }
         var list = store.entries();
-        boolean known = false;
-        for (var e : list)
-            if (CodLedger.digits(e.waybill()).equals(CodLedger.digits(parcel.waybill()))) known = true;
+        if (CodLedger.registered(list, parcel.waybill())) {
+            toast("이미 등록되어 있습니다.");
+            return;
+        }
         store.save(CodLedger.register(list, CodLedger.Entry.of(parcel, CodStore.today())));
-        toast(known ? "이미 등록된 착불이에요. 정보를 새로 고쳤어요."
-                : "착불 등록 · " + parcel.name() + " " + CodLedger.won(parcel.fare()));
+        toast("착불 등록 · " + parcel.name() + " " + CodLedger.won(parcel.fare()));
     }
 
     private CodLedger.Parcel readParcel() {

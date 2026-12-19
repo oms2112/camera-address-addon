@@ -73,7 +73,7 @@ public final class CodLedgerFixtures {
         list = register(list, Entry.of(parcel, today));
         equal(1, list.size());
         equal("2026-12-15", list.get(0).registered());
-        var second = new Entry("1234-5678-9013", "홍길동", "0502-1234-5678", "", "주소", "물건", 3000, "2026-12-18", "");
+        var second = new Entry("1234-5678-9013", "홍길동", "0502-1234-5678", "", "주소", "물건", 3000, "2026-12-15", "");
         list = register(list, second);
         var groups = groups(list);
         equal(1, groups.size());
@@ -87,6 +87,17 @@ public final class CodLedgerFixtures {
         equal(true, matches(groups.get(0), "567890"));
         equal(true, matches(groups.get(0), "12345678"));
         equal(false, matches(groups.get(0), "김철수"));
+
+        // The same customer on another day is a separate card; a known waybill is not added again.
+        var later = new Entry("1234-5678-9014", "홍길동", "0502-1234-5678", "", "주소", "물건", 2000, "2026-12-18", "");
+        equal(2, groups(register(list, later)).size());
+        equal(list, register(list, new Entry("123456789013", "다른이름", "", "", "", "", 1, "2026-12-19", "")));
+        equal(true, registered(list, "123456789012"));
+        var edited = second.edit(" 홍길순 ", "010-9999-0000", "", "새 주소", "새 물건", 3500);
+        equal("홍길순", edited.name());
+        equal(3500, edited.fare());
+        equal(second.waybill(), edited.waybill());
+        equal(second.registered(), edited.registered());
 
         String text = reminder(groups.get(0), "국민은행", "123-45-678", "");
         equal("[롯데택배] 안녕하세요? 홍길동 고객님, 12월 15일 [브랜드]참깨 드레싱[1개] 외 1건 착불비 2건 5,500원이 "

@@ -126,6 +126,12 @@ final class CodLedger {
 
         Entry reopen() { return new Entry(waybill, name, phone1, phone2, address, product, fare, registered, ""); }
 
+        /** The driver's own corrections; the waybill and dates stay. */
+        Entry edit(String name, String phone1, String phone2, String address, String product, int fare) {
+            return new Entry(waybill, name.trim(), phone1.trim(), phone2.trim(), address.trim(), product.trim(),
+                    Math.max(0, fare), registered, collected);
+        }
+
         String phone() { return !phone1.isEmpty() ? phone1 : phone2; }
 
         JSONObject toJson() throws JSONException {
@@ -148,22 +154,20 @@ final class CodLedger {
 
     static String digits(String waybill) { return waybill.replaceAll("\\D", ""); }
 
-    /** Adds or refreshes a parcel. A paid parcel registered again stays paid. */
+    static boolean registered(List<Entry> list, String waybill) {
+        for (var e : list) if (digits(e.waybill()).equals(digits(waybill))) return true;
+        return false;
+    }
+
+    /** Adds a parcel. A waybill already in the ledger is never added twice or overwritten. */
     static List<Entry> register(List<Entry> list, Entry entry) {
-        var out = new ArrayList<Entry>();
-        boolean replaced = false;
-        for (var e : list) {
-            if (!replaced && digits(e.waybill()).equals(digits(entry.waybill()))) {
-                out.add(e.paid() ? e : new Entry(entry.waybill(), entry.name(), entry.phone1(), entry.phone2(),
-                        entry.address(), entry.product(), entry.fare(), e.registered(), ""));
-                replaced = true;
-            } else out.add(e);
-        }
-        if (!replaced) out.add(0, entry);
+        if (registered(list, entry.waybill())) return list;
+        var out = new ArrayList<Entry>(list);
+        out.add(0, entry);
         return out;
     }
 
-    /** Parcels shown as one card: one customer's unpaid parcels, or one customer's parcels paid the same day. */
+    /** Parcels shown as one card: one customer's parcels registered the same day, unpaid or paid. */
     record Group(String key, List<Entry> entries) {
         Entry first() { return entries.get(0); }
         boolean paid() { return first().paid(); }
@@ -178,8 +182,8 @@ final class CodLedger {
     static List<Group> groups(List<Entry> list) {
         var map = new LinkedHashMap<String, List<Entry>>();
         for (var e : list) {
-            String key = e.paid() ? "paid|" + e.name() + "|" + e.collected()
-                    : "open|" + e.name() + "|" + e.phone().replaceAll("\\D", "");
+            String key = (e.paid() ? "paid|" + e.collected() : "open") + "|" + e.registered() + "|" + e.name()
+                    + "|" + e.phone().replaceAll("\\D", "");
             map.computeIfAbsent(key, k -> new ArrayList<>()).add(e);
         }
         var out = new ArrayList<Group>();
