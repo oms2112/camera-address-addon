@@ -191,6 +191,14 @@ final class PickupCompletionProbe {
         return String.join(" ", out);
     }
 
+    /** A fixed-wording decision from another screen's logic (the delivery banner), logged once per change. */
+    private static String lastNote;
+    static void note(String line) {
+        if (!ENABLED || line.equals(lastNote)) return;
+        lastNote = line;
+        event(line);
+    }
+
     private static void event(String line) {
         if (events.size() == EVENTS) events.removeFirst();
         events.addLast(stamp() + " " + line);

@@ -596,7 +596,10 @@ final class DeliveryProgressController {
         service.cancelDeliveryTimeout(recheck);
         service.postDeliveryTimeout(recheck,Math.max(20,delay));
     }
-    private final Runnable confirmOutside = () -> { if (!deliveryPage) showOutside(currentWindow); };
+    private final Runnable confirmOutside = () -> {
+        PickupCompletionProbe.note("배송 배너 · 유예 끝 " + (deliveryPage ? "배달완료 재확인 · 유지" : "숨김 처리"));
+        if (!deliveryPage) showOutside(currentWindow);
+    };
 
     private void deliveryHidden(int windowId) {
         service.cancelDeliveryTimeout(confirmOutside);
@@ -611,6 +614,7 @@ final class DeliveryProgressController {
     private void showOutside(int windowId) {
         if (administratorForeground) return;
         if (DeliveryProgressStore.deliveryScreenOnly(AddonState.preferences(service))) {
+            PickupCompletionProbe.note("배송 배너 · 배달완료 화면 밖 · 숨김");
             banner.leaveScreen();
             return;
         }
@@ -751,7 +755,10 @@ final class DeliveryProgressController {
             }
             date = today;
         }
-        if (deliveryPage && definitelyNotDelivery && pendingMove == null) deliveryHidden();
+        if (deliveryPage && definitelyNotDelivery && pendingMove == null) {
+            PickupCompletionProbe.note("배송 배너 · 배달완료 글자 없는 화면 · 숨김 유예");
+            deliveryHidden();
+        }
         if (sampledAt >= 0 && uptime - sampledAt < 300) {
             // The last event of a burst (a page that finished changing) must still be read.
             scheduleRecheck(300 - (uptime - sampledAt) + 20);
@@ -761,7 +768,7 @@ final class DeliveryProgressController {
         AccessibilityNodeInfo acquiredRoot = null;
         boolean cacheDisabled = false;
         try {
-            if (coveredByActiveWindow()) { leave(-1); return; }
+            if (coveredByActiveWindow()) { PickupCompletionProbe.note("배송 배너 · 다른 창이 덮음 · 숨김"); leave(-1); return; }
             var viewport = viewport();
             boolean diagnosing = diagnosticWindow == currentWindow && uptime <= diagnosticUntil;
             boolean auditWindow = "parser-staging".equals(BuildConfig.PARSER_RULES_REF)
@@ -807,13 +814,18 @@ final class DeliveryProgressController {
             } else reportWatch.reset();
             if (tree == null || !hasDeliveryHeading(tree, viewport)) {
                 if (pendingMove != null) {
+                    PickupCompletionProbe.note("배송 배너 · 제목 없음 · 자동 갱신 이동 중 · 유지");
                     if (pendingMove.step().windowRead != null)
                         pendingMove.step().windowRead.failure(source + " · 배달완료 제목 미확인");
                     awaitMissingMoveFrame(uptime,"이동 후 배달완료 화면 노드 미확인");
                     return;
                 }
-                if (manualScan != null && !definitelyNotDelivery) {
+                // While the driver scrolls by hand the heading can be missing for a moment; past the
+                // grace the page is another one (the home also carries a 배달완료 menu tile).
+                if (manualScan != null && !definitelyNotDelivery && uptime - headingSeenAt <= OUTSIDE_GRACE_MS) {
+                    PickupCompletionProbe.note("배송 배너 · 제목 없음 · 수동 훑기 유예 · 유지");
                     manualScan.observe(emptyManualFrame(),uptime);
+                    scheduleRecheck(400);
                     return;
                 }
                 if (deliveryPage && !definitelyNotDelivery && reader.missingNodes
@@ -822,19 +834,24 @@ final class DeliveryProgressController {
                     // actual window change still goes through leave() and clears continuity.
                     // Another page of the same window (its home) also reads as incomplete:
                     // read again, and leave once the heading stays missing past the grace.
+                    PickupCompletionProbe.note("배송 배너 · 제목 없음 · 노드 일부 미확인 유예 · 유지");
                     scheduleRecheck(400);
                     watch.loading(uptime);
                     lastReviewAllowed = false;
                     readDiagnostic("같은 창 노드 일부 미확인 · 재조회 대기 · 완료 추가 없음");
                     return;
                 }
+                PickupCompletionProbe.note("배송 배너 · 제목 없음" + (manualScan != null ? " · 수동 훑기 종료" : "")
+                        + (deliveryPage ? " · 숨김 유예 시작" : " · 화면 밖"));
                 deliveryHidden();
                 return;
             }
             if (definitelyNotDelivery && pendingMove == null) {
+                PickupCompletionProbe.note("배송 배너 · 배달완료 글자 없는 화면 · 숨김 유예");
                 deliveryHidden();
                 return;
             }
+            PickupCompletionProbe.note("배송 배너 · 배달완료 제목 확인 · 표시");
             deliveryPage = true;
             headingSeenAt = uptime;
             var trace = diagnosing || auditWindow ? new DeliveryProgressReader.Trace() : null;
