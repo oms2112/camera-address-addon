@@ -587,6 +587,15 @@ final class DeliveryProgressController {
 
     private static final long OUTSIDE_GRACE_MS = 1_200;
     private long deliveryShownAt = Long.MIN_VALUE / 2;
+    private long headingSeenAt = Long.MIN_VALUE / 2;
+    private final Runnable recheck = this::requestRead;
+
+    private void requestRead() { service.requestDeliveryRead(); }
+
+    private void scheduleRecheck(long delay) {
+        service.cancelDeliveryTimeout(recheck);
+        service.postDeliveryTimeout(recheck,Math.max(20,delay));
+    }
     private final Runnable confirmOutside = () -> { if (!deliveryPage) showOutside(currentWindow); };
 
     private void deliveryHidden(int windowId) {
@@ -743,7 +752,11 @@ final class DeliveryProgressController {
             date = today;
         }
         if (deliveryPage && definitelyNotDelivery && pendingMove == null) deliveryHidden();
-        if (sampledAt >= 0 && uptime - sampledAt < 300) return;
+        if (sampledAt >= 0 && uptime - sampledAt < 300) {
+            // The last event of a burst (a page that finished changing) must still be read.
+            scheduleRecheck(300 - (uptime - sampledAt) + 20);
+            return;
+        }
         sampledAt = uptime;
         AccessibilityNodeInfo acquiredRoot = null;
         boolean cacheDisabled = false;
@@ -803,9 +816,13 @@ final class DeliveryProgressController {
                     manualScan.observe(emptyManualFrame(),uptime);
                     return;
                 }
-                if (deliveryPage && !definitelyNotDelivery && reader.missingNodes) {
+                if (deliveryPage && !definitelyNotDelivery && reader.missingNodes
+                        && uptime - headingSeenAt <= OUTSIDE_GRACE_MS) {
                     // Only a temporary incomplete read of the same active app window. An
                     // actual window change still goes through leave() and clears continuity.
+                    // Another page of the same window (its home) also reads as incomplete:
+                    // read again, and leave once the heading stays missing past the grace.
+                    scheduleRecheck(400);
                     watch.loading(uptime);
                     lastReviewAllowed = false;
                     readDiagnostic("같은 창 노드 일부 미확인 · 재조회 대기 · 완료 추가 없음");
@@ -819,6 +836,7 @@ final class DeliveryProgressController {
                 return;
             }
             deliveryPage = true;
+            headingSeenAt = uptime;
             var trace = diagnosing || auditWindow ? new DeliveryProgressReader.Trace() : null;
             var reading = DeliveryProgressReader.read(tree, viewport, trace);
             var band = DeliveryProgressReader.diagnosticBand(tree,viewport);
@@ -1158,6 +1176,9 @@ final class DeliveryProgressController {
             }
             if (!result.stable()) {
                 if (reading.cards().isEmpty()) {
+                    // A banner kept through the grace is confirmed by a later read even if no event follows.
+                    if (reading.headerBottom() < 0 && banner.showsDelivery() && uptime - deliveryShownAt < OUTSIDE_GRACE_MS)
+                        scheduleRecheck(OUTSIDE_GRACE_MS - (uptime - deliveryShownAt) + 50);
                     if (reading.headerBottom() < 0 && day.savedCompletion(now) != null) showOutside();
                     // A single unreadable frame (as while the list scrolls) keeps a delivery banner shown moments ago.
                     else if (reading.headerBottom() < 0 && !(banner.showsDelivery() && uptime - deliveryShownAt < OUTSIDE_GRACE_MS))
