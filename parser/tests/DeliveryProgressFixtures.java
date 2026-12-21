@@ -3253,6 +3253,50 @@ public final class DeliveryProgressFixtures {
         var late = away.observe(rest,320_800);
         check(late != null && late.key().equals(A) && late.before() == 1 && late.remaining() == 0,
                 "the vanished last card is confirmed once the list is seen again");
+        // Field 12-19: the returned list was read still once with the last card gone, then left.
+        var brief = new DeliveryProgress.PhotoCompletionWatch();
+        brief.remember(row,1_000);
+        brief.photoOpened(1_200);
+        brief.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,20_000);
+        check(brief.observe(rest,21_000) == null && brief.observe(rest,21_200) == null,
+                "a vanished card seen for less than the stable time counts nothing");
+        check(brief.observe(rest,21_400) == null && brief.returnStatus().contains("전송과 카드 변화 연결 · 새 판독 대기"),
+                "the still list ties the card to the receipt but is read once more before counting");
+        brief.left(21_500);
+        check(brief.awaitingReturn(300_000),"leaving before that last reading keeps the receipt");
+        brief.observe(rest,300_000);
+        brief.observe(rest,300_500);
+        var kept2 = brief.observe(rest,301_000);
+        check(kept2 != null && kept2.key().equals(A) && kept2.before() == 1 && kept2.remaining() == 0,
+                "the card is counted once on the next visit");
+        // The front of a longer list needs the longer settle: leaving before it keeps the receipt.
+        var longRow = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(A,z(1,null),B,z(26,null),C,z(30,null)),A,false,true,
+                new DeliveryProgress.ServerDeliveryWatch.RowFront(java.util.List.of(A,B,C),true,false,java.util.Set.of(A,B,C)));
+        var longRest = new DeliveryProgress.ServerDeliveryWatch.Frame(Map.of(B,z(26,null),C,z(30,null)),B,false,true,
+                new DeliveryProgress.ServerDeliveryWatch.RowFront(java.util.List.of(B,C),true,false,java.util.Set.of(A,B,C)));
+        var unsettled = new DeliveryProgress.PhotoCompletionWatch();
+        unsettled.remember(longRow,1_000);
+        unsettled.photoOpened(1_200);
+        unsettled.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,20_000);
+        unsettled.observe(longRest,21_000);
+        check(unsettled.observe(longRest,21_400) == null && unsettled.returnStatus().contains("전송과 카드 변화 연결"),
+                "a front card gone is linked but not settled yet");
+        unsettled.left(21_500);
+        check(unsettled.awaitingReturn(60_000),"leaving the list keeps a vanished card already tied to its receipt");
+        unsettled.observe(longRest,60_000);
+        check(unsettled.observe(longRest,60_400) == null,"the next visit is judged afresh");
+        var next = unsettled.observe(longRest,61_700);
+        check(next != null && next.key().equals(A) && next.before() == 1,"the kept vanish is counted on the next visit");
+        var handover = new DeliveryProgress.PhotoCompletionWatch();
+        handover.remember(longRow,1_000);
+        handover.photoOpened(1_200);
+        handover.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,20_000);
+        handover.observe(longRest,21_000);
+        handover.observe(longRest,21_400);
+        handover.left(21_500);
+        handover.remember(longRest,21_500);
+        check(handover.photoOpened(21_700) && handover.received(DeliveryProgress.ServerDeliveryWatch.Notice.SENT,30_000),
+                "the next parcel's photo still links to the newer list");
         var expired = new DeliveryProgress.PhotoCompletionWatch();
         expired.remember(row,1_000);
         expired.photoOpened(1_200);

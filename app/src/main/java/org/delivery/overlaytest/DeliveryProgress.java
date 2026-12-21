@@ -331,6 +331,9 @@ final class DeliveryProgress {
             return Math.max(0,settle-(uptime-pendingAt));
         }
 
+        /** A receipt is tied to a card that is gone while every other zone stayed the same. */
+        boolean vanishLinked() { return change != null && change.remaining() == 0 && noticeMatches(); }
+
         String completionStatus() {
             if (before == null) return "전송 전 카드 미확인";
             if (change == null || change.remaining() != 0) return "카드 사라짐 연결 대기";
@@ -413,9 +416,11 @@ final class DeliveryProgress {
         private final ServerDeliveryWatch matcher = new ServerDeliveryWatch();
         private ServerDeliveryWatch.Frame candidate, beforePhoto, returning, checked;
         private long candidateAt, openedAt, returningAt, returnedAt = -1, receiptAt = -1;
+        /** The list was left while its vanished card was already tied to the receipt but not yet settled. */
+        private boolean vanishKept;
 
         void remember(ServerDeliveryWatch.Frame frame,long uptime) {
-            if (frame == null || active(uptime) && returnedAt < 0) return;
+            if (frame == null || active(uptime) && returnedAt < 0 && !vanishKept) return;
             candidate = frame;
             candidateAt = uptime;
         }
@@ -428,7 +433,8 @@ final class DeliveryProgress {
         boolean photoOpened(long uptime) {
             boolean ongoing = active(uptime);
             var baseline = uptime-candidateAt <= ENTER_MS ? candidate : null;
-            if (ongoing) {
+            // A photo for the next parcel, linked to a newer list, takes over from a kept vanish.
+            if (ongoing && !(vanishKept && baseline != null)) {
                 if (returnedAt < 0 || receiptAt >= 0) return false;
                 // The old delivery layout can briefly appear beneath the photo dialog.
                 // A single return frame has no settled replacement for the pinned row.
@@ -477,10 +483,13 @@ final class DeliveryProgress {
             if (!active(uptime) || receiptAt < 0) return;
             // A settled list that already differs from the baseline answered the receipt another way
             // (an ordinary decrease is counted by the visible watch): it must not block the next delivery.
-            if (checked != null && !checked.equals(beforePhoto)) {
+            // A vanished card tied to the receipt is counted by nobody else, so keep it for the next visit.
+            boolean vanished = matcher.vanishLinked();
+            if (checked != null && !checked.equals(beforePhoto) && !vanished) {
                 reset();
                 return;
             }
+            vanishKept = vanished;
             returnedAt = -1;
             returning = checked = null;
             matcher.reset();
@@ -498,6 +507,7 @@ final class DeliveryProgress {
         ServerDeliveryWatch.Result observe(ServerDeliveryWatch.Frame frame,long uptime) {
             if (!active(uptime)) return null;
             if (returnedAt < 0) returnedAt = uptime;
+            vanishKept = false;
             if (!frame.equals(returning)) {
                 returning = frame;
                 returningAt = uptime;
@@ -515,6 +525,7 @@ final class DeliveryProgress {
         void reset() {
             candidate = beforePhoto = returning = checked = null;
             returnedAt = receiptAt = -1;
+            vanishKept = false;
             matcher.reset();
         }
     }
