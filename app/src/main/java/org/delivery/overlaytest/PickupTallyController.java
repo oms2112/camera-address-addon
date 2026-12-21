@@ -30,7 +30,7 @@ final class PickupTallyController {
     private static final int WHITE = 0xFFF9FAFB, MUTED = 0xFFC9CDD3,
             YELLOW = 0xFFFFD34E, MINT = 0xFF82F5B7, BUTTON = 0xFF41444A, NONE = 0xFFFFB38A;
     private static final int VISIBLE_ROWS = 3, ROW_DP = 42;
-    private static final long READ_DELAY_MS = 120, POLL_MS = 700;
+    private static final long READ_DELAY_MS = 120, POLL_MS = 700, QUIET_READ_MS = 1_000;
 
     private record Screen(Rect send, Rect dialog, int count, int listTop) {}
 
@@ -69,6 +69,17 @@ final class PickupTallyController {
         main.postDelayed(read, READ_DELAY_MS);
     }
 
+    private long lastReadAt = -QUIET_READ_MS;
+
+    /**
+     * Called while Smile Master is in front. A list restored after an app restart or a screen unlock can
+     * sit still without sending another event, so read it anyway when nothing has read it lately.
+     */
+    void ensureRead() {
+        if (!store.enabled() && !store.autoComputerTab()) return;
+        if (SystemClock.elapsedRealtime() - lastReadAt >= QUIET_READ_MS) read();
+    }
+
     void hide() {
         main.removeCallbacks(read);
         screen = null;
@@ -79,6 +90,7 @@ final class PickupTallyController {
 
     private void read() {
         main.removeCallbacks(read);
+        lastReadAt = SystemClock.elapsedRealtime();
         Screen next = readScreen();
         if (next != null && !store.enabled()) next = null;
         if (next == null) {
@@ -109,7 +121,10 @@ final class PickupTallyController {
             } finally {
                 if (found.computerTab != null) found.computerTab.recycle();
             }
-            if (found.send == null) return null;
+            if (found.send == null) {
+                if (found.nodes > MAX_NODES) PickupCompletionProbe.note("집하 배너 · 화면 노드가 많아 전송 버튼을 찾지 못함");
+                return null;
+            }
             if (found.yes != null) found.dialog = dialogBox(root, found, bounds);
             int listTop = found.list != null ? found.list.top : found.send.top / 2;
             return new Screen(found.send, found.yes != null ? found.dialog : null,
@@ -129,8 +144,10 @@ final class PickupTallyController {
         AccessibilityNodeInfo computerTab;
     }
 
+    private static final int MAX_NODES = 900;
+
     private void walk(AccessibilityNodeInfo node, Found found, int depth) {
-        if (node == null || ++found.nodes > 900 || depth > 40) return;
+        if (node == null || ++found.nodes > MAX_NODES || depth > 40) return;
         String id = node.getViewIdResourceName();
         // A scanned row's view id is its waybill number; only its presence is used, never the number.
         if (id != null && node.isVisibleToUser()
