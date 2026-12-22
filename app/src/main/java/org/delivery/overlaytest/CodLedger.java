@@ -105,6 +105,17 @@ final class CodLedger {
      */
     private static String value(List<Item> items, int index) {
         Item label = items.get(index);
+        // Rows scrolled out of the web view all report one zero-height box at the page bottom, so
+        // their places say nothing: take the zero-height texts that follow the label in page order.
+        if (label.top() == label.bottom()) {
+            var hidden = new ArrayList<String>();
+            for (int i = index + 1; i < items.size(); i++) {
+                Item item = items.get(i);
+                if (label(item.text())) break;
+                if (item.top() == item.bottom() && !hidden.contains(item.text())) hidden.add(item.text());
+            }
+            return String.join(" ", hidden).trim();
+        }
         int nextTop = Integer.MAX_VALUE;
         for (var item : items)
             if (label(item.text()) && item.top() > label.top() + 4 && item.top() < nextTop) nextTop = item.top();

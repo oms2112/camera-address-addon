@@ -88,6 +88,23 @@ public final class CodLedgerFixtures {
         equal(true, fromDetail.cod());
         equal(2550, fromDetail.fare());
 
+        // Field 12-22 (화물추적 scrolled to the top): rows below the view report one zero-height box.
+        var collapsed = new ArrayList<Item>(page.subList(0, 22));
+        collapsed.add(new Item("수량", 25, 2171, 284, 2205));
+        collapsed.add(new Item("1", 292, 2171, 1051, 2205));
+        collapsed.add(new Item("운임구분", 25, 2205, 284, 2205));
+        collapsed.add(new Item("착불", 292, 2205, 1051, 2205));
+        collapsed.add(new Item("운임", 25, 2205, 284, 2205));
+        collapsed.add(new Item("2,550원", 292, 2205, 1051, 2205));
+        collapsed.add(new Item("요청사항", 25, 2205, 284, 2205));
+        collapsed.add(new Item("인수자", 25, 2205, 284, 2205));
+        collapsed.add(new Item("화물정보", 0, 1926, 1080, 2070));
+        var folded = parse(collapsed);
+        equal(true, folded.cod());
+        equal(2550, folded.fare());
+        equal("1", folded.quantity());
+        equal("홍길동", folded.name());
+
         var parcel = parse(page);
         equal("1234-5678-9012", parcel.waybill());
         equal("홍길동", parcel.name());

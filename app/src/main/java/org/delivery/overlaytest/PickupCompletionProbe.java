@@ -29,6 +29,15 @@ final class PickupCompletionProbe {
     private static boolean onScreen;
     private static long startedAt = -1;
     private static final Runnable SNAPSHOT = PickupCompletionProbe::snapshot;
+    /** Another screen's logic (the 착불 button) asked for one structure of the page it could not read. */
+    private static boolean keepNext;
+
+    static void keepScreen() {
+        if (!ENABLED || keepNext) return;
+        keepNext = true;
+        MAIN.removeCallbacks(SNAPSHOT);
+        MAIN.postDelayed(SNAPSHOT, SETTLE_MS);
+    }
 
     static void onEvent(AccessibilityService owner, AccessibilityEvent event) {
         if (!ENABLED) return;
@@ -103,6 +112,16 @@ final class PickupCompletionProbe {
         if (!header.equals(lastTitles)) {
             event("제목 칸 " + header);
             lastTitles = header;
+        }
+        boolean kept = keepNext;
+        keepNext = false;
+        if (kept && !pickup) {
+            String shape = body.toString();
+            if (shape.equals(lastShape)) return;
+            lastShape = shape;
+            if (frames.size() == FRAMES) frames.removeFirst();
+            frames.addLast(stamp() + " 착불 버튼이 읽지 못한 화면" + body);
+            return;
         }
         if (!pickup) {
             if (onScreen) event("집하완료 화면 벗어남");

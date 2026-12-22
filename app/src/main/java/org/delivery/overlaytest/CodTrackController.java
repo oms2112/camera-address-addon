@@ -83,6 +83,7 @@ final class CodTrackController {
         PickupCompletionProbe.note(parcel == null ? "착불 버튼 · 화물추적 확인 · 받는사람·운송장·운임구분 중 미확인"
                 : parcel.cod() ? (button != null ? "착불 버튼 · 표시" : "착불 버튼 · 착불 확인 · 표시 실패")
                 : "착불 버튼 · 착불 아님 · 숨김");
+        if (parcel == null) PickupCompletionProbe.keepScreen();
         main.postDelayed(read, POLL_MS);
     }
 
