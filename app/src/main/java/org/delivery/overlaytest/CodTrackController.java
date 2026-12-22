@@ -24,7 +24,7 @@ import java.util.List;
  * the parcel in 착불 관리 when its 운임구분 is 착불. It only reads; it never acts on Smile Master.
  */
 final class CodTrackController {
-    private static final long READ_DELAY_MS = 150, POLL_MS = 800;
+    private static final long READ_DELAY_MS = 150, POLL_MS = 800, QUIET_READ_MS = 1_000;
     private final DeliveryService service;
     private final CodStore store;
     private final WindowManager windows;
@@ -49,6 +49,16 @@ final class CodTrackController {
         main.postDelayed(read, READ_DELAY_MS);
     }
 
+    private long lastReadAt = -QUIET_READ_MS;
+
+    /**
+     * Called while Smile Master is in front. A page that sits still sends no event, and one that keeps
+     * changing (a fading scroll bar) keeps pushing the delayed read back: read anyway now and then.
+     */
+    void ensureRead() {
+        if (store.buttonEnabled() && android.os.SystemClock.elapsedRealtime() - lastReadAt >= QUIET_READ_MS) read();
+    }
+
     void hide() {
         main.removeCallbacks(read);
         removeButton();
@@ -56,6 +66,7 @@ final class CodTrackController {
 
     private void read() {
         main.removeCallbacks(read);
+        lastReadAt = android.os.SystemClock.elapsedRealtime();
         Rect title = store.buttonEnabled() ? titleRow() : null;
         if (title == null) {
             removeButton();
@@ -65,6 +76,10 @@ final class CodTrackController {
         CodLedger.Parcel parcel = readParcel();
         if (parcel != null && parcel.cod()) show(title);
         else removeButton();
+        // Fixed wording only: why a 화물추적 page got no button, never what the page says.
+        PickupCompletionProbe.note(parcel == null ? "착불 버튼 · 화물추적 확인 · 받는사람·운송장·운임구분 중 미확인"
+                : parcel.cod() ? (button != null ? "착불 버튼 · 표시" : "착불 버튼 · 착불 확인 · 표시 실패")
+                : "착불 버튼 · 착불 아님 · 숨김");
         main.postDelayed(read, POLL_MS);
     }
 

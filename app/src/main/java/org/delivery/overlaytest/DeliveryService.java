@@ -501,7 +501,10 @@ public final class DeliveryService extends AccessibilityService {
                 missingRootAt = -1;
                 hideOverlay();
                 readMalps(root, now);
-                if (!PickupFlow.active() && !PickupBatchFlow.active()) pickupTally().ensureRead();
+                if (!PickupFlow.active() && !PickupBatchFlow.active()) {
+                    pickupTally().ensureRead();
+                    codTrack().ensureRead();
+                }
             } else if (externalCamera && isTemporarySystemWindow(owner)) {
                 handleTemporaryWindow(now);
             } else if (isTemporarySystemWindow(owner) && photoSignAt >= 0
