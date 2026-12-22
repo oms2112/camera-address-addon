@@ -45,16 +45,33 @@ final class CodLedger {
     static Parcel parse(List<Item> raw) {
         // 배달 상세정보 labels both phone rows plain 전화번호, which the call icons also say. A 전화번호 in
         // the label column (under 받는사람 or 보내는사람) is a row label: number them as 화물추적 does.
+        // The label column is where the first bare label (운송장번호, 송장번호, 원본 ...) starts.
         int labelLeft = Integer.MIN_VALUE;
         for (var item : raw)
-            if (item.text() != null && LABELS.contains(item.text().trim())
-                    && item.text().trim().startsWith("받는")) { labelLeft = item.left(); break; }
+            if (item.text() != null && (LABELS.contains(item.text().trim()) || item.text().trim().equals("전화번호"))) {
+                labelLeft = item.left();
+                break;
+            }
         var items = new ArrayList<Item>();
         int phones = 0;
         for (var item : raw) {
             String text = item.text() == null ? "" : item.text().replaceAll("\\s+", " ").trim();
-            if (LABELS.contains(text) && (text.startsWith("받는") || text.startsWith("보내는"))) phones = 0;
-            if (text.equals("전화번호") && Math.abs(item.left() - labelLeft) <= 8) text = "전화번호" + Math.min(2, ++phones);
+            boolean inLabelColumn = Math.abs(item.left() - labelLeft) <= 8;
+            // 배달 상세정보 hands over a row as one text: 받는사람김가상, 운임구분착불, 운임2,550. Split a
+            // text in the label column that starts with a label into the label and its value.
+            // A joined text right of the column (운임구분착불 beside 수량1) splits too, but a value beside its
+            // own bare label (an address right of 원본) never does.
+            String head = inLabelColumn || item.left() > labelLeft && !besideBareLabel(raw, item, labelLeft)
+                    ? leadingLabel(text) : null;
+            if (LABELS.contains(text) && (text.startsWith("받는") || text.startsWith("보내는"))
+                    || head != null && (head.startsWith("받는") || head.startsWith("보내는"))) phones = 0;
+            if (text.equals("전화번호") && inLabelColumn) text = "전화번호" + Math.min(2, ++phones);
+            if (head != null && text.length() > head.length() && !LABELS.contains(text)) {
+                String rest = text.substring(head.length()).trim();
+                items.add(new Item(head, item.left(), item.top(), item.left() + 1, item.bottom()));
+                items.add(new Item(rest, item.left() + 20, item.top(), item.right(), item.bottom()));
+                continue;
+            }
             if (!text.isEmpty() && !IGNORED.contains(text))
                 items.add(new Item(text, item.left(), item.top(), item.right(), item.bottom()));
         }
@@ -78,6 +95,23 @@ final class CodLedger {
         String fareText = valueIn(items, receiver + 1, items.size(), "운임");
         if (fareType.isEmpty() || waybill.isEmpty()) return null;
         return new Parcel(waybill, name, phone1, phone2, address, productName, quantity, fareType, money(fareText));
+    }
+
+    private static boolean besideBareLabel(List<Item> raw, Item value, int labelLeft) {
+        for (var item : raw) {
+            String text = item.text() == null ? "" : item.text().replaceAll("\\s+", " ").trim();
+            if (item != value && Math.abs(item.left() - labelLeft) <= 8 && Math.abs(item.top() - value.top()) <= 12
+                    && (LABELS.contains(text) || text.equals("전화번호"))) return true;
+        }
+        return false;
+    }
+
+    /** The longest label a joined row text starts with (운임구분 before 운임), or null. */
+    private static String leadingLabel(String text) {
+        String best = null;
+        for (String label : LABELS)
+            if (text.startsWith(label) && (best == null || label.length() > best.length())) best = label;
+        return best;
     }
 
     static int money(String text) {
@@ -119,6 +153,11 @@ final class CodLedger {
         int nextTop = Integer.MAX_VALUE;
         for (var item : items)
             if (label(item.text()) && item.top() > label.top() + 4 && item.top() < nextTop) nextTop = item.top();
+        // Two labels can share a row (수량 · 운임구분): a value stops where the next label starts.
+        int right = Integer.MAX_VALUE;
+        for (var item : items)
+            if (item != label && label(item.text()) && Math.abs(item.top() - label.top()) <= 4
+                    && item.left() > label.left() + 8 && item.left() < right) right = item.left();
         var parts = new ArrayList<String>();
         for (int i = index + 1; i < items.size(); i++) {
             Item item = items.get(i);
@@ -126,7 +165,7 @@ final class CodLedger {
                 if (item.top() >= nextTop) break;
                 continue;
             }
-            if (item.left() <= label.left() + 8 || item.text().contains(label.text())) continue;
+            if (item.left() <= label.left() + 8 || item.left() >= right || item.text().contains(label.text())) continue;
             if (item.centerY() < label.top() - 8 || item.top() >= nextTop) continue;
             if (!parts.contains(item.text())) parts.add(item.text());
         }
