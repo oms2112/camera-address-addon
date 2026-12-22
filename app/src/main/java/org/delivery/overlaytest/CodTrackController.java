@@ -20,7 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Shows 착불등록 beside the title of Smile Master's 화물추적 page. Pressing it reads the page and keeps
+ * Shows 착불등록 beside the title of Smile Master's 화물추적 or 배달 상세정보 page. Pressing it reads the page and keeps
  * the parcel in 착불 관리 when its 운임구분 is 착불. It only reads; it never acts on Smile Master.
  */
 final class CodTrackController {
@@ -31,7 +31,10 @@ final class CodTrackController {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable read = this::read;
     private TextView button;
+    /** 배달 상세정보 has its close button top right: the 착불등록 button goes on the left there. */
+    private boolean titleOnLeft;
     private Rect shownAt;
+    private boolean shownOnLeft;
 
     CodTrackController(DeliveryService service) {
         this.service = service;
@@ -98,7 +101,7 @@ final class CodTrackController {
         return root;
     }
 
-    /** The bounds of the visible 화물추적 page title, or null on any other page. */
+    /** The bounds of the visible 화물추적 or 배달 상세정보 page title, or null on any other page. */
     private Rect titleRow() {
         AccessibilityNodeInfo root = malpsRoot();
         if (root == null) return null;
@@ -115,10 +118,16 @@ final class CodTrackController {
     private Rect findTitle(AccessibilityNodeInfo node, int limit, int[] count, int depth) {
         if (node == null || ++count[0] > 900 || depth > 40) return null;
         CharSequence text = node.getText();
-        if (text != null && "화물추적".contentEquals(text.toString().trim()) && node.isVisibleToUser()) {
-            Rect r = new Rect();
-            node.getBoundsInScreen(r);
-            if (r.top < limit && !r.isEmpty()) return r;
+        if (text != null && node.isVisibleToUser()) {
+            String title = text.toString().trim();
+            if (title.equals("화물추적") || title.equals("배달 상세정보")) {
+                Rect r = new Rect();
+                node.getBoundsInScreen(r);
+                if (r.top < limit && !r.isEmpty()) {
+                    titleOnLeft = title.equals("배달 상세정보");
+                    return r;
+                }
+            }
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
@@ -134,7 +143,7 @@ final class CodTrackController {
     }
 
     private void show(Rect title) {
-        if (button != null && title.equals(shownAt)) return;
+        if (button != null && title.equals(shownAt) && titleOnLeft == shownOnLeft) return;
         removeButton();
         var view = new TextView(service);
         view.setText("착불등록");
@@ -155,12 +164,13 @@ final class CodTrackController {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.LEFT | Gravity.TOP;
-        params.x = service.getResources().getDisplayMetrics().widthPixels - width - dp(10);
+        params.x = titleOnLeft ? dp(10) : service.getResources().getDisplayMetrics().widthPixels - width - dp(10);
         params.y = Math.max(0, title.centerY() - height / 2);
         try {
             windows.addView(view, params);
             button = view;
             shownAt = new Rect(title);
+            shownOnLeft = titleOnLeft;
         } catch (RuntimeException refused) {
             button = null;
         }

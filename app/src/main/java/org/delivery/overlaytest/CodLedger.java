@@ -29,11 +29,13 @@ final class CodLedger {
         boolean cod() { return fareType.replaceAll("\\s+", "").equals("착불"); }
     }
 
-    private static final Set<String> LABELS = Set.of("운송장번호", "보내는 사람", "보내는사람", "받는사람", "받는 사람",
-            "전화번호1", "전화번호2", "원본", "지번", "도로", "상품명", "수량", "운임구분", "운임", "요청사항");
+    private static final Set<String> LABELS = Set.of("운송장번호", "송장번호", "보내는 사람", "보내는사람", "받는사람", "받는 사람",
+            "전화번호1", "전화번호2", "원본", "지번", "도로", "상품명", "수량", "운임구분", "운임", "요청사항",
+            // 배달 상세정보 headings
+            "수량운임", "인수자", "배송요청사항", "기사메모", "출입문 비밀번호", "서명");
     /** Button names on the page (the call and text icons describe themselves as 전화번호). */
     private static final Set<String> IGNORED = Set.of("주소 번역", "주소번역", "전화번호", "전화", "통화", "문자",
-            "전화걸기", "문자보내기");
+            "전화걸기", "문자보내기", "지도", "지도보기", "위치", "길찾기");
     private static final Pattern WAYBILL = Pattern.compile("\\d{4}-?\\d{4}-?\\d{4}");
     private static final Pattern MONEY = Pattern.compile("([\\d,]+)\\s*원?");
 
@@ -41,9 +43,18 @@ final class CodLedger {
 
     /** The receiver and parcel, or null when the page has not loaded far enough to read them. */
     static Parcel parse(List<Item> raw) {
+        // 배달 상세정보 labels both phone rows plain 전화번호, which the call icons also say. A 전화번호 in
+        // the label column (under 받는사람 or 보내는사람) is a row label: number them as 화물추적 does.
+        int labelLeft = Integer.MIN_VALUE;
+        for (var item : raw)
+            if (item.text() != null && LABELS.contains(item.text().trim())
+                    && item.text().trim().startsWith("받는")) { labelLeft = item.left(); break; }
         var items = new ArrayList<Item>();
+        int phones = 0;
         for (var item : raw) {
             String text = item.text() == null ? "" : item.text().replaceAll("\\s+", " ").trim();
+            if (LABELS.contains(text) && (text.startsWith("받는") || text.startsWith("보내는"))) phones = 0;
+            if (text.equals("전화번호") && Math.abs(item.left() - labelLeft) <= 8) text = "전화번호" + Math.min(2, ++phones);
             if (!text.isEmpty() && !IGNORED.contains(text))
                 items.add(new Item(text, item.left(), item.top(), item.right(), item.bottom()));
         }
