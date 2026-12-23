@@ -1288,11 +1288,14 @@ final class DeliveryProgressController {
         if (!missingNodes && !awaitingDefaultFilter && sweep == null && manualScan == null
                 && requestedUntil == 0 && manualStartUntil == 0 && !rawCardKeys.containsValue(null)
                 && defaultFilter
-                && DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading)
                 && !DeliveryProgressReader.reloadVisible(tree,viewport)) {
+            // A row longer than the screen (a clipped card at its edge) is common once zones remain. The
+            // widened card itself must be whole, and no clipped card may carry the same name.
+            boolean wholeRow = DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading);
             for (var entry : rawCardKeys.entrySet()) {
                 var card = entry.getKey();
                 if (reading.cards().stream().filter(other -> other.name().equals(card.name())).count() != 1) continue;
+                if (!wholeRow && reading.clippedCards().stream().anyMatch(other -> other.name().equals(card.name()))) continue;
                 var addition = day.missedParcelReading(entry.getValue(),card.name(),card.remaining());
                 if (addition == null) continue;
                 if (!addedParcelWatch.confirmed(addition,uptime)) return true;
