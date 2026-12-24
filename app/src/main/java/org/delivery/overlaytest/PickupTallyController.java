@@ -144,15 +144,18 @@ final class PickupTallyController {
         AccessibilityNodeInfo computerTab;
     }
 
-    private static final int MAX_NODES = 900;
+    private static final int MAX_NODES = 3_000;
 
     private void walk(AccessibilityNodeInfo node, Found found, int depth) {
         if (node == null || ++found.nodes > MAX_NODES || depth > 40) return;
         String id = node.getViewIdResourceName();
         // A scanned row's view id is its waybill number; only its presence is used, never the number.
-        if (id != null && node.isVisibleToUser()
-                && WAYBILL_CARD.matcher(id.substring(id.indexOf('/') + 1).replaceFirst("_chk$", "")).matches())
-            found.listLoaded = true;
+        if (id != null && WAYBILL_CARD.matcher(id.substring(id.indexOf('/') + 1).replaceFirst("_chk$", "")).matches()) {
+            if (node.isVisibleToUser()) found.listLoaded = true;
+            // A scanned row holds nothing the banner needs. Rows are skipped whole, or a long scan list
+            // (50 rows and more) used up the node budget before 전송 below it was reached.
+            return;
+        }
         if (id != null) {
             switch (id.substring(id.indexOf('/') + 1)) {
                 case "cmptTrsmBtnC" -> {
