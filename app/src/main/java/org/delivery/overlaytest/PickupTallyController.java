@@ -121,10 +121,12 @@ final class PickupTallyController {
             } finally {
                 if (found.computerTab != null) found.computerTab.recycle();
             }
-            if (found.send == null) {
-                if (found.nodes > MAX_NODES) PickupCompletionProbe.note("집하 배너 · 화면 노드가 많아 전송 버튼을 찾지 못함");
+            if (!found.computerPage()) {
+                if (found.nodes > MAX_NODES) PickupCompletionProbe.note("집하 배너 · 화면 노드가 많아 전산집하 화면을 확인하지 못함");
                 return null;
             }
+            // 서비스 구분 alone marks 전산집하. Without 전송 read, the banner sits above the bottom bar.
+            if (found.send == null) found.send = new Rect(bounds.left, bounds.bottom - dp(BOTTOM_BAR_DP), bounds.right, bounds.bottom);
             if (found.yes != null) found.dialog = dialogBox(root, found, bounds);
             int listTop = found.list != null ? found.list.top : found.send.top / 2;
             return new Screen(found.send, found.yes != null ? found.dialog : null,
@@ -141,10 +143,15 @@ final class PickupTallyController {
         int count = -1, nodes;
         /** 일반집하 has loaded: its empty-list message or a waybill card is on screen. */
         boolean general, listLoaded;
+        /** 서비스 구분 is shown on 전산집하 only, near the top, before any scanned row. */
+        boolean serviceKind;
+        boolean computerPage() { return send != null || serviceKind; }
         AccessibilityNodeInfo computerTab;
     }
 
     private static final int MAX_NODES = 3_000;
+    /** Smile Master's bottom bar (문자 · 스캔 · 전체스캔취소 · 전송), measured on the field screen. */
+    private static final int BOTTOM_BAR_DP = 64;
 
     private void walk(AccessibilityNodeInfo node, Found found, int depth) {
         if (node == null || ++found.nodes > MAX_NODES || depth > 40) return;
@@ -176,6 +183,8 @@ final class PickupTallyController {
             }
         }
         CharSequence text = node.getText();
+        if (!found.serviceKind && text != null && node.isVisibleToUser()
+                && "서비스구분".equals(text.toString().replaceAll("[\\s\\p{Z}]+", ""))) found.serviceKind = true;
         if (found.computerTab == null && text != null && "전산집하".contentEquals(text.toString().trim())
                 && node.isVisibleToUser()) found.computerTab = AccessibilityNodeInfo.obtain(node);
         if (text != null && node.isVisibleToUser()
@@ -205,13 +214,13 @@ final class PickupTallyController {
      * goes back to 일반집하 by hand, the visit is left alone until they leave 집하완료.
      */
     private void autoComputerTab(Found found, Rect window) {
-        if (found.send == null && !found.general) {
+        if (!found.computerPage() && !found.general) {
             autoTabUsed = false;
             generalSeenAt = 0;
             main.removeCallbacks(autoTabRead);
             return;
         }
-        if (found.send != null) {
+        if (found.computerPage()) {
             autoTabUsed = true;
             generalSeenAt = 0;
             main.removeCallbacks(autoTabRead);
