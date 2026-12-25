@@ -477,8 +477,12 @@ public final class DeliveryProgressActivity extends Activity {
         next.setEnabled(month.isBefore(YearMonth.from(today)));
         next.setAlpha(next.isEnabled() ? 1 : .4f);
         var markers = new LinkedHashMap<LocalDate, Boolean>();
+        var counts = new LinkedHashMap<LocalDate, Long>();
         for (var day : store.range(month.atDay(1), month.atEndOfMonth()))
-            if (DeliveryProgressDashboard.hasDisplayRecord(day)) markers.put(day.date, day.partial());
+            if (DeliveryProgressDashboard.hasDisplayRecord(day)) {
+                markers.put(day.date, day.partial());
+                counts.put(day.date, day.metrics(now, day.date.equals(today)).completed());
+            }
         var weekdays = row(box);
         for (String weekday : new String[]{"일", "월", "화", "수", "목", "금", "토"}) {
             var label = text(weekdays, weekday, 12, MUTED);
@@ -490,20 +494,29 @@ public final class DeliveryProgressActivity extends Activity {
         for (int i = 0; i < (offset + month.lengthOfMonth() + 6) / 7 * 7; i++) {
             if (i % 7 == 0) { line = row(box); line.setGravity(Gravity.TOP); }
             int n = i - offset + 1;
-            var slot = new LinearLayout.LayoutParams(0, -1, 1);
+            var slot = new LinearLayout.LayoutParams(0, ui.dp(56), 1);
             if (n < 1 || n > month.lengthOfMonth()) { line.addView(new View(this), slot); continue; }
             LocalDate day = month.atDay(n);
             boolean active = day.equals(selected), hasRecord = markers.containsKey(day), partial = Boolean.TRUE.equals(markers.get(day));
+            long done = counts.getOrDefault(day, 0L);
             var cell = column();
-            cell.setGravity(Gravity.CENTER_HORIZONTAL);
-            cell.setMinimumHeight(ui.dp(48));
-            cell.setPadding(0, ui.dp(4), 0, ui.dp(6));
+            cell.setGravity(Gravity.CENTER);
             if (active) cell.setBackground(ui.shape(SELECTED, 12, false));
             var number = text(cell, Integer.toString(n), 14, active ? RECORD : day.isAfter(today) ? MUTED : INK);
             number.setGravity(Gravity.CENTER);
             number.setPadding(0, 0, 0, ui.dp(2));
             if (active) number.setTypeface(null, Typeface.BOLD);
-            if (hasRecord) {
+            if (hasRecord && done > 0) {
+                var count = new TextView(this);
+                count.setText(String.format(java.util.Locale.KOREA, "%,d건", done));
+                count.setTextSize(11);
+                count.setTypeface(null, Typeface.BOLD);
+                count.setTextColor(partial ? WARNING : RECORD);
+                count.setGravity(Gravity.CENTER);
+                count.setSingleLine();
+                count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                cell.addView(count, new LinearLayout.LayoutParams(-1, -2));
+            } else if (hasRecord) {
                 int tint = partial ? WARNING : RECORD;
                 GradientDrawable shape = new GradientDrawable();
                 shape.setShape(GradientDrawable.OVAL);
@@ -516,7 +529,8 @@ public final class DeliveryProgressActivity extends Activity {
             cell.setSelected(active);
             cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            cell.setContentDescription(day + (hasRecord ? partial ? " 부분 기록" : " 배송 기록 있음" : " 배송 기록 없음")
+            cell.setContentDescription(day + (hasRecord && done > 0 ? " 완료 " + done + "건" : "")
+                    + (hasRecord ? partial ? " 부분 기록" : " 배송 기록 있음" : " 배송 기록 없음")
                     + (active ? " 선택됨" : ""));
             if (!day.isAfter(today)) {
                 cell.setFocusable(true);
@@ -524,7 +538,7 @@ public final class DeliveryProgressActivity extends Activity {
             }
             line.addView(cell, slot);
         }
-        text(box, "● 배송 기록   ○ 부분 기록", 12, MUTED);
+        text(box, "숫자는 완료 건수예요. 파란색은 배송 기록, 주황색은 부분 기록이에요.", 12, MUTED);
     }
 
     private void weekdays(LinearLayout page, LocalDate today, long now) {
