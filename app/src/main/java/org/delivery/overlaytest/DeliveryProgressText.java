@@ -352,7 +352,6 @@ final class DeliveryProgressText {
         if (!day.hasFirstDelivery()) {
             details.add("배송 속도 · 측정 전");
             if (!day.paused()) details.add(current ? "예상 마감 · 측정 전" : "예상 마감 · 갱신 대기");
-            if (day.initialOffer() != null) details.add("첫 배송 전 집계 여부는 오늘 배송에서 확인해 주세요.");
         } else {
             details.add(day.speedReady(now) ? "시간당 평균 " + rate(day.metrics(now,true).rate()) : "배송 속도 · 측정 전");
             details.add(firstDeliveryLabel(day) + " " + time(day.metrics(now,true).first()));

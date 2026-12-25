@@ -670,6 +670,7 @@ final class DeliveryProgress {
         private boolean beganAfterDeletion;
         private long pausedAt;
         private boolean started, partial, finished;
+        private String partialReason = "";
         // An old transmission total is retained separately for compatibility, never used as load.
         private Integer departed, manualDeparted, initialDeparture, matchedWithoutDeparture;
         private InitialOffer initialOffer;
@@ -680,7 +681,7 @@ final class DeliveryProgress {
         static Day afterDeletion(LocalDate date) {
             var empty = new Day(date);
             empty.beganAfterDeletion = true;
-            empty.partial = true;
+            empty.markPartial("기록 삭제 후 다시 시작");
             return empty;
         }
         Long lastBannerRemaining() {
@@ -708,6 +709,22 @@ final class DeliveryProgress {
         boolean paused() { return pausedAt != 0; }
         boolean beganAfterDeletion() { return beganAfterDeletion; }
         boolean partial() { return partial; }
+        /** Why this day became partial, for the driver; empty for older records. */
+        String partialReason() { return partial ? partialReason : ""; }
+        private void markPartial(String reason) {
+            if (!partial) partialReason = reason;
+            partial = true;
+        }
+        /** Before the first completion, an entire untouched view proves the whole load. */
+        private boolean untouched(Map<String,Zone> view) {
+            return !view.isEmpty() && view.values().stream().allMatch(z -> z.initial() != null && z.initial() == z.remaining());
+        }
+        private void clearScopePartial(Map<String,Zone> entireView) {
+            if (partial && !beganAfterDeletion && changes.isEmpty() && untouched(entireView)) {
+                partial = false;
+                partialReason = "";
+            }
+        }
         boolean finished() { return finished && additional.isEmpty(); }
         boolean observed() { return started || departure().count() != null || paused() || !breaks.isEmpty(); }
         boolean detected() { return started; }
@@ -752,12 +769,29 @@ final class DeliveryProgress {
         Integer manualDeparture() { return manualDeparted; }
         InitialOffer initialOffer() { return initialOffer; }
 
+        /**
+         * Records the departure load from an entire sweep. Every card's 초기 수량 gives it directly; without
+         * them only an untouched sweep before the first completion counts. Anything else stays unknown.
+         */
         boolean offerInitialSweep(DeliveryZoneSweep.Result sweep,long now) {
-            if (beganAfterDeletion || !sweep.entire() || sweep.zones().isEmpty() || sweep.remaining() <= 0 || sweep.remaining() > 999_999
-                    || initialDeparture != null || manualDeparted != null || initialOffer != null || initialOfferDeclined
-                    || hasFirstDelivery() || !date(now).equals(date)) return false;
-            // No local completion history is not proof that the driver has not started.
-            initialOffer = new InitialOffer((int)sweep.remaining(),now);
+            if (!sweep.entire() || sweep.zones().isEmpty() || !date(now).equals(date)) return false;
+            boolean changed = false;
+            if (!followupMode()) {
+                boolean before = partial;
+                clearScopePartial(sweep.zones());
+                changed = before != partial;
+            }
+            if (initialDeparture != null || manualDeparted != null || beganAfterDeletion) return changed;
+            long count;
+            if (sweep.zones().values().stream().allMatch(z -> z.initial() != null))
+                count = sweep.zones().values().stream().mapToLong(z -> z.initial()).sum();
+            else if (!hasFirstDelivery() && sweep.zones().values().stream()
+                    .allMatch(z -> z.initial() == null || z.initial() == z.remaining()))
+                count = sweep.remaining();
+            else return changed;
+            if (count <= 0 || count > 999_999) return changed;
+            initialDeparture = (int)count;
+            initialOffer = null;
             return true;
         }
 
@@ -810,9 +844,13 @@ final class DeliveryProgress {
                     changed |= coverRoute(sample.zones().keySet());
             }
             if (!started) {
-                partial = beganAfterDeletion || !sample.allZones() || sample.zones().values().stream()
-                        .anyMatch(zone -> zone.initial() == null || zone.initial() != zone.remaining());
-            }
+                if (beganAfterDeletion) markPartial("기록 삭제 후 다시 시작");
+                else if (!sample.allZones()) markPartial("첫 확인 때 일부 구역만 보임");
+                else if (sample.zones().values().stream().anyMatch(zone -> zone.initial() == null))
+                    markPartial("초기 수량이 보이지 않는 구역");
+                else if (sample.zones().values().stream().anyMatch(zone -> zone.initial() != zone.remaining()))
+                    markPartial("첫 확인 전에 배송한 건 있음");
+            } else if (sample.allZones()) clearScopePartial(sample.zones());
             for (var entry : sample.zones().entrySet()) {
                 String key = entry.getKey();
                 Zone incoming = entry.getValue(), old = zones.get(key);
@@ -848,17 +886,18 @@ final class DeliveryProgress {
                 }
                 if (!current.equals(old)) {
                     changed = true;
-                    if (!recorded && (old == null ? started && current.remaining() > 0
+                    // Before the first completion, a newly seen card or count is still the starting load.
+                    if (!recorded && !changes.isEmpty() && (old == null ? started && current.remaining() > 0
                             : changedInitial || old.remaining() != current.remaining())) {
-                        partial = true;
+                        markPartial(old == null ? "배송 중 새 구역이 보임" : "배송 중 남은 수량이 따로 바뀜");
                     }
                     zones.put(key, current);
                 }
             }
             started = true;
             if (sample.allZones() && sample.zones().values().stream().anyMatch(z -> z.remaining() > 0)
-                    && !sample.zones().keySet().equals(zones.keySet()) && !partial) {
-                partial = true;
+                    && !sample.zones().keySet().equals(zones.keySet()) && !partial && !changes.isEmpty()) {
+                markPartial("전체 목록과 기록된 구역이 다름");
                 changed = true;
             }
             boolean noRemaining = routeProgress(Map.of()).complete();
@@ -1255,7 +1294,8 @@ final class DeliveryProgress {
             boolean counted = sweepSnapshot != null && sweepSnapshot.zones().containsKey(key);
             if (counted) sweepSnapshot = sweepSnapshot.visibleUpdate(Map.of(key,zero));
             boolean fullScope = counted && sweepSnapshot.entire() && sweepSnapshot.zones().keySet().containsAll(zones.keySet());
-            if (!hasFirstDelivery() || !fullScope) partial = true;
+            if (!hasFirstDelivery()) markPartial("첫 배송을 처리 확인으로 기록");
+            else if (!fullScope) markPartial("처리 확인 때 전체 목록 확인 안 됨");
             started = true;
             if (fullScope && zones.values().stream().allMatch(zone -> zone.remaining() == 0)) finished = true;
             changes.add(new Change(now,key,count,!paused(),++measuredInterval,!server,server));
@@ -1347,10 +1387,15 @@ final class DeliveryProgress {
                     next = new Zone(next.remaining(), old.initial());
                 if (old == null && zones.size() >= 100) continue;
                 if (old != null && old.equals(next)) continue;
+                // A lower count the list ledger has not counted yet is still counted on the next list view.
+                Zone compared = comparedZones.get(entry.getKey());
+                boolean ledgerPending = old != null && compared != null && next.remaining() <= compared.remaining()
+                        && Objects.equals(old.initial(), next.initial());
+                if (started && !changes.isEmpty() && !ledgerPending)
+                    markPartial(old == null ? "갱신에서 새 구역이 보임" : "갱신에서 남은 수량이 따로 바뀜");
                 zones.put(entry.getKey(), next);
                 changed = true;
             }
-            if (changed && started) partial = true;
             return changed;
         }
 
@@ -1486,7 +1531,7 @@ final class DeliveryProgress {
                     .put("additional",extra).put("additionalCompleted",additionalCompleted)
                     .put("discardedLast",new JSONArray(discardedLast))
                     .put("sweepEntire",sweepSnapshot != null && sweepSnapshot.entire()).put("sweepManual",manualSweepSnapshot)
-                    .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial)
+                    .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial).put("partialReason", partialReason)
                     .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture)
                     .put("manualDeparted",manualDeparted).put("initialDeparture",initialDeparture)
                     .put("initialOfferAt",initialOffer == null ? null : initialOffer.observedAt())
@@ -1603,6 +1648,8 @@ final class DeliveryProgress {
                 throw new IllegalArgumentException("Invalid pause");
             day.started = value.getBoolean("started");
             day.partial = value.getBoolean("partial");
+            day.partialReason = day.partial ? value.optString("partialReason","") : "";
+            if (day.partialReason.length() > 40) day.partialReason = "";
             day.finished = value.getBoolean("finished");
             day.departed = value.has("departed") ? value.getInt("departed") : null;
             int manual = value.optInt("manualDeparted",-1);

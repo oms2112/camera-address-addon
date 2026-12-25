@@ -49,7 +49,7 @@ public final class DeliveryProgressActivity extends Activity {
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         store = DeliveryProgressStore.get(this);
         settings = AddonState.preferences(this);
-        history = state != null && state.getBoolean("history");
+        history = true; // 오늘 배송 was removed; the banner carries refresh and pause.
         settingsTab = state != null && state.getBoolean("settings");
         weekdayOpen = state != null && state.getBoolean("weekdays");
         LocalDate today = DeliveryProgress.date(System.currentTimeMillis());
@@ -103,7 +103,6 @@ public final class DeliveryProgressActivity extends Activity {
         balance.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         var tabs = row(root);
         tabs.setGravity(Gravity.TOP);
-        tab(tabs, "오늘 배송", !history && !settingsTab, () -> { history = settingsTab = false; render(false, false); });
         tab(tabs, "배송 기록", history && !settingsTab, () -> { history = true; settingsTab = false; render(false, false); });
         tab(tabs, "설정", settingsTab, () -> { settingsTab = true; render(false, false); });
         var scroll = new ScrollView(this);
@@ -116,7 +115,7 @@ public final class DeliveryProgressActivity extends Activity {
 
         LinearLayout detail = null;
         if (settingsTab) bannerSettings(page);
-        else if (history) {
+        else {
             periods(page, today, now);
             calendar(page, today, now);
             var day = store.day(selected);
@@ -127,7 +126,7 @@ public final class DeliveryProgressActivity extends Activity {
             }
             else text(detail, DeliveryProgressDashboard.NO_RECORD, 15, MUTED);
             weekdays(page, today, now);
-        } else today(page, current, now);
+        }
         if (store.saveError()) text(page, "기기 배송 기록을 읽거나 저장하지 못했습니다.", 13, WARNING);
         if (showDate && detail != null) {
             View anchor = detail;
@@ -248,147 +247,6 @@ public final class DeliveryProgressActivity extends Activity {
                 }).show();
     }
 
-    private void today(LinearLayout page, DeliveryProgress.Day day, long now) {
-        boolean enabled = DeliveryProgressStore.bannerEnabled(settings);
-        var status = DeliveryProgressDashboard.today(enabled, day);
-        var box = card(page);
-        var refreshed = store.latestSweep(day.date);
-        if (refreshed != null && status.waiting()) {
-            var result = DeliveryProgressText.refreshed(refreshed,day,now,false);
-            boolean initial = day.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP;
-            bold(box, initial ? "첫 배송 대기 중" : result.compact(), 16);
-            for (int i=initial ? 0 : 1;i<result.details().size();i++) text(box,result.details().get(i),13,MUTED);
-            if (day.beganAfterDeletion()) text(box,"초기화 후 첫 완료 확인 대기",13,MUTED);
-        } else if (status.waiting()) {
-            bold(box, day.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP
-                    ? "첫 배송 대기 중" : DeliveryProgressText.WAITING, 16);
-            String additional = day.paused() ? "휴식 중" : enabled ? "배너 켜짐" : "배너 꺼짐";
-            text(box, additional + " · " + (day.beganAfterDeletion() ? "초기화 후 첫 완료 확인 대기"
-                    : DeliveryProgressText.FIRST_DELIVERY_HINT), 13, MUTED);
-        } else {
-            summary(box, day, now, true, false);
-            var divider = new View(this);
-            divider.setBackgroundColor(OUTLINE);
-            box.addView(divider, new LinearLayout.LayoutParams(-1, ui.dp(1)));
-            int tint = day.paused() ? WARNING : day.finished() ? SUCCESS : INK;
-            text(box, status.status(), 14, tint).setTypeface(null, Typeface.BOLD);
-            if (refreshed != null)
-                text(box, "최근 갱신 · " + DeliveryProgressText.refreshed(refreshed,day,now).compact(),13,MUTED);
-        }
-        switch (status.action()) {
-            case PAUSE -> fullAction(box, "일시정지", SURFACE, INK, () -> changePause(true));
-            case RESUME -> {
-                text(box, "휴식 중 완료 건수는 기록하고 평균 속도에서는 제외해요.", 13, MUTED);
-                fullAction(box, "재개", SURFACE, RECORD, () -> changePause(false));
-            }
-            case NONE -> { }
-        }
-        fullAction(box, "갱신", SURFACE, RECORD, this::openDeliveryRefresh);
-        var departure = card(page);
-        bold(departure,"배송출발",16);
-        var value = day.departure();
-        text(departure,DeliveryProgressText.departureLabel(value),14,MUTED);
-        if (value.source() != DeliveryProgress.DepartureSource.INITIAL_SWEEP) {
-            if (day.initialOffer() != null)
-                text(departure,"첫 전체 집계 " + DeliveryProgressText.orders(day.initialOffer().count())
-                        + " · 첫 배송 전이었는지 확인해 주세요.",13,MUTED);
-            else if (day.beganAfterDeletion() && value.count() == null)
-                text(departure,"초기화 전 출발 물량은 추정하지 않아요. 실제로 가지고 출발한 건수를 입력해 주세요.",13,MUTED);
-            fullAction(departure,"출발 건수 입력",SURFACE,RECORD,() -> reviewDeparture(day.date));
-        }
-    }
-
-    private void reviewDeparture(LocalDate date) {
-        var day = store.today(System.currentTimeMillis());
-        if (!day.date.equals(date)) { render(false,true); return; }
-        var offer = day.initialOffer();
-        if (offer == null) { editDeparture(date); return; }
-        new AlertDialog.Builder(this).setTitle("첫 배송 전 집계였나요?")
-                .setMessage("처음 확인한 전체 물량은 " + DeliveryProgressText.orders(offer.count())
-                        + "입니다. 실제 첫 배송을 하기 전에 가지고 출발한 전체 물량인 경우에만 저장해 주세요.")
-                .setPositiveButton("최초 집계로 저장",(dialog,which) -> {
-                    var current = store.today(System.currentTimeMillis());
-                    if (current.date.equals(date) && current.confirmInitialSweep(offer)) store.save(current);
-                    render(false,true);
-                }).setNeutralButton("아니요 · 직접 입력",(dialog,which) -> {
-                    var current = store.today(System.currentTimeMillis());
-                    if (!current.date.equals(date)) { render(false,true); return; }
-                    if (current.declineInitialSweep(offer)) store.save(current);
-                    render(false,true);
-                    editDeparture(date);
-                }).setNegativeButton("나중에",null).show();
-    }
-
-    private void editDeparture(LocalDate date) {
-        var body = column();
-        body.setPadding(ui.dp(20),ui.dp(6),ui.dp(20),ui.dp(6));
-        text(body,"첫 배송 전에 가지고 출발한 전체 물량을 입력하세요. 비워서 저장하면 확인 불가로 남아요.",14,INK);
-        var input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_NUMBER);
-        input.setSingleLine(true);
-        ui.input(input);
-        input.setHint("배송출발 건수");
-        input.setContentDescription("첫 배송 전 실제 출발 물량");
-        var prior = store.day(date).manualDeparture();
-        if (prior != null) input.setText(Integer.toString(prior));
-        var field = new LinearLayout.LayoutParams(-1,-2);
-        field.topMargin = ui.dp(10);
-        body.addView(input,field);
-        var dialog = new AlertDialog.Builder(this).setTitle("출발 건수 입력").setView(body)
-                .setNegativeButton("취소",null).setPositiveButton("저장",null).create();
-        dialog.setOnShowListener(view -> {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-                var current = store.today(System.currentTimeMillis());
-                if (!current.date.equals(date)) {
-                    input.setError("날짜가 바뀌었어요. 오늘 배송 화면을 다시 열어 주세요.");
-                    return;
-                }
-                String number = input.getText().toString().strip();
-                if (!number.isEmpty() && !number.matches("[0-9]{1,6}")) {
-                    input.setError("0~999,999 사이의 건수를 입력해 주세요.");
-                    return;
-                }
-                if (current.setManualDeparture(number.isEmpty() ? null : Integer.valueOf(number))) store.save(current);
-                dialog.dismiss();
-                render(false,true);
-            });
-            input.requestFocus();
-            if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(
-                    android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
-                            | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        });
-        dialog.show();
-    }
-
-    private void openDeliveryRefresh() {
-        var service = DeliveryService.current;
-        var launch = getPackageManager().getLaunchIntentForPackage(DeliveryService.MALPS);
-        if (service == null || !service.isRunning() || !DeliveryProgressStore.bannerEnabled(settings)) {
-            android.widget.Toast.makeText(this,"배송 현황 표시와 접근성 서비스를 먼저 켜 주세요.",android.widget.Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (launch == null) {
-            android.widget.Toast.makeText(this,"스마일마스터 배달완료 화면에서 배너의 갱신을 눌러 주세요.",android.widget.Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (!service.requestDeliveryRefreshFromApp()) return;
-        try {
-            startActivity(launch);
-            android.widget.Toast.makeText(this,"배달완료 화면이 열려 있으면 구역 확인을 시작해요.",android.widget.Toast.LENGTH_SHORT).show();
-        } catch (RuntimeException unavailable) {
-            service.cancelExternalDeliveryRefresh();
-            android.widget.Toast.makeText(this,"스마일마스터를 열지 못했어요.",android.widget.Toast.LENGTH_SHORT).show();
-        }
-    }
-    private void changePause(boolean pause) {
-        long now = System.currentTimeMillis();
-        var day = store.today(now);
-        var action = DeliveryProgressDashboard.today(DeliveryProgressStore.bannerEnabled(settings), day).action();
-        if (pause && action == DeliveryProgressDashboard.Action.PAUSE && day.pause(now)
-                || !pause && action == DeliveryProgressDashboard.Action.RESUME && day.resume(now)) store.save(day);
-        render(false, true);
-    }
-
     private void periods(LinearLayout page, LocalDate today, long now) {
         var box = card(page);
         var week = DeliveryProgressDashboard.period(store.range(DeliveryProgress.firstOfWeek(today), today), now);
@@ -419,6 +277,7 @@ public final class DeliveryProgressActivity extends Activity {
 
     private void summary(LinearLayout box, DeliveryProgress.Day day, long now, boolean live, boolean forHistory) {
         if (forHistory) bold(box, day.date.toString() + (day.partial() ? " · 부분 기록" : ""), 16);
+        if (forHistory && !day.partialReason().isEmpty()) text(box, "부분 기록 이유 · " + day.partialReason(), 13, WARNING);
         var summary = DeliveryProgressDashboard.summary(day, now, live);
         var columns = row(box);
         columns.setGravity(Gravity.TOP);

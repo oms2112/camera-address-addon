@@ -33,6 +33,8 @@ final class DeliveryProgressBanner {
     private final android.content.SharedPreferences placementPrefs;
     private final android.content.SharedPreferences settings;
     private final Runnable refreshAction, cancelAction, diagnosticAction, detailedDiagnosticAction, manualDiagnosticAction;
+    private final java.util.function.Supplier<DeliveryProgressDashboard.Action> pauseState;
+    private final Runnable pauseToggle;
     private final Consumer<Boolean> manualAction;
     interface ReviewAction { void resolve(LocalDate date,String key,int amount,boolean additional,boolean delivered); }
     private final ReviewAction reviewAction;
@@ -63,8 +65,11 @@ final class DeliveryProgressBanner {
 
     DeliveryProgressBanner(Context context,Runnable refreshAction,Runnable cancelAction,Runnable diagnosticAction,
                            Runnable detailedDiagnosticAction,Runnable manualDiagnosticAction,Consumer<Boolean> manualAction,
-                           ReviewAction reviewAction,BooleanSupplier hideCompleted) {
+                           ReviewAction reviewAction,BooleanSupplier hideCompleted,
+                           java.util.function.Supplier<DeliveryProgressDashboard.Action> pauseState,Runnable pauseToggle) {
         this.context = context;
+        this.pauseState = pauseState;
+        this.pauseToggle = pauseToggle;
         this.refreshAction = refreshAction;
         this.cancelAction = cancelAction;
         this.diagnosticAction = diagnosticAction;
@@ -370,6 +375,10 @@ final class DeliveryProgressBanner {
                     detailedDiagnosticAction.run(); return true;
                 });
                 addAction("수동으로 구역 훑기",() -> manualAction.accept(false));
+                var pause = pauseState.get();
+                if (pause != DeliveryProgressDashboard.Action.NONE)
+                    addAction(pause == DeliveryProgressDashboard.Action.RESUME ? "재개 · 휴식 끝" : "일시정지 · 휴식 시작",
+                            () -> { menuOpened=false; rendered=null; pauseToggle.run(); apply(); });
             }
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 var copy = addAction("카드 진단 복사",diagnosticAction);

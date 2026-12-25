@@ -35,6 +35,7 @@ public final class DeliveryProgressFixtures {
         passiveAfterSweepComparison();
         manualBrowseKeepsOnlyVerifiedZones();
         driverCanConfirmEntireManualBrowse();
+        ordinaryDaysStayComplete();
         namedCardDiagnosticUsesOnlyAcceptedUpperCards();
         firstCompletionReachesTodayAndCalendar();
         consecutiveDeliveriesAndVanishingLastCard();
@@ -417,8 +418,9 @@ public final class DeliveryProgressFixtures {
         var stored = DeliveryProgress.Day.read(day.date,day.json());
         check(stored.sweepSnapshot().entire() && stored.manualSweepSnapshot() && stored.routeProgress(Map.of()).entire()
                 && stored.sweepSnapshot().remaining() == 40 && stored.metrics(START+M,false).completed() == 0
-                && stored.departure().count() == null && stored.initialOffer().count() == 40,
-                "the confirmed scope survives restart without recording deliveries or taking the choice to set departure from the driver");
+                && stored.departure().count() == 40 && stored.initialOffer() == null
+                && stored.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP,
+                "the confirmed scope survives restart and records the untouched whole route as the departure load");
 
         var incomplete = day();
         incomplete.refreshRemaining(reviewed.zones());
@@ -790,7 +792,7 @@ public final class DeliveryProgressFixtures {
         day.refreshRemaining(start);
         day.rememberNames(Map.of(A,"가상 구역(1)",B,"가상 구역(2)",C,"가상 구역(3)"));
         check(day.rememberSweepStarts(fullScan) && day.offerInitialSweep(fullScan,START)
-                && day.confirmInitialSweep(day.initialOffer()) && day.metrics(START+M,true).first() == 0,
+                && day.departure().count() == 40 && day.metrics(START+M,true).first() == 0,
                 "the first complete scan freezes zone initials but does not start delivery time");
         stable(watch,day,sample(true,start),0);
         var moving = Map.of(A,z(8,null),B,z(8,null),C,z(0,null));
@@ -1522,21 +1524,62 @@ public final class DeliveryProgressFixtures {
                 "conflicting totals and out-of-range values are not automatically stored");
     }
 
+    private static void ordinaryDaysStayComplete() throws Exception {
+        // A long route: the first screen shows only some cards, the 갱신 sweep then reads all of them.
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,sample(false,Map.of(A,z(20,20),B,z(20,20))),0);
+        check(day.partial() && day.partialReason().equals("첫 확인 때 일부 구역만 보임"),
+                "a scrolled first screen is partial for now, with its reason");
+        var entire = new DeliveryZoneSweep.Result(Map.of(A,z(20,20),B,z(20,20),C,z(10,10)),true);
+        day.offerInitialSweep(entire,START+M);
+        day.refreshRemaining(entire.zones());
+        check(!day.partial() && day.partialReason().isEmpty() && day.departure().count() == 50,
+                "an untouched entire sweep before the first completion makes the day complete and sets departure");
+        watch.suspend();
+        stable(watch,day,sample(false,Map.of(A,z(20,20),B,z(20,20))),2);
+        stable(watch,day,sample(false,Map.of(A,z(18,20),B,z(20,20))),3);
+        check(!day.partial() && day.metrics(START+3*M,true).completed() == 2, "list deliveries keep it complete");
+        day.refreshRemaining(Map.of(A,z(16,20),B,z(20,20),C,z(10,10)));
+        check(!day.partial(), "a 갱신 lower count the list ledger still holds does not make the day partial");
+        watch.suspend();
+        stable(watch,day,sample(false,Map.of(A,z(16,20),B,z(20,20))),6);
+        check(day.metrics(START+6*M,true).completed() == 4 && !day.partial(),
+                "the next list view still counts the deliveries the sweep saw first");
+        var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        check(!saved.partial() && saved.departure().count() == 50, "the complete day survives restart");
+
+        var late = day();
+        var lateWatch = new DeliveryProgress.Watch();
+        stable(lateWatch,late,sample(true,Map.of(A,z(5,5))),0);
+        stable(lateWatch,late,sample(false,Map.of(A,z(5,5),B,z(7,7))),1);
+        check(!late.partial(), "a card first seen before any completion is still the starting load");
+        stable(lateWatch,late,sample(false,Map.of(A,z(4,5),B,z(7,7))),2);
+        stable(lateWatch,late,sample(false,Map.of(A,z(4,5),C,z(3,3))),3);
+        var restored = DeliveryProgress.Day.read(late.date,new JSONObject(late.json().toString()));
+        check(restored.partial() && restored.partialReason().equals("배송 중 새 구역이 보임"),
+                "a card that only appears mid-route is partial and keeps its reason after restart");
+        var started = day();
+        stable(new DeliveryProgress.Watch(),started,sample(true,Map.of(A,z(9,10))),0);
+        check(started.partial() && started.partialReason().equals("첫 확인 전에 배송한 건 있음"),
+                "a first look after a delivery stays partial");
+    }
+
     private static void initialLoadAndFirstCompletionAreIndependent() throws Exception {
         var partial = new DeliveryZoneSweep.Result(Map.of(A,z(37,null)),false);
         var full = new DeliveryZoneSweep.Result(Map.of(A,z(40,null)),true);
         var day = day();
-        check(!day.offerInitialSweep(partial,START) && day.initialOffer() == null,
-                "only a positively complete scan can provide an initial-load candidate");
-        check(day.offerInitialSweep(full,START) && day.departure().count() == null,
-                "an empty local history does not prove the driver has not started");
+        check(!day.offerInitialSweep(partial,START) && day.departure().count() == null,
+                "only a positively complete scan can provide the departure load");
+        check(day.offerInitialSweep(full,START) && day.departure().count() == 40
+                && day.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP,
+                "the first entire scan before any completion records the departure load automatically");
         check(!day.offerInitialSweep(new DeliveryZoneSweep.Result(Map.of(A,z(36,null)),true),START+M)
-                && day.initialOffer().count() == 40, "later refreshes cannot overwrite the candidate");
+                && day.departure().count() == 40, "later refreshes cannot overwrite the departure load");
         var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
-        check(saved.initialOffer().count() == 40 && saved.confirmInitialSweep(saved.initialOffer())
-                && saved.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP
+        check(saved.departure().source() == DeliveryProgress.DepartureSource.INITIAL_SWEEP
                 && DeliveryProgressText.departureLabel(saved.departure()).equals("배송출발 40건 · 최초 집계 기준"),
-                "confirmation of a genuine first full scan locks its count and source");
+                "the automatic departure load survives restart with its source");
         saved.refreshRemaining(Map.of(A,z(39,null)));
         saved.reconcile(70,null);
         var waiting = DeliveryProgressText.refreshed(new DeliveryZoneSweep.Result(Map.of(A,z(39,null)),true),saved,START+M);
@@ -1555,11 +1598,16 @@ public final class DeliveryProgressFixtures {
                 && !first.speedReady(START+2*M),
                 "one positive, persisted decrease records both first and last without premature speed");
         check(!first.offerInitialSweep(full,START+3*M), "a known active delivery day cannot offer an initial baseline");
-        var declined = day();
-        check(declined.offerInitialSweep(full,START) && declined.declineInitialSweep(declined.initialOffer())
-                && declined.setManualDeparture(42) && !declined.offerInitialSweep(full,START+M)
-                && declined.departure().source() == DeliveryProgress.DepartureSource.DIRECT,
-                "mid-route rejection keeps the existing direct-entry fallback");
+        var late = day();
+        var lateWatch = new DeliveryProgress.Watch();
+        stable(lateWatch,late,sample(true,Map.of(A,z(40,null))),0);
+        stable(lateWatch,late,sample(true,Map.of(A,z(39,null))),1);
+        check(late.hasFirstDelivery() && !late.offerInitialSweep(new DeliveryZoneSweep.Result(Map.of(A,z(39,null)),true),START+2*M)
+                && late.departure().count() == null,
+                "after a completion, a scan without 초기 수량 cannot guess the departure load");
+        check(late.offerInitialSweep(new DeliveryZoneSweep.Result(Map.of(A,z(39,40)),true),START+3*M)
+                && late.departure().count() == 40,
+                "every card's 초기 수량 gives the departure load even mid-route");
     }
 
     private static void ongoingCardDecreasesSurviveChangingViewport() throws Exception {
@@ -2149,7 +2197,6 @@ public final class DeliveryProgressFixtures {
             day.rememberSweepStarts(sweep);
             day.setSweepSnapshot(sweep,true);
             day.offerInitialSweep(sweep,START);
-            day.confirmInitialSweep(day.initialOffer());
             stable(direct,day,sample(true,Map.of(A,z(59,null),C,z(0,null))),1);
             day.setSweepSnapshot(new DeliveryZoneSweep.Result(Map.of(A,z(59,null),C,z(0,null)),true),true);
             day.rememberVisibleRemaining(sample(false,Map.of(A,z(59,null))));
@@ -3402,7 +3449,6 @@ public final class DeliveryProgressFixtures {
         var day = day();
         var watch = new DeliveryProgress.Watch();
         day.offerInitialSweep(new DeliveryZoneSweep.Result(Map.of(A,z(120,null)),true),START);
-        day.confirmInitialSweep(day.initialOffer());
         stable(watch,day,route(122,122),0);
         day.reconcile(120,null);
         stable(watch,day,route(1,122),5);

@@ -114,7 +114,25 @@ final class DeliveryProgressController {
         store = DeliveryProgressStore.get(service);
         banner = new DeliveryProgressBanner(service, this::requestRefresh, this::userInteracted,
                 () -> requestCardDiagnostic(false), () -> requestCardDiagnostic(true),
-                this::prepareManualProbe, this::manualAction, this::resolveReview, this::hideCompletedBanner);
+                this::prepareManualProbe, this::manualAction, this::resolveReview, this::hideCompletedBanner,
+                this::pauseState, this::togglePause);
+    }
+
+    /** 일시정지 lives in the banner menu: breaks are left out of the average speed. */
+    private DeliveryProgressDashboard.Action pauseState() {
+        return DeliveryProgressDashboard.today(true,store.today(System.currentTimeMillis())).action();
+    }
+
+    private void togglePause() {
+        long now = System.currentTimeMillis();
+        var day = store.today(now);
+        var action = DeliveryProgressDashboard.today(true,day).action();
+        if (action == DeliveryProgressDashboard.Action.PAUSE && day.pause(now)
+                || action == DeliveryProgressDashboard.Action.RESUME && day.resume(now)) {
+            store.save(day);
+            android.widget.Toast.makeText(service,day.paused() ? "휴식 시작 · 평균 속도에서 빼요" : "배송 재개",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        }
     }
 
     private boolean hideCompletedBanner() {
