@@ -107,6 +107,11 @@ final class DeliveryProgressController {
     private static final long SWEEP_LIMIT_MS = 32_000, EMPTY_LIMIT_MS = 2_800;
     /** The drag moves about 1 px/ms; the flick crosses the row several times faster than paging needs. */
     private static final long DRAG_MS = 390, FLING_MS = 180;
+    /** A strip that stopped short with its end in view needs no full POST_MOVE_LIMIT_MS wait. */
+    private static final long SHORT_END_MS = 1_400;
+    /** Remembered across 갱신: this phone's card strip moves only on a flick, not a slow drag. */
+    private static final String SWEEP_FLING = "delivery_sweep_fling";
+    private boolean flingRemembered;
     private final Runnable expireSweep = () -> finishSweep(true,"전체 갱신 제한 시간");
 
     DeliveryProgressController(DeliveryService service) {
@@ -1013,7 +1018,7 @@ final class DeliveryProgressController {
                 if (requested && reading.headerBottom() >= 0) {
                     if (guardTouches(viewport)) {
                         sweep = new DeliveryZoneSweep();
-                        sweepFling = false;
+                        sweepFling = flingRemembered = AddonState.preferences(service).getBoolean(SWEEP_FLING,false);
                         sweepNames.clear();
                         lastRefresh = null;
                         lastRefreshManual = false;
@@ -1515,6 +1520,9 @@ final class DeliveryProgressController {
         if (sweep == null) return;
         sweep.stop();
         var result = sweep.result();
+        // A remembered flick that could not finish a whole route is forgotten; the next 갱신 tries a drag first.
+        if (keepResult && (sweepFling != flingRemembered || flingRemembered && !result.entire()))
+            AddonState.preferences(service).edit().putBoolean(SWEEP_FLING,sweepFling && result.entire()).apply();
         if (motionTrace != null) {
             if (pendingMove != null)
                 pendingMove.step().observed(pendingFrame,0,result.zones().size(),result.remaining(),reason);
@@ -1675,6 +1683,12 @@ final class DeliveryProgressController {
                 boolean edge = previous.direction() == DeliveryZoneSweep.Move.LEFT ? left : right;
                 var decision = DeliveryZoneSweep.afterMove(previous.requested(), uptime - nextFrameAt,
                         stableFor,quietFor,previous.before(),frame);
+                // The strip stopped short with this side's end in view (shortEnd above): once the cards have
+                // been still for a while, take the end without waiting out the whole limit.
+                if (decision == DeliveryZoneSweep.ReadDecision.WAIT && shortEnd && sameCards
+                        && stableFor >= DeliveryZoneSweep.SETTLE_MS && quietFor >= DeliveryZoneSweep.QUIET_MS
+                        && uptime - nextFrameAt >= SHORT_END_MS)
+                    decision = DeliveryZoneSweep.ReadDecision.SAME;
                 if (decision == DeliveryZoneSweep.ReadDecision.WAIT
                         || !previous.requested() && (stableFor < DeliveryZoneSweep.SETTLE_MS
                         || quietFor < DeliveryZoneSweep.QUIET_MS) && uptime - nextFrameAt < DeliveryZoneSweep.POST_MOVE_LIMIT_MS)
