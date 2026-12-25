@@ -5,4 +5,6 @@
     <string name="app_unofficial">비공식 기사 업무 지원 도구입니다. 롯데택배의 공식 앱이 아닙니다.</string>
     <string name="app_running">SM비서 켜짐</string>
     <string name="service_description">스마일 마스터 사진촬영/서명에서 선택한 배송지를 읽어 삼성 카메라 상단에 표시합니다. 필요할 때 지정 창을 캡처하고 기기 내에서만 처리합니다.</string>
+    <string name="inspection_widget_description">오늘 차량 일상점검 상태를 보여줘요.</string>
+    <string name="inspection_widget_compact_description">작은 크기의 오늘 일상점검 요약</string>
 </resources>

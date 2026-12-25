@@ -185,12 +185,12 @@ public final class MainActivity extends Activity {
                 () -> startActivity(new Intent(this, PickupTallyActivity.class)));
         managementAction(progressGrid, "착불 관리", R.drawable.ui_bookmark, ui.info, getColor(R.color.dashboard_memo_tile),
                 () -> startActivity(new Intent(this, CodLedgerActivity.class)));
-        // A lone last tile sits in the middle column.
         LinearLayout pickupGrid = managementRow(management);
-        pickupGrid.addView(new View(this), managementCell(pickupGrid));
         managementAction(pickupGrid, "택배 접수", R.drawable.ui_box_add, ui.info, getColor(R.color.dashboard_memo_tile),
                 () -> startActivity(new Intent(this, BatchPickupActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
+        managementAction(pickupGrid, "일상 점검", R.drawable.ui_vehicle_check, status, statusTile,
+                () -> startActivity(new Intent(this, DailyInspectionActivity.class)));
         pickupGrid.addView(new View(this), managementCell(pickupGrid));
 
         LinearLayout features = section(body, "기능 설정");
