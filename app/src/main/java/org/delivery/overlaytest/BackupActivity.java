@@ -41,7 +41,7 @@ public final class BackupActivity extends Activity {
         status = (TextView) ui.listItem(body, "", null, null);
         ui.listTitle(body, "백업 대상");
         ui.listItem(body, "등록 주소, 배송 메모, 선택한 지역, 카메라·스캔·주소 사진 저장 설정, 배송 현황 기록과 배너 설정, "
-                        + "집하 현황(업체 목록·기록·설정), 착불 관리(고객 정보 포함)",
+                        + "집하 현황(업체 목록·기록·설정), 착불 관리(고객 정보 포함), 일상 점검(기록·서명·알림 설정)",
                 "인증 정보, 사진, 오류 내역은 제외됩니다. 착불 고객 정보가 들어 있으니 백업 비밀번호를 남에게 알려 주지 마세요. "
                         + "다른 기기에서는 공식 지역 DB를 다시 내려받으세요.", null);
         ui.listTitle(body, "백업과 복원");
@@ -212,7 +212,7 @@ public final class BackupActivity extends Activity {
                 .setNeutralButton("병합", (dialog, which) -> restore(snapshot, true))
                 .setPositiveButton("덮어쓰기", (dialog, which) ->
                         new AlertDialog.Builder(this).setTitle("덮어쓰기")
-                                .setMessage("현재 등록 주소, 배송 메모, 집하 현황, 착불 관리를 백업 내용으로 바꿀까요? 배송 현황은 백업에 있는 날짜만 바뀌어요.")
+                                .setMessage("현재 등록 주소, 배송 메모, 집하 현황, 착불 관리, 일상 점검을 백업 내용으로 바꿀까요? 배송 현황은 백업에 있는 날짜만 바뀌어요.")
                                 .setNegativeButton("취소", null)
                                 .setPositiveButton("덮어쓰기", (confirm, action) -> restore(snapshot, false)).show())
                 .show();

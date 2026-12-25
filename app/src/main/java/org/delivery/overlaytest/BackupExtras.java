@@ -15,11 +15,13 @@ import java.util.Set;
 
 /**
  * The parts of a backup added in 1.4.4: 배송 현황 (daily records and banner settings), 집하 현황 and
- * 착불 관리. Older backups have none of it, and restoring them leaves these features untouched.
+ * 착불 관리; 일상 점검 since 1.5.2. Older backups lack some parts, and restoring them leaves those
+ * features untouched.
  */
 final class BackupExtras {
     private static final String PICKUP = "pickupTally", COD = "cod", DAYS = "deliveryDays",
-            DAY_KEY = "deliveryKey", DELIVERY_SETTINGS = "deliverySettings";
+            DAY_KEY = "deliveryKey", DELIVERY_SETTINGS = "deliverySettings",
+            INSPECTION = "inspection", INSPECTION_SETTINGS = "inspectionSettings";
     private static final String[] DELIVERY_SWITCHES = {DeliveryProgressStore.ENABLED,
             DeliveryProgressStore.HIDE_COMPLETED_BANNER, DeliveryProgressStore.DELIVERY_SCREEN_ONLY};
 
@@ -37,7 +39,9 @@ final class BackupExtras {
                 .put(PICKUP, dump(PickupTallyStore.get(context).preferences()))
                 .put(COD, dump(CodStore.get(context).preferences()))
                 .put(DAYS, store.exportDays())
-                .put(DELIVERY_SETTINGS, delivery);
+                .put(DELIVERY_SETTINGS, delivery)
+                .put(INSPECTION, dump(context.getSharedPreferences(DailyInspectionActivity.WEB_PREFS, Context.MODE_PRIVATE)))
+                .put(INSPECTION_SETTINGS, dump(context.getSharedPreferences(InspectionReminders.PREFS, Context.MODE_PRIVATE)));
         if (key != null) out.put(DAY_KEY, android.util.Base64.encodeToString(key, android.util.Base64.NO_WRAP));
         return out;
     }
@@ -45,7 +49,7 @@ final class BackupExtras {
     /** Checks shape and size before anything is written. */
     static void validate(JSONObject extra) throws IOException {
         try {
-            for (String name : new String[]{PICKUP, COD}) {
+            for (String name : new String[]{PICKUP, COD, INSPECTION, INSPECTION_SETTINGS}) {
                 var prefs = extra.optJSONObject(name);
                 if (prefs == null) continue;
                 for (Iterator<String> keys = prefs.keys(); keys.hasNext(); ) {
@@ -61,6 +65,9 @@ final class BackupExtras {
                     DeliveryProgress.Day.read(java.time.LocalDate.parse(date), days.getJSONObject(date));
                 }
             }
+            var inspection = extra.optJSONObject(INSPECTION);
+            var database = inspection == null ? null : inspection.optJSONObject(DailyInspectionActivity.WEB_DB_KEY);
+            if (database != null) new JSONObject(database.getString("v"));
             String key = extra.optString(DAY_KEY, "");
             if (!key.isEmpty() && android.util.Base64.decode(key, android.util.Base64.NO_WRAP).length != 32)
                 throw new IOException("Invalid key");
@@ -90,8 +97,17 @@ final class BackupExtras {
                 if (entries != null) cod = new JSONArray(entries.getString("v")).length();
             } catch (JSONException ignored) { }
         }
-        return "\n배송 현황  " + days + "일\n집하 현황  업체 " + businesses + "곳 · 기록 " + pickupDays + "일\n착불 관리  "
+        String text = "\n배송 현황  " + days + "일\n집하 현황  업체 " + businesses + "곳 · 기록 " + pickupDays + "일\n착불 관리  "
                 + cod + "건";
+        var inspection = extra.optJSONObject(INSPECTION);
+        if (inspection == null) return text + "\n일상 점검  (1.5.2 이전 백업이라 없음)";
+        int records = 0;
+        try {
+            var database = inspection.optJSONObject(DailyInspectionActivity.WEB_DB_KEY);
+            var list = database == null ? null : new JSONObject(database.getString("v")).optJSONObject("records");
+            if (list != null) records = list.length();
+        } catch (JSONException ignored) { }
+        return text + "\n일상 점검  " + records + "일";
     }
 
     static void restore(Context context, JSONObject extra, boolean merge) throws Exception {
@@ -114,6 +130,16 @@ final class BackupExtras {
         if (days != null) DeliveryProgressStore.get(context).importDays(days,
                 key.isEmpty() ? null : android.util.Base64.decode(key, android.util.Base64.NO_WRAP), merge);
         CodReminder.schedule(context);
+        var inspection = extra.optJSONObject(INSPECTION);
+        if (inspection != null) load(context.getSharedPreferences(DailyInspectionActivity.WEB_PREFS, Context.MODE_PRIVATE),
+                inspection, merge, DailyInspectionActivity.WEB_PREFS);
+        var inspectionSettings = extra.optJSONObject(INSPECTION_SETTINGS);
+        if (inspectionSettings != null) load(context.getSharedPreferences(InspectionReminders.PREFS, Context.MODE_PRIVATE),
+                inspectionSettings, merge, InspectionReminders.PREFS);
+        if (inspection != null || inspectionSettings != null) {
+            InspectionReminders.reschedule(context);
+            InspectionWidget.updateAll(context);
+        }
     }
 
     private static JSONObject dump(SharedPreferences prefs) throws JSONException {
@@ -142,6 +168,8 @@ final class BackupExtras {
             if (merge && existing.containsKey(key)) {
                 if (file.equals(CodStore.PREFS) && key.equals(CodStore.ENTRIES)) {
                     editor.putString(key, joinCod(String.valueOf(existing.get(key)), item.getString("v")));
+                } else if (file.equals(DailyInspectionActivity.WEB_PREFS) && key.equals(DailyInspectionActivity.WEB_DB_KEY)) {
+                    editor.putString(key, joinInspection(String.valueOf(existing.get(key)), item.getString("v")));
                 } else if (file.equals(PickupTallyStore.PREFS) && key.equals("nextId")) {
                     long here = ((Number) existing.get(key)).longValue();
                     long there = item.getLong("v");
@@ -183,6 +211,29 @@ final class BackupExtras {
             if (seen.add(CodLedger.digits(row.optString("waybill")))) out.add(row);
         }
         return new JSONArray(out).toString();
+    }
+
+    /** Adds the backup's inspection days this phone lacks; everything already here stays as it is. */
+    static String joinInspection(String here, String there) throws JSONException {
+        var mine = here == null || here.trim().isEmpty() ? new JSONObject() : new JSONObject(here);
+        var theirs = new JSONObject(there);
+        var records = mine.optJSONObject("records");
+        if (records == null) mine.put("records", records = new JSONObject());
+        var incoming = theirs.optJSONObject("records");
+        if (incoming != null) {
+            for (Iterator<String> dates = incoming.keys(); dates.hasNext(); ) {
+                String date = dates.next();
+                if (!records.has(date)) records.put(date, incoming.get(date));
+            }
+        }
+        var profile = mine.optJSONObject("profile");
+        if ((profile == null || profile.length() == 0) && theirs.optJSONObject("profile") != null)
+            mine.put("profile", theirs.getJSONObject("profile"));
+        if (mine.optString("signatureData", "").isEmpty() && !theirs.optString("signatureData", "").isEmpty())
+            mine.put("signatureData", theirs.getString("signatureData"));
+        if (mine.optJSONObject("settings") == null && theirs.optJSONObject("settings") != null)
+            mine.put("settings", theirs.getJSONObject("settings"));
+        return mine.toString();
     }
 
     private BackupExtras() {}
