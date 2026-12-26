@@ -30,7 +30,7 @@ final class MenuTapGuard {
     private static final ArrayDeque<String> recent = new ArrayDeque<>();
     private static AccessibilityService service;
     private static View guard;
-    private static int tiles, swallowed;
+    private static int clicks, tiles, swallowed;
     private static final Runnable RELEASE = MenuTapGuard::release;
 
     static void onEvent(AccessibilityService owner, AccessibilityEvent event, boolean on) {
@@ -41,8 +41,10 @@ final class MenuTapGuard {
             return;
         }
         if (type != AccessibilityEvent.TYPE_VIEW_CLICKED || !on) return;
+        clicks++;
         String label = label(event);
-        if (!TILES.contains(label)) return;
+        if (!TILES.contains(label)) label = tileInside(event);
+        if (label == null) return;
         service = owner;
         tiles++;
         remember(label);
@@ -51,7 +53,7 @@ final class MenuTapGuard {
 
     /** For the switch's status line: counts and the last tiles seen, no customer data. */
     static String status() {
-        var out = new StringBuilder("메뉴 눌림 ").append(tiles).append("번 · 두 번째 터치 막음 ").append(swallowed).append("번");
+        var out = new StringBuilder("스마일 마스터 누름 ").append(clicks).append("번 · 메뉴 눌림 ").append(tiles).append("번 · 두 번째 터치 막음 ").append(swallowed).append("번");
         if (!recent.isEmpty()) out.append(" · 최근 ").append(String.join(", ", recent));
         return out.toString();
     }
@@ -100,6 +102,35 @@ final class MenuTapGuard {
         for (CharSequence part : event.getText()) if (part != null) out.append(part);
         if (out.length() == 0 && event.getContentDescription() != null) out.append(event.getContentDescription());
         return out.toString().trim().replaceAll("\\s+", " ");
+    }
+
+    /** A page button reports no text itself; its tile name sits in a child (the button's text span). */
+    private static String tileInside(AccessibilityEvent event) {
+        android.view.accessibility.AccessibilityNodeInfo source;
+        try { source = event.getSource(); } catch (RuntimeException gone) { return null; }
+        if (source == null) return null;
+        var whole = new StringBuilder();
+        String found = find(source, whole, 0, new int[1]);
+        if (found != null) return found;
+        String joined = whole.toString().trim().replaceAll("\\s+", " ");
+        return TILES.contains(joined) ? joined : null;
+    }
+
+    private static String find(android.view.accessibility.AccessibilityNodeInfo node, StringBuilder whole, int depth, int[] seen) {
+        if (node == null || depth > 4 || seen[0]++ > 30) return null;
+        CharSequence text = node.getText(), said = node.getContentDescription();
+        for (CharSequence value : new CharSequence[]{text, said}) {
+            if (value == null) continue;
+            String clean = value.toString().trim().replaceAll("\\s+", " ");
+            if (TILES.contains(clean)) return clean;
+            if (!clean.isEmpty()) whole.append(clean).append(' ');
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            String found;
+            try { found = find(node.getChild(i), whole, depth + 1, seen); } catch (RuntimeException gone) { continue; }
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static void remember(String label) {
