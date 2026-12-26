@@ -21,6 +21,9 @@ final class UpdateNotice {
     private static final int NOTICE = 4177;
     private static final String SHOWN_TAG = "updateNoticeTag", SHOWN_AT = "updateNoticeAt";
     private static final long DAY = 86_400_000L;
+    /** Staging builds wait minutes, not a day, so the notice can be tried on a phone. */
+    private static final boolean QUICK = "parser-staging".equals(BuildConfig.PARSER_RULES_REF);
+    private static final long QUIET = QUICK ? 120_000L : DAY - 3_600_000L;
 
     static void schedule(Context context) {
         if (BuildConfig.UPDATE_REPOSITORY.isEmpty()) return;
@@ -30,7 +33,7 @@ final class UpdateNotice {
             // A first look soon after install, reboot or app start; the daily check follows.
             if (scheduler.getPendingJob(SOON) == null)
                 scheduler.schedule(new JobInfo.Builder(SOON, new ComponentName(context, MaintenanceJob.class))
-                        .setMinimumLatency(60_000L).setOverrideDeadline(6 * 3_600_000L)
+                        .setMinimumLatency(QUICK ? 15_000L : 60_000L).setOverrideDeadline(QUICK ? 300_000L : 6 * 3_600_000L)
                         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
             if (scheduler.getPendingJob(JOB) != null) return;
             scheduler.schedule(new JobInfo.Builder(JOB, new ComponentName(context, MaintenanceJob.class))
@@ -47,7 +50,7 @@ final class UpdateNotice {
         if (found == null) return;
         var prefs = AddonState.preferences(context);
         long now = System.currentTimeMillis();
-        if (found[0].equals(prefs.getString(SHOWN_TAG, "")) && now - prefs.getLong(SHOWN_AT, 0) < DAY - 3_600_000L) return;
+        if (found[0].equals(prefs.getString(SHOWN_TAG, "")) && now - prefs.getLong(SHOWN_AT, 0) < QUIET) return;
         var manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "업데이트 알림",
