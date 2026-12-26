@@ -51,6 +51,18 @@ final class GitHubUpdates {
     }
 
     private void check() {
+        String[] found = latest();
+        if (found == null) return;
+        handler.post(() -> {
+            availableVersion = found[0];
+            availableAsset = found[1];
+            if (active && !activity.isFinishing() && downloadId() < 0) offerUpdate();
+        });
+    }
+
+    /** The newer published release and its asset name, or null (none, offline or not newer). */
+    static String[] latest() {
+        if (REPO.isEmpty()) return null;
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL("https://api.github.com/repos/" + REPO + "/releases/latest").openConnection();
@@ -59,34 +71,28 @@ final class GitHubUpdates {
             connection.setRequestProperty("User-Agent", "SMBiseo");
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(5000);
-            if (connection.getResponseCode() != 200) return;
+            if (connection.getResponseCode() != 200) return null;
             JSONObject release;
             try (var input = connection.getInputStream(); var data = new ByteArrayOutputStream()) {
                 byte[] chunk = new byte[4096];
                 int count;
                 while ((count = input.read(chunk)) != -1) {
-                    if (data.size() + count > 262144) return;
+                    if (data.size() + count > 262144) return null;
                     data.write(chunk, 0, count);
                 }
                 release = new JSONObject(new String(data.toByteArray(), StandardCharsets.UTF_8));
             }
             String tag = release.optString("tag_name");
             if (release.optBoolean("draft") || release.optBoolean("prerelease")
-                    || !isNewer(tag, BuildConfig.VERSION_NAME)) return;
+                    || !isNewer(tag, BuildConfig.VERSION_NAME)) return null;
             JSONArray assets = release.optJSONArray("assets");
-            if (assets == null) return;
+            if (assets == null) return null;
             for (String filename : new String[]{ASSET, LEGACY_ASSET}) {
                 for (int i = 0; i < assets.length(); i++) {
                     JSONObject asset = assets.optJSONObject(i);
                     if (asset != null && filename.equals(asset.optString("name"))
-                            && downloadUrl(tag, filename).equals(asset.optString("browser_download_url"))) {
-                        handler.post(() -> {
-                            availableVersion = tag;
-                            availableAsset = filename;
-                            if (active && !activity.isFinishing() && downloadId() < 0) offerUpdate();
-                        });
-                        return;
-                    }
+                            && downloadUrl(tag, filename).equals(asset.optString("browser_download_url")))
+                        return new String[]{tag, filename};
                 }
             }
         } catch (Exception unavailable) {
@@ -94,6 +100,7 @@ final class GitHubUpdates {
         } finally {
             if (connection != null) connection.disconnect();
         }
+        return null;
     }
 
     static boolean isNewer(String tag, String installed) {
@@ -108,7 +115,7 @@ final class GitHubUpdates {
         return false;
     }
 
-    private String downloadUrl(String tag, String filename) {
+    private static String downloadUrl(String tag, String filename) {
         return "https://github.com/" + REPO + "/releases/download/" + tag + "/" + filename;
     }
 
@@ -116,6 +123,7 @@ final class GitHubUpdates {
         String tag = availableVersion;
         String filename = availableAsset;
         availableVersion = null;
+        UpdateNotice.markShown(activity, tag);
         new AlertDialog.Builder(activity).setTitle(activity.getString(R.string.app_name) + " 새 버전 " + tag)
                 .setIcon(R.drawable.ic_brand_badge)
                 .setMessage("GitHub에서 업데이트를 내려받고 설치를 확인하세요.")

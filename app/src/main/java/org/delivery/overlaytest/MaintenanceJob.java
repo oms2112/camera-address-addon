@@ -29,6 +29,14 @@ public final class MaintenanceJob extends JobService {
             new Handler(Looper.getMainLooper()).post(() -> ServiceRecovery.check(this));
             return false;
         }
+        if (params.getJobId() == UpdateNotice.JOB || params.getJobId() == UpdateNotice.SOON) {
+            new Thread(() -> {
+                try { UpdateNotice.check(this); }
+                catch (RuntimeException ignored) { }
+                jobFinished(params, false);
+            }, "update-notice").start();
+            return true;
+        }
         if (params.getJobId() == PickupBatchHistory.JOB) {
             new Thread(() -> {
                 boolean retry = false;

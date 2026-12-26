@@ -70,6 +70,7 @@ public final class MainActivity extends Activity {
         if (state == null) getWindow().getDecorView().post(this::requestBatteryExemption);
         ui = new DashboardUi(this);
         PickupPhotoActivity.cleanStale(this);
+        UpdateNotice.schedule(this);
         settings = AddonState.preferences(this);
 
         ScrollView scroll = new ScrollView(this);

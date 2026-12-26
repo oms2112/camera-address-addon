@@ -13,6 +13,7 @@ public final class MaintenanceReceiver extends BroadcastReceiver {
             CodReminder.schedule(context);
             InspectionReminders.reschedule(context);
             FontBlockVpnService.restore(context);
+            UpdateNotice.schedule(context);
             InspectionWidget.updateAll(context);
         }
     }
