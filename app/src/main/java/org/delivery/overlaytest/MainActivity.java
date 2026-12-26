@@ -32,6 +32,7 @@ public final class MainActivity extends Activity {
     private static final int ACTIVE_MINT = 0xFF6EE7B7;
     private static final int BACKUP_SETTINGS = 4202, FONT_BLOCK_CONSENT = 4203;
     private Switch fontBlock;
+    private TextView fontBlockStatus;
     private android.widget.CompoundButton.OnCheckedChangeListener fontBlockListener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences settings;
@@ -335,6 +336,8 @@ public final class MainActivity extends Activity {
         };
         fontBlock.setOnCheckedChangeListener(fontBlockListener);
         place(options, fontBlock, 4);
+        fontBlockStatus = label(FontBlockVpnService.status(), 13, ui.muted, false);
+        place(options, fontBlockStatus, 2);
         place(options, label("인터넷이 느릴 때 스마일 마스터 사진촬영·서명 화면이 늦게 뜨는 원인인 구글 글꼴 내려받기를 막아요. "
                 + "스마일 마스터에만 적용되고, 다른 앱의 인터넷은 그대로예요.", 13, ui.muted, false), 2);
         place(options, label("휴대폰 위에 VPN 표시가 떠요. Tailscale 같은 다른 VPN과는 함께 쓸 수 없어요.", 13, ui.muted, false), 2);
@@ -1049,6 +1052,7 @@ public final class MainActivity extends Activity {
         if (DeliveryService.current != null) DeliveryService.current.syncEnabled();
         // Another VPN may have taken over since; the service turned the switch off then.
         setFontBlockChecked(settings.getBoolean(FontBlockVpnService.ENABLED, false));
+        if (fontBlockStatus != null) fontBlockStatus.setText(FontBlockVpnService.status());
         ServiceRecovery.opened(this);
         MaintenanceJob.syncBackup(this);
         handler.post(refresh);

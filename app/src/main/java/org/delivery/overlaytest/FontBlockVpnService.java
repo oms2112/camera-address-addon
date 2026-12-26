@@ -26,13 +26,26 @@ public final class FontBlockVpnService extends VpnService {
     static final String ENABLED = "font_block_enabled";
     private static final String STOP = "org.delivery.overlaytest.FONT_BLOCK_STOP";
     private static final String ADDRESS = "10.111.222.1", DNS = "10.111.222.2";
-    private static final String[] UPSTREAM = {"1.1.1.1", "8.8.8.8"};
+    private static final String[] UPSTREAM = {"1.1.1.1", "8.8.8.8", "9.9.9.9"};
+    /** With this many lookups unanswered in a row the block turns itself off so Smile Master keeps working. */
+    private static final int GIVE_UP = 6;
     private static volatile boolean running;
+    private static final java.util.concurrent.atomic.AtomicInteger queries = new java.util.concurrent.atomic.AtomicInteger(),
+            blocked = new java.util.concurrent.atomic.AtomicInteger(), answered = new java.util.concurrent.atomic.AtomicInteger(),
+            failed = new java.util.concurrent.atomic.AtomicInteger(), failedInRow = new java.util.concurrent.atomic.AtomicInteger();
+    private static volatile String stopReason = "";
     private ParcelFileDescriptor tun;
     private Thread reader;
     private ExecutorService lookups;
 
     static boolean running() { return running; }
+
+    /** Counts since the block last started, for the switch's status line. No names are kept. */
+    static String status() {
+        if (!running) return stopReason.isEmpty() ? "꺼짐" : "꺼짐 · " + stopReason;
+        return "작동 중 · 조회 " + queries.get() + " · 차단 " + blocked.get() + " · 응답 " + answered.get()
+                + " · 실패 " + failed.get();
+    }
 
     static void start(Context context) {
         context.startService(new Intent(context, FontBlockVpnService.class));
@@ -85,8 +98,13 @@ public final class FontBlockVpnService extends VpnService {
             return false;
         }
         running = true;
-        lookups = new ThreadPoolExecutor(0, 6, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64),
+        stopReason = "";
+        queries.set(0); blocked.set(0); answered.set(0); failed.set(0); failedInRow.set(0);
+        // Six real workers: a core size of 0 would run every lookup one at a time behind slow ones.
+        var pool = new ThreadPoolExecutor(6, 6, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(128),
                 new ThreadPoolExecutor.DiscardPolicy());
+        pool.allowCoreThreadTimeOut(true);
+        lookups = pool;
         var descriptor = tun;
         reader = new Thread(() -> loop(descriptor), "font-block-dns");
         reader.start();
@@ -100,18 +118,36 @@ public final class FontBlockVpnService extends VpnService {
             while (!Thread.currentThread().isInterrupted()) {
                 int length = in.read(buffer);
                 if (length <= 0) continue;
-                var query = FontBlockDns.parse(buffer, length);
-                if (query == null) continue;
-                if (FontBlockDns.blocked(query.name())) {
-                    byte[] refused = FontBlockDns.nxdomain(query.dns());
-                    write(out, FontBlockDns.reply(query, refused, refused.length));
-                    continue;
+                try {
+                    var query = FontBlockDns.parse(buffer, length);
+                    if (query == null) continue;
+                    queries.incrementAndGet();
+                    if (FontBlockDns.blocked(query.name())) {
+                        blocked.incrementAndGet();
+                        byte[] refused = FontBlockDns.nxdomain(query.dns());
+                        write(out, FontBlockDns.reply(query, refused, refused.length));
+                        continue;
+                    }
+                    lookups.execute(() -> forward(out, query));
+                } catch (RuntimeException oddPacket) {
+                    // One unreadable packet must never stop every lookup.
                 }
-                lookups.execute(() -> forward(out, query));
             }
-        } catch (IOException | RuntimeException ignored) {
+        } catch (IOException | RuntimeException closed) {
             // The interface closed: switch turned off, consent revoked or another VPN took over.
         }
+        // If the reader stops while the VPN is still up, Smile Master would lose all lookups: give up.
+        if (running && descriptor == tun) giveUp("조회 처리가 멈춤");
+    }
+
+    private void giveUp(String reason) {
+        stopReason = reason;
+        AddonState.preferences(this).edit().putBoolean(ENABLED, false).apply();
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            close();
+            stopSelf();
+            android.widget.Toast.makeText(this, "구글 글꼴 차단을 껐어요 · " + reason, android.widget.Toast.LENGTH_LONG).show();
+        });
     }
 
     private void write(FileOutputStream out, byte[] packet) {
@@ -121,6 +157,17 @@ public final class FontBlockVpnService extends VpnService {
     }
 
     private void forward(FileOutputStream out, FontBlockDns.Query query) {
+        // First the phone's own resolver on the real network (the carrier or Wi-Fi DNS, or 개인 DNS),
+        // the same one Smile Master used before; public resolvers only when that fails.
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            byte[] system = systemLookup(query.dns());
+            if (system != null && FontBlockDns.answers(query.dns(), system, system.length)) {
+                write(out, FontBlockDns.reply(query, system, system.length));
+                answered.incrementAndGet();
+                failedInRow.set(0);
+                return;
+            }
+        }
         for (String server : UPSTREAM) {
             try (var socket = new DatagramSocket()) {
                 if (!protect(socket)) return;
@@ -131,16 +178,45 @@ public final class FontBlockVpnService extends VpnService {
                 socket.receive(packet);
                 if (!FontBlockDns.answers(query.dns(), answer, packet.getLength())) continue;
                 write(out, FontBlockDns.reply(query, answer, packet.getLength()));
+                answered.incrementAndGet();
+                failedInRow.set(0);
                 return;
             } catch (IOException | RuntimeException ignored) {
-                // Try the next resolver; with none the app's own retry handles it.
+                // Try the next resolver.
             }
+        }
+        failed.incrementAndGet();
+        if (failedInRow.incrementAndGet() >= GIVE_UP && running) giveUp("인터넷 주소 조회에 연속 실패");
+    }
+
+    @android.annotation.TargetApi(29)
+    private byte[] systemLookup(byte[] dns) {
+        try {
+            var connectivity = getSystemService(android.net.ConnectivityManager.class);
+            var network = connectivity == null ? null : connectivity.getActiveNetwork();
+            if (network == null) return null;
+            var done = new java.util.concurrent.CountDownLatch(1);
+            var result = new java.util.concurrent.atomic.AtomicReference<byte[]>();
+            var cancel = new android.os.CancellationSignal();
+            android.net.DnsResolver.getInstance().rawQuery(network, dns, android.net.DnsResolver.FLAG_EMPTY,
+                    Runnable::run, cancel, new android.net.DnsResolver.Callback<byte[]>() {
+                        @Override public void onAnswer(byte[] answer, int rcode) { result.set(answer); done.countDown(); }
+                        @Override public void onError(android.net.DnsResolver.DnsException error) { done.countDown(); }
+                    });
+            if (!done.await(3, TimeUnit.SECONDS)) cancel.cancel();
+            return result.get();
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (RuntimeException unavailable) {
+            return null;
         }
     }
 
     @Override public void onRevoke() {
         // Another VPN (for example Tailscale) took over, or the driver revoked consent in settings.
         AddonState.preferences(this).edit().putBoolean(ENABLED, false).apply();
+        stopReason = "다른 VPN이 켜짐";
         close();
         stopSelf();
     }
