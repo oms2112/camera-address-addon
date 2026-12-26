@@ -35,6 +35,8 @@ public final class FontBlockVpnService extends VpnService {
             failed = new java.util.concurrent.atomic.AtomicInteger(), failedInRow = new java.util.concurrent.atomic.AtomicInteger();
     private static volatile String stopReason = "";
     private static final java.util.concurrent.atomic.AtomicInteger cached = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger bySystem = new java.util.concurrent.atomic.AtomicInteger(),
+            byPublic = new java.util.concurrent.atomic.AtomicInteger();
     private static final java.util.concurrent.atomic.AtomicLong waitedMillis = new java.util.concurrent.atomic.AtomicLong();
     private final FontBlockDns.Cache cache = new FontBlockDns.Cache();
     private ParcelFileDescriptor tun;
@@ -49,7 +51,7 @@ public final class FontBlockVpnService extends VpnService {
         int asked = answered.get();
         return "작동 중 · 조회 " + queries.get() + " · 차단 " + blocked.get() + " · 기억 " + cached.get()
                 + " · 응답 " + asked + (asked > 0 ? " (평균 " + waitedMillis.get() / asked + "ms)" : "")
-                + " · 실패 " + failed.get();
+                + " · 실패 " + failed.get() + "\n먼저 답한 곳 · 휴대폰 DNS " + bySystem.get() + " · 공용 DNS " + byPublic.get();
     }
 
     static void start(Context context) {
@@ -104,7 +106,7 @@ public final class FontBlockVpnService extends VpnService {
         }
         running = true;
         stopReason = "";
-        queries.set(0); blocked.set(0); answered.set(0); failed.set(0); failedInRow.set(0); cached.set(0); waitedMillis.set(0);
+        queries.set(0); blocked.set(0); answered.set(0); failed.set(0); failedInRow.set(0); cached.set(0); waitedMillis.set(0); bySystem.set(0); byPublic.set(0);
         // Six real workers: a core size of 0 would run every lookup one at a time behind slow ones.
         var pool = new ThreadPoolExecutor(6, 6, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(128),
                 new ThreadPoolExecutor.DiscardPolicy());
@@ -183,51 +185,81 @@ public final class FontBlockVpnService extends VpnService {
     }
 
     /** The answer from the phone's resolver, else a public one; null when none answered. */
+    /**
+     * Asks the phone's own resolver on the real network and the public resolvers at the same time and
+     * takes the first answer, so one slow or silent path never makes Smile Master wait for its timeout.
+     */
     private byte[] lookup(byte[] dns) {
-        // First the phone's own resolver on the real network (the carrier or Wi-Fi DNS, or 개인 DNS),
-        // the same one Smile Master used before; public resolvers only when that fails.
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            byte[] system = systemLookup(dns);
-            if (system != null && FontBlockDns.answers(dns, system, system.length)) return system;
-        }
-        for (String server : UPSTREAM) {
-            try (var socket = new DatagramSocket()) {
-                if (!protect(socket)) return null;
-                socket.setSoTimeout(2_500);
-                socket.send(new DatagramPacket(dns, dns.length, InetAddress.getByName(server), 53));
-                byte[] answer = new byte[4_096];
-                var packet = new DatagramPacket(answer, answer.length);
-                socket.receive(packet);
-                if (FontBlockDns.answers(dns, answer, packet.getLength()))
-                    return java.util.Arrays.copyOf(answer, packet.getLength());
-            } catch (IOException | RuntimeException ignored) {
-                // Try the next resolver.
+        var result = new java.util.concurrent.atomic.AtomicReference<byte[]>();
+        var won = new java.util.concurrent.atomic.AtomicReference<String>();
+        var cancel = new android.os.CancellationSignal();
+        if (android.os.Build.VERSION.SDK_INT >= 29) systemLookup(dns, result, won, cancel);
+        long deadline = android.os.SystemClock.elapsedRealtime() + 3_000;
+        try (var socket = new DatagramSocket()) {
+            if (protect(socket)) {
+                for (String server : UPSTREAM) {
+                    try { socket.send(new DatagramPacket(dns, dns.length, InetAddress.getByName(server), 53)); }
+                    catch (IOException | RuntimeException ignored) { }
+                }
+            }
+            byte[] answer = new byte[4_096];
+            var packet = new DatagramPacket(answer, answer.length);
+            socket.setSoTimeout(30);
+            while (result.get() == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                try {
+                    socket.receive(packet);
+                    if (FontBlockDns.answers(dns, answer, packet.getLength())
+                            && result.compareAndSet(null, java.util.Arrays.copyOf(answer, packet.getLength())))
+                        won.set("public");
+                } catch (java.net.SocketTimeoutException waiting) {
+                    // Check whether the phone's resolver answered meanwhile.
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Fall back to waiting for the phone's resolver alone.
+            while (result.get() == null && android.os.SystemClock.elapsedRealtime() < deadline) {
+                try { Thread.sleep(30); } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); break; }
             }
         }
+        if (result.get() == null) cancel.cancel();
+        if ("system".equals(won.get())) bySystem.incrementAndGet();
+        else if ("public".equals(won.get())) byPublic.incrementAndGet();
+        return result.get();
+    }
+
+    /** The real network this app uses (Smile Master's VPN is not it), never a VPN. */
+    private android.net.Network underlying() {
+        var connectivity = getSystemService(android.net.ConnectivityManager.class);
+        if (connectivity == null) return null;
+        var active = connectivity.getActiveNetwork();
+        if (usable(connectivity, active)) return active;
+        for (var network : connectivity.getAllNetworks()) if (usable(connectivity, network)) return network;
         return null;
     }
 
+    private static boolean usable(android.net.ConnectivityManager connectivity, android.net.Network network) {
+        if (network == null) return false;
+        var caps = connectivity.getNetworkCapabilities(network);
+        return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN);
+    }
+
     @android.annotation.TargetApi(29)
-    private byte[] systemLookup(byte[] dns) {
+    private void systemLookup(byte[] dns, java.util.concurrent.atomic.AtomicReference<byte[]> result,
+                              java.util.concurrent.atomic.AtomicReference<String> won, android.os.CancellationSignal cancel) {
         try {
-            var connectivity = getSystemService(android.net.ConnectivityManager.class);
-            var network = connectivity == null ? null : connectivity.getActiveNetwork();
-            if (network == null) return null;
-            var done = new java.util.concurrent.CountDownLatch(1);
-            var result = new java.util.concurrent.atomic.AtomicReference<byte[]>();
-            var cancel = new android.os.CancellationSignal();
+            var network = underlying();
+            if (network == null) return;
             android.net.DnsResolver.getInstance().rawQuery(network, dns, android.net.DnsResolver.FLAG_EMPTY,
                     Runnable::run, cancel, new android.net.DnsResolver.Callback<byte[]>() {
-                        @Override public void onAnswer(byte[] answer, int rcode) { result.set(answer); done.countDown(); }
-                        @Override public void onError(android.net.DnsResolver.DnsException error) { done.countDown(); }
+                        @Override public void onAnswer(byte[] answer, int rcode) {
+                            if (answer != null && FontBlockDns.answers(dns, answer, answer.length)
+                                    && result.compareAndSet(null, answer)) won.set("system");
+                        }
+                        @Override public void onError(android.net.DnsResolver.DnsException error) { }
                     });
-            if (!done.await(3, TimeUnit.SECONDS)) cancel.cancel();
-            return result.get();
-        } catch (InterruptedException stopped) {
-            Thread.currentThread().interrupt();
-            return null;
         } catch (RuntimeException unavailable) {
-            return null;
+            // The public resolvers still run.
         }
     }
 
