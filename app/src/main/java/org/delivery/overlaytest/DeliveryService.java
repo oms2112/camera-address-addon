@@ -330,6 +330,7 @@ public final class DeliveryService extends AccessibilityService {
         boolean cameraEvent = owner != null && SAMSUNG_CAMERA.contentEquals(owner);
         if (malpsEvent && PickupCompletionProbe.ENABLED) PickupCompletionProbe.onEvent(this, event);
         if (malpsEvent && LoadingProbe.ENABLED) LoadingProbe.onEvent(this, event);
+        if (malpsEvent) LoadingGuard.onEvent(this, event, enabled && settings != null && settings.getBoolean(LoadingGuard.ENABLED, false));
         if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) pickupTally().onEvent(event);
         if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) codTrack().onEvent(event);
         if (enabled && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED

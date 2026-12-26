@@ -86,6 +86,10 @@ final class LoadingProbe {
                     .append(window.isActive() ? "*" : "").append(' ')
                     .append(root.getClassName() == null ? "?" : shortName(root.getClassName()))
                     .append(' ').append(box.width()).append('×').append(box.height());
+            int[] counts = new int[3];
+            LoadingGuard.count(root, counts);
+            out.append(" (칸 ").append(counts[0] > 20 ? "20+" : String.valueOf(counts[0])).append(" · 글자 ").append(counts[1])
+                    .append(" · 누름 ").append(counts[2]).append(')');
         }
         String now = out.length() == 0 ? "스마일 마스터 창 없음" : out.toString();
         if (now.equals(lastWindows)) return;
@@ -103,6 +107,7 @@ final class LoadingProbe {
         out.append("\n\n오래 걸린 로딩 ").append(episodes.size()).append("건 (1.5초 이상, 최근 순)");
         if (episodes.isEmpty()) out.append("\n아직 없음 · 스마일 마스터에서 로딩이 길게 뜬 뒤 다시 복사해 주세요.");
         for (String episode : episodes) out.append("\n\n").append(episode);
+        out.append("\n\n").append(LoadingGuard.report());
         out.append("\n\n창 변화 기록 (최근 ").append(timeline.size()).append("건)");
         for (String line : timeline) out.append('\n').append(line);
         out.append("\n\n최근 주소 조회 (마지막 40건)\n").append(FontBlockVpnService.recentLookups(40, -1, -1));
