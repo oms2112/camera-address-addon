@@ -39,6 +39,47 @@ public final class FontBlockVpnService extends VpnService {
             byPublic = new java.util.concurrent.atomic.AtomicInteger();
     private static final java.util.concurrent.atomic.AtomicLong waitedMillis = new java.util.concurrent.atomic.AtomicLong();
     private final FontBlockDns.Cache cache = new FontBlockDns.Cache();
+
+    /** One lookup for the loading diagnostic: host name and timing only. */
+    private static final class Lookup {
+        final long at = android.os.SystemClock.elapsedRealtime();
+        final String name;
+        volatile String outcome = "대기 중";
+        volatile long millis = -1;
+        Lookup(String name) { this.name = name; }
+    }
+    private static final java.util.ArrayDeque<Lookup> lookupLog = new java.util.ArrayDeque<>();
+
+    private static Lookup logLookup(String name, String outcome) {
+        var lookup = new Lookup(name.toLowerCase(java.util.Locale.ROOT));
+        if (outcome != null) { lookup.outcome = outcome; lookup.millis = 0; }
+        synchronized (lookupLog) {
+            lookupLog.addLast(lookup);
+            while (lookupLog.size() > 300) lookupLog.removeFirst();
+        }
+        return lookup;
+    }
+
+    /** Lookups started between from and to (elapsedRealtime; -1 for no bound), newest last. */
+    static String recentLookups(int limit, long from, long to) {
+        var picked = new java.util.ArrayList<Lookup>();
+        synchronized (lookupLog) {
+            for (var lookup : lookupLog)
+                if ((from < 0 || lookup.at >= from) && (to < 0 || lookup.at <= to)) picked.add(lookup);
+        }
+        if (picked.isEmpty()) return "  (없음)";
+        var out = new StringBuilder();
+        long base = from >= 0 ? from + 2_000 : picked.get(0).at;
+        int skip = Math.max(0, picked.size() - limit);
+        if (skip > 0) out.append("  … 앞의 ").append(skip).append("건 생략\n");
+        for (int i = skip; i < picked.size(); i++) {
+            var lookup = picked.get(i);
+            out.append(String.format(java.util.Locale.KOREA, "  %+.1f초 %s · %s", (lookup.at - base) / 1000.0, lookup.name,
+                    lookup.outcome)).append(lookup.millis > 0 ? " " + lookup.millis + "ms" : "");
+            if (i < picked.size() - 1) out.append('\n');
+        }
+        return out.toString();
+    }
     private ParcelFileDescriptor tun;
     private Thread reader;
     private ExecutorService lookups;
@@ -131,6 +172,7 @@ public final class FontBlockVpnService extends VpnService {
                     queries.incrementAndGet();
                     if (FontBlockDns.blocked(query.name())) {
                         blocked.incrementAndGet();
+                        logLookup(query.name(), "차단");
                         byte[] refused = FontBlockDns.nxdomain(query.dns());
                         write(out, FontBlockDns.reply(query, refused, refused.length));
                         continue;
@@ -138,6 +180,7 @@ public final class FontBlockVpnService extends VpnService {
                     byte[] remembered = cache.get(query.dns(), System.currentTimeMillis());
                     if (remembered != null) {
                         cached.incrementAndGet();
+                        logLookup(query.name(), "기억");
                         write(out, FontBlockDns.reply(query, remembered, remembered.length));
                         continue;
                     }
@@ -171,7 +214,10 @@ public final class FontBlockVpnService extends VpnService {
 
     private void forward(FileOutputStream out, FontBlockDns.Query query) {
         long started = android.os.SystemClock.elapsedRealtime();
+        var logged = logLookup(query.name(), null);
         byte[] answer = lookup(query.dns());
+        logged.millis = android.os.SystemClock.elapsedRealtime() - started;
+        logged.outcome = answer == null ? "실패" : (answer.length > 3 && (answer[3] & 0x0F) == 3) ? "없는 주소" : "응답";
         if (answer == null) {
             failed.incrementAndGet();
             if (failedInRow.incrementAndGet() >= GIVE_UP && running) giveUp("인터넷 주소 조회에 연속 실패");

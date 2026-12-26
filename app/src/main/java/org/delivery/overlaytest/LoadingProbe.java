@@ -1,0 +1,206 @@
+package org.delivery.overlaytest;
+
+import android.accessibilityservice.AccessibilityService;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Staging-only, read-only recorder for Smile Master's long loading spinners. It never acts on a node.
+ * Per spinner it keeps the window shape (class names and counts), whether the page behind already
+ * showed content, how long it lasted, and the names Smile Master looked up meanwhile (from the font
+ * block). Node text is never kept except a fixed list of screen labels.
+ */
+final class LoadingProbe {
+    static final boolean ENABLED = "parser-staging".equals(BuildConfig.PARSER_RULES_REF);
+    private static final String[] LABELS = {"배송완료", "배달완료", "집하완료", "집하", "사진촬영", "서명", "인수자", "전송"};
+    private static final long POLL_MS = 400, KEEP_MS = 1_500;
+    private static final int EPISODES = 8, NODES = 2_500;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final ArrayDeque<String> episodes = new ArrayDeque<>();
+    private static AccessibilityService service;
+    private static String activity = "";
+    private static final Runnable CHECK = LoadingProbe::check;
+    private static long lastContentCheck;
+
+    // The spinner being watched.
+    private static long started = -1, contentAt = -1, wallStarted;
+    private static String shape, labels, startActivity;
+    private static int contentPeak;
+
+    static void onEvent(AccessibilityService owner, AccessibilityEvent event) {
+        if (!ENABLED) return;
+        service = owner;
+        int type = event.getEventType();
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getClassName() != null)
+            activity = shortName(event.getClassName());
+        if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            // Page changes come in bursts; one look a second is enough to catch a page's own loader.
+            long now = SystemClock.elapsedRealtime();
+            if (started >= 0 || now - lastContentCheck < 1_000) return;
+            lastContentCheck = now;
+        }
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (started < 0) {
+                MAIN.removeCallbacks(CHECK);
+                MAIN.postDelayed(CHECK, 150);
+            }
+        }
+    }
+
+    static String report() {
+        var out = new StringBuilder("스마일 마스터 로딩 진단 · ").append(BuildConfig.VERSION_NAME).append(' ');
+        String sha = BuildConfig.SOURCE_COMMIT;
+        out.append(sha.matches("[0-9a-f]{40}") ? sha.substring(0, 7) : "미확인");
+        out.append("\n이름·주소·전화번호·송장번호는 기록하지 않습니다. 화면 구조와 인터넷 주소 이름만 남깁니다.");
+        out.append("\n글꼴 차단 ").append(FontBlockVpnService.running() ? "켜짐 (주소 조회 기록 있음)" : "꺼짐 (주소 조회 기록 없음)");
+        if (started >= 0) out.append("\n\n지금 로딩 중 · ").append((SystemClock.elapsedRealtime() - started) / 100 / 10.0).append("초째");
+        out.append("\n\n오래 걸린 로딩 ").append(episodes.size()).append("건 (1.5초 이상, 최근 순)");
+        if (episodes.isEmpty()) out.append("\n아직 없음 · 스마일 마스터에서 로딩이 길게 뜬 뒤 다시 복사해 주세요.");
+        for (String episode : episodes) out.append("\n\n").append(episode);
+        out.append("\n\n최근 주소 조회 (마지막 40건)\n").append(FontBlockVpnService.recentLookups(40, -1, -1));
+        return out.toString();
+    }
+
+    private static void check() {
+        var owner = service;
+        if (owner == null) return;
+        List<AccessibilityWindowInfo> windows;
+        try { windows = owner.getWindows(); } catch (RuntimeException unavailable) { return; }
+        var scan = new Scan();
+        int appWindows = 0;
+        for (var window : windows) {
+            AccessibilityNodeInfo root;
+            try { root = window.getRoot(); } catch (RuntimeException gone) { continue; }
+            if (root == null) continue;
+            CharSequence pkg = root.getPackageName();
+            if (pkg == null || !DeliveryService.MALPS.contentEquals(pkg)) continue;
+            appWindows++;
+            scan.windows.append(appWindows > 1 ? " / " : "").append(windowType(window.getType()))
+                    .append(window.isActive() ? "*" : "");
+            walk(root, scan, 0);
+        }
+        long now = SystemClock.elapsedRealtime();
+        boolean loading = scan.spinners > 0;
+        if (loading && started < 0) {
+            started = now;
+            wallStarted = System.currentTimeMillis();
+            contentAt = scan.webText > 0 ? now : -1;
+            contentPeak = scan.webText;
+            startActivity = activity;
+            shape = "창 " + appWindows + "개 (" + scan.windows + ") · 로딩 표시 " + scan.spinners + "개 ("
+                    + scan.spinnerShape + ") · 웹화면 " + scan.webViews + "개";
+            labels = scan.labels.toString().trim();
+        } else if (loading && now - started > 60_000) {
+            // A bar that never goes away is part of the screen, not a loader: record it once and stop watching.
+            finish(now, scan);
+        } else if (loading) {
+            if (scan.webText > contentPeak) contentPeak = scan.webText;
+            if (contentAt < 0 && scan.webText > 0) contentAt = now;
+            if (labels.isEmpty()) labels = scan.labels.toString().trim();
+        } else if (started >= 0) {
+            finish(now, scan);
+        }
+        MAIN.removeCallbacks(CHECK);
+        if (started >= 0) MAIN.postDelayed(CHECK, POLL_MS);
+    }
+
+    private static void finish(long now, Scan after) {
+        long lasted = now - started;
+        if (lasted >= KEEP_MS) {
+            var line = new StringBuilder();
+            line.append(String.format(Locale.KOREA, "%tH:%<tM:%<tS", wallStarted)).append(" · ")
+                    .append(lasted / 100 / 10.0).append("초 · 화면 ").append(startActivity.isEmpty() ? "?" : startActivity)
+                    .append(labels.isEmpty() ? "" : " · 글자 [" + labels + "]");
+            line.append('\n').append(shape);
+            line.append("\n뒤 화면 내용: ").append(contentAt < 0 ? "로딩 중에는 안 보임"
+                    : "로딩 " + (contentAt - started) / 100 / 10.0 + "초 만에 보임 (글자 칸 최대 " + contentPeak + "개)");
+            line.append("\n끝난 뒤: 웹화면 ").append(after.webViews).append("개 · 글자 칸 ").append(after.webText)
+                    .append("개 · 화면 ").append(activity.equals(startActivity) ? "같음" : activity);
+            line.append("\n그동안 주소 조회\n").append(FontBlockVpnService.recentLookups(30, started - 2_000, now));
+            episodes.addFirst(line.toString());
+            while (episodes.size() > EPISODES) episodes.removeLast();
+        }
+        started = -1;
+        contentAt = -1;
+    }
+
+    private static final class Scan {
+        int spinners, webViews, webText, nodes;
+        final StringBuilder windows = new StringBuilder(), spinnerShape = new StringBuilder(), labels = new StringBuilder();
+    }
+
+    private static void walk(AccessibilityNodeInfo node, Scan scan, int webDepth) {
+        if (node == null || scan.nodes++ > NODES) return;
+        String cls = node.getClassName() == null ? "" : node.getClassName().toString();
+        boolean visible = node.isVisibleToUser();
+        if (visible && cls.endsWith("ProgressBar")) {
+            scan.spinners++;
+            if (scan.spinnerShape.length() < 120) {
+                var box = new Rect();
+                node.getBoundsInScreen(box);
+                AccessibilityNodeInfo parent = node.getParent();
+                scan.spinnerShape.append(scan.spinnerShape.length() > 0 ? ", " : "")
+                        .append(box.width()).append('×').append(box.height())
+                        .append(parent != null && parent.getClassName() != null ? " in " + shortName(parent.getClassName()) : "")
+                        .append(webDepth > 0 ? " (웹 안)" : "");
+            }
+        }
+        boolean web = cls.endsWith("WebView");
+        if (web) scan.webViews++;
+        int depth = web ? 1 : webDepth > 0 ? webDepth + 1 : 0;
+        if (visible && depth > 1) {
+            CharSequence text = node.getText();
+            if (text != null && text.toString().trim().length() > 0) {
+                scan.webText++;
+                String plain = text.toString().trim();
+                for (String label : LABELS)
+                    if (plain.equals(label) && scan.labels.indexOf(label) < 0 && scan.labels.length() < 60)
+                        scan.labels.append(label).append(' ');
+            }
+        }
+        // A spinner drawn inside the page (an HTML loader) shows up as a view with a fixed loading label.
+        if (visible && depth > 1) {
+            CharSequence description = node.getContentDescription();
+            String said = description == null ? (node.getText() == null ? "" : node.getText().toString()) : description.toString();
+            String lower = said.toLowerCase(Locale.ROOT);
+            if (lower.equals("loading") || lower.equals("loading...") || said.equals("로딩중") || said.equals("로딩 중")
+                    || said.equals("처리중") || said.equals("처리 중") || said.startsWith("잠시만")) {
+                scan.spinners++;
+                if (scan.spinnerShape.length() < 120)
+                    scan.spinnerShape.append(scan.spinnerShape.length() > 0 ? ", " : "").append("웹 로딩 글자");
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child;
+            try { child = node.getChild(i); } catch (RuntimeException gone) { continue; }
+            walk(child, scan, depth);
+        }
+    }
+
+    private static String windowType(int type) {
+        return switch (type) {
+            case AccessibilityWindowInfo.TYPE_APPLICATION -> "앱";
+            case AccessibilityWindowInfo.TYPE_SYSTEM -> "시스템";
+            case AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "키보드";
+            default -> "기타" + type;
+        };
+    }
+
+    private static String shortName(CharSequence name) {
+        String value = name.toString();
+        int dot = value.lastIndexOf('.');
+        return dot >= 0 ? value.substring(dot + 1) : value;
+    }
+
+    private LoadingProbe() {}
+}

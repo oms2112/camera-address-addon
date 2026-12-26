@@ -341,6 +341,20 @@ public final class MainActivity extends Activity {
         place(options, label("인터넷이 느릴 때 스마일 마스터 사진촬영·서명 화면이 늦게 뜨는 원인인 구글 글꼴 내려받기를 막아요. "
                 + "스마일 마스터에만 적용되고, 다른 앱의 인터넷은 그대로예요.", 13, ui.muted, false), 2);
         place(options, label("휴대폰 위에 VPN 표시가 떠요. Tailscale 같은 다른 VPN과는 함께 쓸 수 없어요.", 13, ui.muted, false), 2);
+        if (LoadingProbe.ENABLED) {
+            Button loadingProbe = new Button(this);
+            loadingProbe.setText("로딩 진단 복사");
+            loadingProbe.setOnClickListener(view -> {
+                var clip = android.content.ClipData.newPlainText("스마일 마스터 로딩 진단", LoadingProbe.report());
+                var metadata = new android.os.PersistableBundle();
+                metadata.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                clip.getDescription().setExtras(metadata);
+                getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+                Toast.makeText(this, "로딩 진단을 복사했어요.", Toast.LENGTH_SHORT).show();
+            });
+            ui.action(loadingProbe, ui.ink, ui.tonal, true);
+            place(options, loadingProbe, 4);
+        }
 
         divider(features);
         options = collapsibleSection(features, "주소 사진 저장", "사진 저장 · 확인 버튼 · 개인정보",
