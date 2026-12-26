@@ -16,7 +16,8 @@ import android.content.Intent;
  * that opens the main screen, where the usual update dialog appears. One notice per version per day.
  */
 final class UpdateNotice {
-    static final int JOB = 4176, SOON = 4178;
+    // 4176 belongs to PickupBatchHistory.
+    static final int JOB = 4179, SOON = 4178;
     private static final String CHANNEL = "app_update";
     private static final int NOTICE = 4177;
     private static final String SHOWN_TAG = "updateNoticeTag", SHOWN_AT = "updateNoticeAt";
@@ -35,8 +36,9 @@ final class UpdateNotice {
             if (scheduler.getPendingJob(SOON) == null) soon(context, scheduler, QUICK ? 15_000L : 60_000L);
             if (scheduler.getPendingJob(JOB) != null) return;
             scheduler.schedule(new JobInfo.Builder(JOB, new ComponentName(context, MaintenanceJob.class))
-                    .setPeriodic(DAY).setPersisted(true)
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
+                    .setPeriodic(DAY).setPersisted(true).build());
+            // No network constraint: the manifest drops ACCESS_NETWORK_STATE, without which JobScheduler
+            // refuses one. Offline, a check simply finds nothing.
         } catch (RuntimeException ignored) {
             // The main screen still checks whenever it opens.
         }
@@ -44,8 +46,7 @@ final class UpdateNotice {
 
     private static void soon(Context context, JobScheduler scheduler, long wait) {
         scheduler.schedule(new JobInfo.Builder(SOON, new ComponentName(context, MaintenanceJob.class))
-                .setMinimumLatency(wait).setOverrideDeadline(QUICK ? wait + 300_000L : 6 * 3_600_000L)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
+                .setMinimumLatency(wait).setOverrideDeadline(QUICK ? wait + 300_000L : 6 * 3_600_000L).build());
     }
 
     /** Runs off the main thread. */
