@@ -53,7 +53,7 @@ final class LoadingProbe {
             note("창 " + activity);
             long now = SystemClock.elapsedRealtime();
             if (now > watchUntil) { watchStart = now; lastStructure = ""; }
-            watchUntil = now + 20_000;
+            watchUntil = now + 60_000;
             MAIN.removeCallbacks(SAMPLE);
             MAIN.postDelayed(SAMPLE, 100);
         }
@@ -100,6 +100,11 @@ final class LoadingProbe {
             LoadingGuard.count(root, counts);
             out.append(" (칸 ").append(counts[0] > 20 ? "20+" : String.valueOf(counts[0])).append(" · 글자 ").append(counts[1])
                     .append(" · 누름 ").append(counts[2]).append(')');
+            if (box.height() < metrics(owner) * 3 / 4) {
+                var words = new StringBuilder();
+                keywords(root, words, new int[1]);
+                if (words.length() > 0) out.append(" 낱말[").append(words.toString().trim()).append(']');
+            }
         }
         String now = out.length() == 0 ? "스마일 마스터 창 없음" : out.toString();
         if (now.equals(lastWindows)) return;
@@ -139,7 +144,7 @@ final class LoadingProbe {
         lastStructure = now2;
         structure.addLast(String.format(Locale.KOREA, "  %tH:%<tM:%<tS.%<tL (+%.1f초) ", System.currentTimeMillis(),
                 (now - watchStart) / 1000.0) + now2);
-        while (structure.size() > 40) structure.removeFirst();
+        while (structure.size() > 60) structure.removeFirst();
     }
 
     private static final class Shape {
@@ -179,6 +184,26 @@ final class LoadingProbe {
         }
     }
 
+    /** Fixed words found in a dialog's text; the text itself is never kept. */
+    private static final String[] WORDS = {"위치", "GPS", "gps", "네트워크", "통신", "인터넷", "연결", "오류", "에러", "실패",
+            "재시도", "다시", "서버", "시간", "초과", "권한", "저장", "전송", "완료", "로그인", "업데이트", "버전", "확인", "취소",
+            "아니오", "종료", "데이터", "조회", "없습니다", "잠시"};
+
+    private static void keywords(AccessibilityNodeInfo node, StringBuilder words, int[] seen) {
+        if (node == null || seen[0]++ > 60) return;
+        CharSequence text = node.getText();
+        if (text != null) {
+            String value = text.toString();
+            for (String word : WORDS)
+                if (value.contains(word) && words.indexOf(word + " ") < 0) words.append(word).append(' ');
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            try { keywords(node.getChild(i), words, seen); } catch (RuntimeException gone) { }
+        }
+    }
+
+    private static int metrics(AccessibilityService owner) { return owner.getResources().getDisplayMetrics().heightPixels; }
+
     static String report() {
         var out = new StringBuilder("스마일 마스터 로딩 진단 · ").append(BuildConfig.VERSION_NAME).append(' ');
         String sha = BuildConfig.SOURCE_COMMIT;
@@ -190,7 +215,7 @@ final class LoadingProbe {
         if (episodes.isEmpty()) out.append("\n아직 없음 · 스마일 마스터에서 로딩이 길게 뜬 뒤 다시 복사해 주세요.");
         for (String episode : episodes) out.append("\n\n").append(episode);
         out.append("\n\n").append(LoadingGuard.report());
-        out.append("\n\n화면 구조 변화 (화면이 바뀐 뒤 20초 동안, 최근 ").append(structure.size()).append("건)");
+        out.append("\n\n화면 구조 변화 (화면이 바뀐 뒤 60초 동안, 최근 ").append(structure.size()).append("건)");
         for (String line : structure) out.append('\n').append(line);
         out.append("\n\n창 변화 기록 (최근 ").append(timeline.size()).append("건)");
         for (String line : timeline) out.append('\n').append(line);

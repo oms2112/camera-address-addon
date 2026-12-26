@@ -16,20 +16,20 @@ import java.util.Locale;
 /**
  * 로딩 자동 닫기: Smile Master sometimes leaves its page loader (rings in the middle of the screen) on
  * 배달완료 or 집하완료 for half a minute, and one Back clears it and shows the list. This presses Back
- * once for the driver, only when: the switch is on; the loader ({@link LoadingSpinner}) appeared within
- * ENTRY_MS of a screen opening, not after a 전송/저장-like tap; it is still there after WAIT_MS and again
+ * once for the driver, only when: the switch is on; the loader ({@link LoadingSpinner}, gaps under GAP_MS
+ * ignored) appeared within ENTRY_MS of a screen opening, not after a 전송/저장-like tap; it is still there after WAIT_MS and again
  * at the moment of pressing. After pressing it stays quiet for QUIET_MS.
  */
 final class LoadingGuard {
     static final String ENABLED = "loading_guard_enabled";
     static final long WAIT_MS = 4_000;
-    private static final long POLL_MS = 400, ENTRY_MS = 4_000, WATCH_MS = 60_000, QUIET_MS = 20_000;
+    private static final long POLL_MS = 400, ENTRY_MS = 6_000, WATCH_MS = 90_000, QUIET_MS = 20_000, GAP_MS = 1_500;
     /** A tap on one of these may start a real save; its loading window is never closed. */
     private static final String[] SAVING = {"전송", "저장", "등록", "처리", "확인", "서명", "촬영", "완료처리", "보내기"};
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ArrayDeque<String> log = new ArrayDeque<>();
     private static AccessibilityService service;
-    private static long screenOpened = -1, savingTap = -1, seen = -1, pressed = -1;
+    private static long screenOpened = -1, savingTap = -1, seen = -1, pressed = -1, lastShown = -1;
     private static boolean acted;
     private static int closed;
     private static final Runnable CHECK = LoadingGuard::check;
@@ -62,16 +62,13 @@ final class LoadingGuard {
         if (owner == null) return;
         long now = SystemClock.elapsedRealtime();
         boolean loading = spinnerShown(owner);
-        if (!loading) {
+        if (loading) lastShown = now;
+        // The page redraws its loader now and then; a gap shorter than GAP_MS is the same loader.
+        boolean ongoing = loading || seen >= 0 && now - lastShown < GAP_MS;
+        if (!ongoing) {
             seen = -1;
             acted = false;
-            if (screenOpened >= 0 && now - screenOpened < ENTRY_MS) {
-                MAIN.removeCallbacks(CHECK);
-                MAIN.postDelayed(CHECK, POLL_MS);
-            }
-            return;
-        }
-        if (seen < 0) {
+        } else if (seen < 0) {
             seen = now;
             acted = false;
             boolean entry = screenOpened >= 0 && now - screenOpened <= ENTRY_MS;
@@ -81,17 +78,17 @@ final class LoadingGuard {
             if (saving) note("저장 버튼 뒤 로딩 · 건드리지 않음");
             else if (!entry && !quiet) note("화면 진입 로딩이 아님 · 건드리지 않음");
         }
-        if (!acted && now - seen >= WAIT_MS) {
-            // Look once more right before pressing: a Back with the window gone would leave the screen.
-            if (spinnerShown(owner)) {
-                acted = true;
-                closed++;
-                pressed = now;
-                note(String.format(Locale.KOREA, "%.1f초 뒤 뒤로가기로 닫음", (now - seen) / 1000.0));
-                owner.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
-            }
+        // Press only on a poll that sees the loader itself, and look once more right before pressing:
+        // a Back with the loader gone would leave the screen.
+        if (ongoing && loading && !acted && now - seen >= WAIT_MS && spinnerShown(owner)) {
+            acted = true;
+            closed++;
+            pressed = now;
+            note(String.format(Locale.KOREA, "%.1f초 뒤 뒤로가기로 닫음", (now - seen) / 1000.0));
+            owner.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
         }
-        if (now - seen < WATCH_MS) {
+        boolean watching = ongoing ? now - seen < WATCH_MS : screenOpened >= 0 && now - screenOpened < ENTRY_MS;
+        if (watching) {
             MAIN.removeCallbacks(CHECK);
             MAIN.postDelayed(CHECK, POLL_MS);
         }
