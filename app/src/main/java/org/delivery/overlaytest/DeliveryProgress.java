@@ -671,6 +671,8 @@ final class DeliveryProgress {
         private long pausedAt;
         private boolean started, partial, finished;
         private String partialReason = "";
+        /** Why the last entire view could not lift a first-look partial: counts only, for the driver. */
+        private String coverageCheck = "";
         // An old transmission total is retained separately for compatibility, never used as load.
         private Integer departed, manualDeparted, initialDeparture, matchedWithoutDeparture;
         private InitialOffer initialOffer;
@@ -711,6 +713,7 @@ final class DeliveryProgress {
         boolean partial() { return partial; }
         /** Why this day became partial, for the driver; empty for older records. */
         String partialReason() { return partial ? partialReason : ""; }
+        String coverageCheck() { return partial && "첫 확인 때 일부 구역만 보임".equals(partialReason) ? coverageCheck : ""; }
         private void markPartial(String reason) {
             if (!partial) partialReason = reason;
             partial = true;
@@ -730,19 +733,38 @@ final class DeliveryProgress {
          * 초기 수량 and the list ledger accounts for each card's whole drop (초기 - 남은) and nothing else.
          */
         private boolean clearCoveredPartial(Map<String,Zone> entireView) {
-            if (!partial || beganAfterDeletion || followupMode() || entireView.isEmpty()
-                    || !"첫 확인 때 일부 구역만 보임".equals(partialReason)) return false;
-            for (var entry : entireView.entrySet()) {
-                Zone seen = entry.getValue(), kept = zones.get(entry.getKey());
-                Integer initial = seen.initial() != null ? seen.initial() : kept == null ? null : kept.initial();
-                if (initial == null || initial < seen.remaining()) return false;
-                long done = changes.stream().filter(change -> change.key().equals(entry.getKey())).mapToLong(Change::count).sum();
-                if (done != initial - seen.remaining()) return false;
+            if (!partial || entireView.isEmpty() || !"첫 확인 때 일부 구역만 보임".equals(partialReason)) return false;
+            String before = coverageCheck;
+            if (beganAfterDeletion) coverageCheck = "기록 삭제 후 다시 시작";
+            else if (followupMode()) coverageCheck = "추가 배송 확인 중";
+            else {
+                int noInitial = 0, short_ = 0, extra = 0;
+                long gap = 0;
+                for (var entry : entireView.entrySet()) {
+                    Zone seen = entry.getValue(), kept = zones.get(entry.getKey());
+                    Integer initial = seen.initial() != null ? seen.initial() : kept == null ? null : kept.initial();
+                    if (initial == null || initial < seen.remaining()) { noInitial++; continue; }
+                    long done = changes.stream().filter(change -> change.key().equals(entry.getKey())).mapToLong(Change::count).sum();
+                    long dropped = initial - seen.remaining();
+                    if (done < dropped) { short_++; gap += dropped - done; }
+                    else if (done > dropped) { extra++; gap += done - dropped; }
+                }
+                long outside = changes.stream().filter(change -> !entireView.containsKey(change.key())).mapToLong(Change::count).sum();
+                var parts = new ArrayList<String>();
+                if (noInitial > 0) parts.add("초기 수량 안 보임 " + noInitial + "구역");
+                if (short_ > 0) parts.add("기록 안 된 완료 있음 " + short_ + "구역");
+                if (extra > 0) parts.add("초기보다 많이 셈 " + extra + "구역");
+                if (gap > 0) parts.add("차이 " + gap + "건");
+                if (outside > 0) parts.add("목록 밖 완료 " + outside + "건");
+                if (parts.isEmpty()) {
+                    partial = false;
+                    partialReason = "";
+                    coverageCheck = "";
+                    return true;
+                }
+                coverageCheck = "전체 " + entireView.size() + "구역 중 " + String.join(" · ", parts);
             }
-            if (!changes.stream().allMatch(change -> entireView.containsKey(change.key()))) return false;
-            partial = false;
-            partialReason = "";
-            return true;
+            return !coverageCheck.equals(before);
         }
         boolean finished() { return finished && additional.isEmpty(); }
         boolean observed() { return started || departure().count() != null || paused() || !breaks.isEmpty(); }
@@ -1556,7 +1578,7 @@ final class DeliveryProgress {
                     .put("additional",extra).put("additionalCompleted",additionalCompleted)
                     .put("discardedLast",new JSONArray(discardedLast))
                     .put("sweepEntire",sweepSnapshot != null && sweepSnapshot.entire()).put("sweepManual",manualSweepSnapshot)
-                    .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial).put("partialReason", partialReason)
+                    .put("breaks", rest).put("paused", pausedAt).put("started", started).put("partial", partial).put("partialReason", partialReason).put("coverageCheck", coverageCheck)
                     .put("finished", finished).put("departed", departed).put("withoutDeparture", matchedWithoutDeparture)
                     .put("manualDeparted",manualDeparted).put("initialDeparture",initialDeparture)
                     .put("initialOfferAt",initialOffer == null ? null : initialOffer.observedAt())
@@ -1675,6 +1697,8 @@ final class DeliveryProgress {
             day.partial = value.getBoolean("partial");
             day.partialReason = day.partial ? value.optString("partialReason","") : "";
             if (day.partialReason.length() > 40) day.partialReason = "";
+            day.coverageCheck = day.partial ? value.optString("coverageCheck","") : "";
+            if (day.coverageCheck.length() > 120) day.coverageCheck = "";
             day.finished = value.getBoolean("finished");
             day.departed = value.has("departed") ? value.getInt("departed") : null;
             int manual = value.optInt("manualDeparted",-1);

@@ -278,6 +278,8 @@ public final class DeliveryProgressActivity extends Activity {
     private void summary(LinearLayout box, DeliveryProgress.Day day, long now, boolean live, boolean forHistory) {
         if (forHistory) bold(box, day.date.toString() + (day.partial() ? " · 부분 기록" : ""), 16);
         if (forHistory && !day.partialReason().isEmpty()) text(box, "부분 기록 이유 · " + day.partialReason(), 13, WARNING);
+        if (forHistory && !day.partialReason().isEmpty()) text(box, day.coverageCheck().isEmpty()
+                ? "풀림 확인 · 아직 갱신으로 전체를 확인하지 못함" : "풀림 확인 · " + day.coverageCheck(), 13, MUTED);
         var summary = DeliveryProgressDashboard.summary(day, now, live);
         var columns = row(box);
         columns.setGravity(Gravity.TOP);

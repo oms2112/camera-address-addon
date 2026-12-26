@@ -1587,6 +1587,9 @@ public final class DeliveryProgressFixtures {
         missed.refreshRemaining(gap.zones());
         check(missed.partial() && missed.partialReason().equals("첫 확인 때 일부 구역만 보임"),
                 "a card delivered before it was ever seen keeps the day partial");
+        var missedSaved = DeliveryProgress.Day.read(missed.date,new JSONObject(missed.json().toString()));
+        check(missedSaved.coverageCheck().equals("전체 2구역 중 기록 안 된 완료 있음 1구역 · 차이 2건"),
+                "the day says, in counts only, why the entire view could not lift it, after restart too");
 
         var started = day();
         stable(new DeliveryProgress.Watch(),started,sample(true,Map.of(A,z(9,10))),0);
