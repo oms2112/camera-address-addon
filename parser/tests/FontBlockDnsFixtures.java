@@ -60,6 +60,18 @@ public final class FontBlockDnsFixtures {
         var fresh = new FontBlockDns.Cache();
         fresh.put(ask, failed, failed.length, 0);
         check(fresh.get(again, 1) == null, "a server failure is not remembered");
+        byte[] sunkA = FontBlockDns.sinkhole(parsed.dns());
+        check(sunkA[0] == 0x12 && (sunkA[3] & 0x0F) == 0 && sunkA[7] == 1 && sunkA.length == parsed.dns().length + 16
+                && FontBlockDns.minimumTtl(sunkA, sunkA.length) == 60
+                && sunkA[sunkA.length - 1] == 0 && sunkA[sunkA.length - 4] == 0,
+                "a blocked A lookup gets one 0.0.0.0 answer, not NXDOMAIN");
+        byte[] six = query(0x0404, "fonts.gstatic.com", 28);
+        byte[] sunk6 = FontBlockDns.sinkhole(six);
+        check(sunk6[7] == 1 && sunk6.length == six.length + 28, "a blocked AAAA lookup gets one :: answer");
+        byte[] https = query(0x0505, "fonts.gstatic.com", 65);
+        byte[] sunkHttps = FontBlockDns.sinkhole(https);
+        check(sunkHttps[7] == 0 && (sunkHttps[3] & 0x0F) == 0 && sunkHttps.length == https.length,
+                "other record types get an empty answer");
         System.out.println(checks + " font block DNS checks passed");
     }
 

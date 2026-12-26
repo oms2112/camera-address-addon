@@ -173,7 +173,7 @@ public final class FontBlockVpnService extends VpnService {
                     if (FontBlockDns.blocked(query.name())) {
                         blocked.incrementAndGet();
                         logLookup(query.name(), "차단");
-                        byte[] refused = FontBlockDns.nxdomain(query.dns());
+                        byte[] refused = FontBlockDns.sinkhole(query.dns());
                         write(out, FontBlockDns.reply(query, refused, refused.length));
                         continue;
                     }

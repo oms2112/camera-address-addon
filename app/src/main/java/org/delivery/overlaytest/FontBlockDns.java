@@ -78,6 +78,33 @@ final class FontBlockDns {
         return reply;
     }
 
+    /**
+     * The block answer: 0.0.0.0 for A, :: for AAAA, an empty answer for other types. Unlike NXDOMAIN it
+     * stops the phone from retrying the name with its search domains, and the connection fails at once.
+     */
+    static byte[] sinkhole(byte[] query) {
+        int questionEnd = 12;
+        while ((query[questionEnd] & 0xFF) != 0) questionEnd += 1 + (query[questionEnd] & 0xFF);
+        int type = u16(query, questionEnd + 1);
+        questionEnd += 5;
+        int size = type == 1 ? 4 : type == 28 ? 16 : 0;
+        byte[] reply = new byte[questionEnd + (size > 0 ? 12 + size : 0)];
+        System.arraycopy(query, 0, reply, 0, questionEnd);
+        reply[2] = (byte) (0x80 | query[2] & 0x01 | 0x04);
+        reply[3] = (byte) 0x80; // NOERROR
+        reply[6] = 0; reply[7] = (byte) (size > 0 ? 1 : 0);
+        reply[8] = reply[9] = reply[10] = reply[11] = 0;
+        if (size > 0) {
+            int at = questionEnd;
+            reply[at] = (byte) 0xC0; reply[at + 1] = 12; // name: pointer to the question
+            put16(reply, at + 2, type);
+            put16(reply, at + 4, 1);
+            put16(reply, at + 6, 0); put16(reply, at + 8, 60); // TTL 60 s
+            put16(reply, at + 10, size);                       // address stays all zeros
+        }
+        return reply;
+    }
+
     /** Wraps a DNS answer in an IPv4/UDP packet back to the asking app. */
     static byte[] reply(Query query, byte[] dns, int dnsLength) {
         int total = 20 + 8 + dnsLength;

@@ -26,6 +26,9 @@ final class LoadingProbe {
     private static final int EPISODES = 8, NODES = 2_500;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ArrayDeque<String> episodes = new ArrayDeque<>();
+    /** Every window change, whatever the loader looks like: time, app windows and the top class. */
+    private static final ArrayDeque<String> timeline = new ArrayDeque<>();
+    private static String lastWindows = "";
     private static AccessibilityService service;
     private static String activity = "";
     private static final Runnable CHECK = LoadingProbe::check;
@@ -40,8 +43,12 @@ final class LoadingProbe {
         if (!ENABLED) return;
         service = owner;
         int type = event.getEventType();
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getClassName() != null)
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getClassName() != null) {
             activity = shortName(event.getClassName());
+            note("창 " + activity);
+        }
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+            MAIN.post(LoadingProbe::noteWindows);
         if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             // Page changes come in bursts; one look a second is enough to catch a page's own loader.
             long now = SystemClock.elapsedRealtime();
@@ -57,6 +64,35 @@ final class LoadingProbe {
         }
     }
 
+    private static void note(String what) {
+        timeline.addLast(String.format(Locale.KOREA, "  %tH:%<tM:%<tS.%<tL ", System.currentTimeMillis()) + what);
+        while (timeline.size() > 60) timeline.removeFirst();
+    }
+
+    /** The app's windows as type and root class, noted only when they change. */
+    private static void noteWindows() {
+        var owner = service;
+        if (owner == null) return;
+        List<AccessibilityWindowInfo> windows;
+        try { windows = owner.getWindows(); } catch (RuntimeException unavailable) { return; }
+        var out = new StringBuilder();
+        for (var window : windows) {
+            AccessibilityNodeInfo root;
+            try { root = window.getRoot(); } catch (RuntimeException gone) { continue; }
+            if (root == null || root.getPackageName() == null || !DeliveryService.MALPS.contentEquals(root.getPackageName())) continue;
+            var box = new Rect();
+            window.getBoundsInScreen(box);
+            out.append(out.length() > 0 ? " + " : "").append(windowType(window.getType()))
+                    .append(window.isActive() ? "*" : "").append(' ')
+                    .append(root.getClassName() == null ? "?" : shortName(root.getClassName()))
+                    .append(' ').append(box.width()).append('×').append(box.height());
+        }
+        String now = out.length() == 0 ? "스마일 마스터 창 없음" : out.toString();
+        if (now.equals(lastWindows)) return;
+        lastWindows = now;
+        note("창 목록 " + now);
+    }
+
     static String report() {
         var out = new StringBuilder("스마일 마스터 로딩 진단 · ").append(BuildConfig.VERSION_NAME).append(' ');
         String sha = BuildConfig.SOURCE_COMMIT;
@@ -67,6 +103,8 @@ final class LoadingProbe {
         out.append("\n\n오래 걸린 로딩 ").append(episodes.size()).append("건 (1.5초 이상, 최근 순)");
         if (episodes.isEmpty()) out.append("\n아직 없음 · 스마일 마스터에서 로딩이 길게 뜬 뒤 다시 복사해 주세요.");
         for (String episode : episodes) out.append("\n\n").append(episode);
+        out.append("\n\n창 변화 기록 (최근 ").append(timeline.size()).append("건)");
+        for (String line : timeline) out.append('\n').append(line);
         out.append("\n\n최근 주소 조회 (마지막 40건)\n").append(FontBlockVpnService.recentLookups(40, -1, -1));
         return out.toString();
     }
