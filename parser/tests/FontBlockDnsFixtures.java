@@ -41,6 +41,25 @@ public final class FontBlockDnsFixtures {
         broken[28 + 12] = 70; // label longer than allowed
         check(FontBlockDns.parse(broken, broken.length) == null && FontBlockDns.parse(font, 20) == null,
                 "malformed and truncated packets are ignored");
+        byte[] ask = query(0x0101, "Example.COM", 1);
+        byte[] reply1 = answer(ask, 120);
+        var cache = new FontBlockDns.Cache();
+        check(FontBlockDns.minimumTtl(reply1, reply1.length) == 120, "the answer TTL is read through a compressed name");
+        cache.put(ask, reply1, reply1.length, 1_000);
+        byte[] again = query(0x0202, "example.com", 1);
+        byte[] hit = cache.get(again, 60_000);
+        check(hit != null && hit[0] == 0x02 && hit[1] == 0x02 && hit.length == reply1.length,
+                "a repeated name is answered from memory with the new ID, case ignored");
+        check(cache.get(query(0x0303, "example.com", 28), 60_000) == null, "another record type is not answered from memory");
+        check(cache.get(again, 121_001) == null, "an answer is forgotten when its TTL runs out");
+        byte[] longLived = answer(ask, 86_400);
+        cache.put(ask, longLived, longLived.length, 0);
+        check(cache.get(again, 299_000) != null && cache.get(again, 301_000) == null, "a long TTL is kept at most five minutes");
+        byte[] failed = answer(ask, 60);
+        failed[3] = (byte) 0x82; // SERVFAIL
+        var fresh = new FontBlockDns.Cache();
+        fresh.put(ask, failed, failed.length, 0);
+        check(fresh.get(again, 1) == null, "a server failure is not remembered");
         System.out.println(checks + " font block DNS checks passed");
     }
 
@@ -50,6 +69,20 @@ public final class FontBlockDnsFixtures {
         out.write(0); out.write(1); for (int i = 0; i < 6; i++) out.write(0);
         for (String label : name.split("\\.")) { out.write(label.length()); out.writeBytes(label.getBytes()); }
         out.write(0); out.write(0); out.write(type); out.write(0); out.write(1);
+        return out.toByteArray();
+    }
+
+    /** A response to the query with one A record whose name is a pointer to the question. */
+    private static byte[] answer(byte[] query, int ttl) {
+        var out = new ByteArrayOutputStream();
+        out.writeBytes(query);
+        byte[] r = out.toByteArray();
+        r[2] = (byte) 0x81; r[3] = (byte) 0x80; r[7] = 1;
+        out = new ByteArrayOutputStream();
+        out.writeBytes(r);
+        out.write(0xC0); out.write(12); out.write(0); out.write(1); out.write(0); out.write(1);
+        out.write(ttl >>> 24); out.write(ttl >>> 16); out.write(ttl >>> 8); out.write(ttl);
+        out.write(0); out.write(4); out.write(93); out.write(184); out.write(216); out.write(34);
         return out.toByteArray();
     }
 

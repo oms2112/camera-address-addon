@@ -34,6 +34,9 @@ public final class FontBlockVpnService extends VpnService {
             blocked = new java.util.concurrent.atomic.AtomicInteger(), answered = new java.util.concurrent.atomic.AtomicInteger(),
             failed = new java.util.concurrent.atomic.AtomicInteger(), failedInRow = new java.util.concurrent.atomic.AtomicInteger();
     private static volatile String stopReason = "";
+    private static final java.util.concurrent.atomic.AtomicInteger cached = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicLong waitedMillis = new java.util.concurrent.atomic.AtomicLong();
+    private final FontBlockDns.Cache cache = new FontBlockDns.Cache();
     private ParcelFileDescriptor tun;
     private Thread reader;
     private ExecutorService lookups;
@@ -43,7 +46,9 @@ public final class FontBlockVpnService extends VpnService {
     /** Counts since the block last started, for the switch's status line. No names are kept. */
     static String status() {
         if (!running) return stopReason.isEmpty() ? "꺼짐" : "꺼짐 · " + stopReason;
-        return "작동 중 · 조회 " + queries.get() + " · 차단 " + blocked.get() + " · 응답 " + answered.get()
+        int asked = answered.get();
+        return "작동 중 · 조회 " + queries.get() + " · 차단 " + blocked.get() + " · 기억 " + cached.get()
+                + " · 응답 " + asked + (asked > 0 ? " (평균 " + waitedMillis.get() / asked + "ms)" : "")
                 + " · 실패 " + failed.get();
     }
 
@@ -99,7 +104,7 @@ public final class FontBlockVpnService extends VpnService {
         }
         running = true;
         stopReason = "";
-        queries.set(0); blocked.set(0); answered.set(0); failed.set(0); failedInRow.set(0);
+        queries.set(0); blocked.set(0); answered.set(0); failed.set(0); failedInRow.set(0); cached.set(0); waitedMillis.set(0);
         // Six real workers: a core size of 0 would run every lookup one at a time behind slow ones.
         var pool = new ThreadPoolExecutor(6, 6, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(128),
                 new ThreadPoolExecutor.DiscardPolicy());
@@ -126,6 +131,12 @@ public final class FontBlockVpnService extends VpnService {
                         blocked.incrementAndGet();
                         byte[] refused = FontBlockDns.nxdomain(query.dns());
                         write(out, FontBlockDns.reply(query, refused, refused.length));
+                        continue;
+                    }
+                    byte[] remembered = cache.get(query.dns(), System.currentTimeMillis());
+                    if (remembered != null) {
+                        cached.incrementAndGet();
+                        write(out, FontBlockDns.reply(query, remembered, remembered.length));
                         continue;
                     }
                     lookups.execute(() -> forward(out, query));
@@ -157,36 +168,43 @@ public final class FontBlockVpnService extends VpnService {
     }
 
     private void forward(FileOutputStream out, FontBlockDns.Query query) {
+        long started = android.os.SystemClock.elapsedRealtime();
+        byte[] answer = lookup(query.dns());
+        if (answer == null) {
+            failed.incrementAndGet();
+            if (failedInRow.incrementAndGet() >= GIVE_UP && running) giveUp("인터넷 주소 조회에 연속 실패");
+            return;
+        }
+        waitedMillis.addAndGet(android.os.SystemClock.elapsedRealtime() - started);
+        answered.incrementAndGet();
+        failedInRow.set(0);
+        cache.put(query.dns(), answer, answer.length, System.currentTimeMillis());
+        write(out, FontBlockDns.reply(query, answer, answer.length));
+    }
+
+    /** The answer from the phone's resolver, else a public one; null when none answered. */
+    private byte[] lookup(byte[] dns) {
         // First the phone's own resolver on the real network (the carrier or Wi-Fi DNS, or 개인 DNS),
         // the same one Smile Master used before; public resolvers only when that fails.
         if (android.os.Build.VERSION.SDK_INT >= 29) {
-            byte[] system = systemLookup(query.dns());
-            if (system != null && FontBlockDns.answers(query.dns(), system, system.length)) {
-                write(out, FontBlockDns.reply(query, system, system.length));
-                answered.incrementAndGet();
-                failedInRow.set(0);
-                return;
-            }
+            byte[] system = systemLookup(dns);
+            if (system != null && FontBlockDns.answers(dns, system, system.length)) return system;
         }
         for (String server : UPSTREAM) {
             try (var socket = new DatagramSocket()) {
-                if (!protect(socket)) return;
+                if (!protect(socket)) return null;
                 socket.setSoTimeout(2_500);
-                socket.send(new DatagramPacket(query.dns(), query.dns().length, InetAddress.getByName(server), 53));
+                socket.send(new DatagramPacket(dns, dns.length, InetAddress.getByName(server), 53));
                 byte[] answer = new byte[4_096];
                 var packet = new DatagramPacket(answer, answer.length);
                 socket.receive(packet);
-                if (!FontBlockDns.answers(query.dns(), answer, packet.getLength())) continue;
-                write(out, FontBlockDns.reply(query, answer, packet.getLength()));
-                answered.incrementAndGet();
-                failedInRow.set(0);
-                return;
+                if (FontBlockDns.answers(dns, answer, packet.getLength()))
+                    return java.util.Arrays.copyOf(answer, packet.getLength());
             } catch (IOException | RuntimeException ignored) {
                 // Try the next resolver.
             }
         }
-        failed.incrementAndGet();
-        if (failedInRow.incrementAndGet() >= GIVE_UP && running) giveUp("인터넷 주소 조회에 연속 실패");
+        return null;
     }
 
     @android.annotation.TargetApi(29)

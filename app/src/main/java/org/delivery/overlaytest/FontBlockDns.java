@@ -103,6 +103,85 @@ final class FontBlockDns {
         return length >= 12 && answer[0] == query[0] && answer[1] == query[1] && (answer[2] & 0x80) != 0;
     }
 
+    /**
+     * Answers kept for their DNS lifetime so a repeated name is answered at once, as the phone's own
+     * resolver would. Keyed by the question (name, type, class) without case; at most 512 names.
+     */
+    static final class Cache {
+        private static final long MAX_SECONDS = 300, NEGATIVE_SECONDS = 30;
+        private record Kept(byte[] answer, long until) {}
+        private final java.util.LinkedHashMap<String, Kept> entries = new java.util.LinkedHashMap<>(64, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Kept> eldest) { return size() > 512; }
+        };
+
+        synchronized byte[] get(byte[] query, long nowMillis) {
+            String key = key(query);
+            Kept entry = key == null ? null : entries.get(key);
+            if (entry == null) return null;
+            if (entry.until() <= nowMillis) { entries.remove(key); return null; }
+            byte[] answer = entry.answer().clone();
+            answer[0] = query[0];
+            answer[1] = query[1];
+            return answer;
+        }
+
+        synchronized void put(byte[] query, byte[] answer, int length, long nowMillis) {
+            String key = key(query);
+            if (key == null || length < 12) return;
+            int rcode = answer[3] & 0x0F;
+            long seconds;
+            if (rcode == 3) seconds = NEGATIVE_SECONDS;
+            else if (rcode != 0 || (answer[2] & 0x02) != 0) return; // errors and truncated answers are not kept
+            else {
+                long ttl = minimumTtl(answer, length);
+                if (ttl <= 0) return;
+                seconds = Math.min(ttl, MAX_SECONDS);
+            }
+            entries.put(key, new Kept(java.util.Arrays.copyOf(answer, length), nowMillis + seconds * 1_000));
+        }
+
+        private static String key(byte[] query) {
+            int at = 12;
+            while (at < query.length && (query[at] & 0xFF) != 0) at += 1 + (query[at] & 0xFF);
+            if (at + 5 > query.length) return null;
+            return new String(query, 12, at + 5 - 12, java.nio.charset.StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /** Smallest TTL among the answer records, 0 when there are none or the message cannot be read. */
+    static long minimumTtl(byte[] dns, int length) {
+        int questions = u16(dns, 4), records = u16(dns, 6);
+        if (records == 0) return 0;
+        int at = 12;
+        for (int q = 0; q < questions; q++) {
+            at = skipName(dns, at, length);
+            if (at < 0 || at + 4 > length) return 0;
+            at += 4;
+        }
+        long minimum = Long.MAX_VALUE;
+        for (int r = 0; r < records; r++) {
+            at = skipName(dns, at, length);
+            if (at < 0 || at + 10 > length) return 0;
+            long ttl = ((long) u16(dns, at + 4) << 16) | u16(dns, at + 6);
+            int data = u16(dns, at + 8);
+            at += 10 + data;
+            if (at > length) return 0;
+            minimum = Math.min(minimum, ttl);
+        }
+        return minimum;
+    }
+
+    private static int skipName(byte[] dns, int at, int length) {
+        while (at < length) {
+            int label = dns[at] & 0xFF;
+            if (label == 0) return at + 1;
+            if ((label & 0xC0) == 0xC0) return at + 2 <= length ? at + 2 : -1;
+            if (label > 63) return -1;
+            at += 1 + label;
+        }
+        return -1;
+    }
+
     static int checksum(byte[] data, int offset, int length) {
         long sum = 0;
         for (int i = offset; i < offset + length - 1; i += 2) sum += u16(data, i);
