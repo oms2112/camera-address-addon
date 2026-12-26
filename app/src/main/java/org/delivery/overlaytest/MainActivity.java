@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private static final int ACTIVE_MINT = 0xFF6EE7B7;
     private static final int BACKUP_SETTINGS = 4202, FONT_BLOCK_CONSENT = 4203;
     private Switch fontBlock;
-    private TextView fontBlockStatus;
+    private TextView fontBlockStatus, menuTapStatus;
     private android.widget.CompoundButton.OnCheckedChangeListener fontBlockListener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences settings;
@@ -321,8 +321,9 @@ public final class MainActivity extends Activity {
         place(options, voiceEngineHelp, 4);
 
         divider(features);
-        options = collapsibleSection(features, "스마일 마스터 빠르게", "구글 글꼴 차단",
-                R.drawable.ui_fresh, ui.info, 1, () -> enabledCount(settings.getBoolean(FontBlockVpnService.ENABLED, false)));
+        options = collapsibleSection(features, "스마일 마스터 빠르게", "구글 글꼴 차단 · 두 번 누름 방지",
+                R.drawable.ui_fresh, ui.info, 2, () -> enabledCount(settings.getBoolean(FontBlockVpnService.ENABLED, false),
+                        settings.getBoolean(MenuTapGuard.ENABLED, true)));
         fontBlock = new Switch(this);
         fontBlock.setText("구글 글꼴 차단");
         ui.toggle(fontBlock);
@@ -341,6 +342,17 @@ public final class MainActivity extends Activity {
         place(options, label("인터넷이 느릴 때 스마일 마스터 사진촬영·서명 화면이 늦게 뜨는 원인인 구글 글꼴 내려받기를 막아요. "
                 + "스마일 마스터에만 적용되고, 다른 앱의 인터넷은 그대로예요.", 13, ui.muted, false), 2);
         place(options, label("휴대폰 위에 VPN 표시가 떠요. Tailscale 같은 다른 VPN과는 함께 쓸 수 없어요.", 13, ui.muted, false), 2);
+        Switch menuTap = new Switch(this);
+        menuTap.setText("메인 메뉴 두 번 누름 방지");
+        ui.toggle(menuTap);
+        menuTap.setChecked(settings.getBoolean(MenuTapGuard.ENABLED, true));
+        menuTap.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(MenuTapGuard.ENABLED, checked).apply());
+        place(options, menuTap, 4);
+        menuTapStatus = label(MenuTapGuard.status(), 13, ui.muted, false);
+        place(options, menuTapStatus, 2);
+        place(options, label("스마일 마스터 메인에서 배달완료·집하완료 같은 메뉴를 누르면, 새 화면이 열릴 때까지(최대 2초) "
+                + "다음 터치를 막아요. 같은 화면이 두 번 열려 로딩이 멈추는 것을 막아 줘요.", 13, ui.muted, false), 2);
 
         divider(features);
         options = collapsibleSection(features, "주소 사진 저장", "사진 저장 · 확인 버튼 · 개인정보",
@@ -1053,6 +1065,7 @@ public final class MainActivity extends Activity {
         // Another VPN may have taken over since; the service turned the switch off then.
         setFontBlockChecked(settings.getBoolean(FontBlockVpnService.ENABLED, false));
         if (fontBlockStatus != null) fontBlockStatus.setText(FontBlockVpnService.status());
+        if (menuTapStatus != null) menuTapStatus.setText(MenuTapGuard.status());
         ServiceRecovery.opened(this);
         MaintenanceJob.syncBackup(this);
         handler.post(refresh);
