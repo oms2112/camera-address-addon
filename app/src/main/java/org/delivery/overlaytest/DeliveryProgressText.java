@@ -451,7 +451,7 @@ final class DeliveryProgressText {
     }
 
     static String firstDeliveryLabel(DeliveryProgress.Day day) {
-        return day.partial() ? "첫 확인 배송 시각" : "첫 배송 시각";
+        return day.missedStart() ? "첫 확인 배송 시각" : "첫 배송 시각";
     }
 
     private static String coverageLabel(boolean all, int zones, long remaining) {
@@ -461,7 +461,7 @@ final class DeliveryProgressText {
     static List<String> comparison(DeliveryProgress.Day day) {
         var status = day.comparison();
         String departed = departureLabel(day.departure());
-        String completed = "배송완료 " + orders(status.completed()) + (status.partial() ? " (확인분)" : "");
+        String completed = "배송완료 " + orders(status.completed()) + (day.missedStart() ? " (확인분)" : "");
         String line = departed + " · " + completed;
         if (status.difference() != null) {
             long difference = status.difference();
@@ -473,7 +473,8 @@ final class DeliveryProgressText {
             result.add("배송출발 미전송 상태로 완료 " + orders(status.withoutDeparture()));
         else if (status.difference() != null && status.difference() != 0)
             result.add("수량 차이 " + orders(Math.abs(status.difference())) + " · 원인 미확인");
-        else if (day.finished() && status.departed() != null && status.partial()) result.add("부분 기록으로 전체 수량 차이를 확정할 수 없어요.");
+        else if (day.finished() && status.departed() != null && day.missedStart())
+            result.add("SM비서가 켜지기 전 배송분이 빠져 있어 전체 수량 차이를 확정할 수 없어요.");
         return List.copyOf(result);
     }
 

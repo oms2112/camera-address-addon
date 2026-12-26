@@ -1595,6 +1595,8 @@ public final class DeliveryProgressFixtures {
         stable(new DeliveryProgress.Watch(),started,sample(true,Map.of(A,z(9,10))),0);
         check(started.partial() && started.partialReason().equals("첫 확인 전에 배송한 건 있음"),
                 "a first look after a delivery stays partial");
+        check(started.missedStart() && DeliveryProgressText.firstDeliveryLabel(started).equals("첫 확인 배송 시각"),
+                "only a day whose deliveries began before the watch is still shown as incomplete");
     }
 
     private static void initialLoadAndFirstCompletionAreIndependent() throws Exception {
@@ -1670,7 +1672,7 @@ public final class DeliveryProgressFixtures {
         check(saved.metrics(now+2*M,true).completed() == 4 && saved.metrics(now+2*M,true).last() == now
                 && DeliveryProgressDashboard.summary(saved,now+2*M,true).values().get(0).equals("4건")
                 && DeliveryProgressDashboard.summary(saved,now+2*M,false).values().get(0).equals("4건")
-                && saved.partial() && DeliveryProgressText.firstDeliveryLabel(saved).equals("첫 확인 배송 시각"),
+                && saved.partial() && !saved.missedStart() && DeliveryProgressText.firstDeliveryLabel(saved).equals("첫 배송 시각"),
                 "saved totals and timestamps reach Today and Calendar without repeat counting on stable refresh or reentry");
         saved.refreshRemaining(Map.of(A,z(0,null)));
         check(saved.metrics(now+2*M,true).completed() == 4,

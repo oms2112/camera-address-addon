@@ -713,6 +713,10 @@ final class DeliveryProgress {
         boolean partial() { return partial; }
         /** Why this day became partial, for the driver; empty for older records. */
         String partialReason() { return partial ? partialReason : ""; }
+        /** Deliveries surely happened before the watch began; only these days are shown as incomplete. */
+        boolean missedStart() {
+            return partial && ("첫 확인 전에 배송한 건 있음".equals(partialReason) || "기록 삭제 후 다시 시작".equals(partialReason));
+        }
         String coverageCheck() { return partial && "첫 확인 때 일부 구역만 보임".equals(partialReason) ? coverageCheck : ""; }
         private void markPartial(String reason) {
             if (!partial) partialReason = reason;
@@ -1535,7 +1539,7 @@ final class DeliveryProgress {
         Comparison comparison() {
             long complete = changes.stream().mapToLong(Change::count).sum();
             var departure = departure();
-            Long difference = finished() && !partial && departure.count() != null ? complete - departure.count() : null;
+            Long difference = finished() && !missedStart() && departure.count() != null ? complete - departure.count() : null;
             return new Comparison(departure.count(),complete,difference,finished() ? matchedWithoutDeparture : null,partial,departure.source());
         }
 

@@ -30,8 +30,8 @@ final class DeliveryProgressDashboard {
         }
         String partialLine() {
             if (partialDays == 0) return "";
-            if (partialSpeedDays == 0) return "부분 기록 " + partialDays + "일 · 속도 미포함";
-            return "부분 기록 " + partialDays + "일 중 " + partialSpeedDays + "일의 유효 구간을 속도에 포함";
+            if (partialSpeedDays == 0) return "도중부터 기록한 날 " + partialDays + "일 · 물량·속도 미포함";
+            return "도중부터 기록한 날 " + partialDays + "일 · 그중 " + partialSpeedDays + "일의 유효 구간만 속도에 포함";
         }
     }
 
@@ -71,7 +71,7 @@ final class DeliveryProgressDashboard {
 
     static Summary summary(DeliveryProgress.Day day, long now, boolean live) {
         var data = day.metrics(now, live);
-        String completed = data.completed() > 0 || day.detected() && !day.partial()
+        String completed = data.completed() > 0 || day.detected() && !day.missedStart()
                 ? DeliveryProgressText.orders(data.completed()) : UNKNOWN;
         boolean measured = data.first() != 0;
         String duration = measured ? compactDuration(data.workMs()) : UNKNOWN;
@@ -91,14 +91,14 @@ final class DeliveryProgressDashboard {
             if (day.date.isBefore(from) || day.date.isAfter(today) || !seen.add(day.date) || !day.detected()) continue;
             var counters = values.get(day.date.getDayOfWeek());
             long completed = day.metrics(now, false).completed();
-            if (day.partial()) counters[5]++;
+            if (day.missedStart()) counters[5]++;
             else if (day.finished() && completed > 0) { counters[0] += completed; counters[1]++; }
             var speed = day.verifiedWeekdaySpeed(now);
             if (speed.workMs() <= 0) continue;
             counters[2] += speed.completed();
             counters[3] += speed.workMs();
             counters[4]++;
-            if (day.partial()) counters[6]++;
+            if (day.missedStart()) counters[6]++;
         }
         var result = new ArrayList<Weekday>(7);
         for (DayOfWeek day : DayOfWeek.values()) {

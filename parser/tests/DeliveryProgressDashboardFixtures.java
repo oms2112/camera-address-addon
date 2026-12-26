@@ -135,8 +135,8 @@ public final class DeliveryProgressDashboardFixtures {
                 "28-day weekday volume excludes partial, duplicate, future and older days");
         check(tue.speedCount() == 310 && tue.speedMs() == 10*H && tue.speedDays() == 3
                 && tue.speedLine().equals("시간당 31건"), "time-weighted speed, not the mean of daily rates");
-        check(tue.basisLine().equals("물량 2일 · 속도 3일 기준") && tue.partialSpeedDays() == 1 && tue.partialDays() == 2
-                && tue.partialLine().contains("유효 구간"), "separate counts and partial inclusion");
+        check(tue.basisLine().equals("물량 2일 · 속도 3일 기준") && tue.partialSpeedDays() == 0 && tue.partialDays() == 0
+                && tue.partialLine().isEmpty(), "a first look that showed only some cards is no longer set apart");
         check(week.get(0).volumeLine().contains("기록 부족") && week.get(0).speedLine().contains("기록 부족")
                 && !week.get(0).speedLine().contains("0건"), "no weekday data is not zero speed");
         var shortDay = new DeliveryProgress.Day(TODAY);

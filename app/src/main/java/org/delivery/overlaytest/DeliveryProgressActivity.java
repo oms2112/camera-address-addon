@@ -238,7 +238,7 @@ public final class DeliveryProgressActivity extends Activity {
         boolean today = date.equals(DeliveryProgress.date(System.currentTimeMillis()));
         new AlertDialog.Builder(this).setTitle(date + " 배송 기록을 삭제할까요?")
                 .setMessage("이날 SM비서 기록만 지웁니다. 스마일마스터 내역과 다른 날짜는 그대로예요."
-                        + (today ? "\n\n오늘 진행 중인 측정도 초기화돼요. 다시 측정하면 그때부터 부분 기록으로 남습니다." : ""))
+                        + (today ? "\n\n오늘 진행 중인 측정도 초기화돼요. 다시 측정하면 그때부터 기록해요." : ""))
                 .setNegativeButton("취소",null).setPositiveButton("삭제",(dialog,which) -> {
                     long now = System.currentTimeMillis();
                     if (store.deleteDay(date,now) && date.equals(DeliveryProgress.date(now)))
@@ -276,10 +276,7 @@ public final class DeliveryProgressActivity extends Activity {
     }
 
     private void summary(LinearLayout box, DeliveryProgress.Day day, long now, boolean live, boolean forHistory) {
-        if (forHistory) bold(box, day.date.toString() + (day.partial() ? " · 부분 기록" : ""), 16);
-        if (forHistory && !day.partialReason().isEmpty()) text(box, "부분 기록 이유 · " + day.partialReason(), 13, WARNING);
-        if (forHistory && !day.partialReason().isEmpty()) text(box, day.coverageCheck().isEmpty()
-                ? "풀림 확인 · 아직 갱신으로 전체를 확인하지 못함" : "풀림 확인 · " + day.coverageCheck(), 13, MUTED);
+        if (forHistory) bold(box, day.date.toString(), 16);
         var summary = DeliveryProgressDashboard.summary(day, now, live);
         var columns = row(box);
         columns.setGravity(Gravity.TOP);
@@ -341,7 +338,7 @@ public final class DeliveryProgressActivity extends Activity {
         var counts = new LinkedHashMap<LocalDate, Long>();
         for (var day : store.range(month.atDay(1), month.atEndOfMonth()))
             if (DeliveryProgressDashboard.hasDisplayRecord(day)) {
-                markers.put(day.date, day.partial());
+                markers.put(day.date, false);
                 counts.put(day.date, day.metrics(now, day.date.equals(today)).completed());
             }
         var weekdays = row(box);
@@ -391,7 +388,7 @@ public final class DeliveryProgressActivity extends Activity {
             cell.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             cell.setContentDescription(day + (hasRecord && done > 0 ? " 완료 " + done + "건" : "")
-                    + (hasRecord ? partial ? " 부분 기록" : " 배송 기록 있음" : " 배송 기록 없음")
+                    + (hasRecord ? " 배송 기록 있음" : " 배송 기록 없음")
                     + (active ? " 선택됨" : ""));
             if (!day.isAfter(today)) {
                 cell.setFocusable(true);
@@ -399,7 +396,7 @@ public final class DeliveryProgressActivity extends Activity {
             }
             line.addView(cell, slot);
         }
-        text(box, "숫자는 완료 건수예요. 파란색은 배송 기록, 주황색은 부분 기록이에요.", 12, MUTED);
+        text(box, "숫자는 그날 완료 건수예요.", 12, MUTED);
     }
 
     private void weekdays(LinearLayout page, LocalDate today, long now) {
