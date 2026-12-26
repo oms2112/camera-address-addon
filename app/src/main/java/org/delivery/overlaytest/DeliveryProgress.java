@@ -725,6 +725,25 @@ final class DeliveryProgress {
                 partialReason = "";
             }
         }
+        /**
+         * A first look that showed only some cards stops mattering once an entire view shows every card's
+         * 초기 수량 and the list ledger accounts for each card's whole drop (초기 - 남은) and nothing else.
+         */
+        private boolean clearCoveredPartial(Map<String,Zone> entireView) {
+            if (!partial || beganAfterDeletion || followupMode() || entireView.isEmpty()
+                    || !"첫 확인 때 일부 구역만 보임".equals(partialReason)) return false;
+            for (var entry : entireView.entrySet()) {
+                Zone seen = entry.getValue(), kept = zones.get(entry.getKey());
+                Integer initial = seen.initial() != null ? seen.initial() : kept == null ? null : kept.initial();
+                if (initial == null || initial < seen.remaining()) return false;
+                long done = changes.stream().filter(change -> change.key().equals(entry.getKey())).mapToLong(Change::count).sum();
+                if (done != initial - seen.remaining()) return false;
+            }
+            if (!changes.stream().allMatch(change -> entireView.containsKey(change.key()))) return false;
+            partial = false;
+            partialReason = "";
+            return true;
+        }
         boolean finished() { return finished && additional.isEmpty(); }
         boolean observed() { return started || departure().count() != null || paused() || !breaks.isEmpty(); }
         boolean detected() { return started; }
@@ -779,6 +798,7 @@ final class DeliveryProgress {
             if (!followupMode()) {
                 boolean before = partial;
                 clearScopePartial(sweep.zones());
+                clearCoveredPartial(sweep.zones());
                 changed = before != partial;
             }
             if (initialDeparture != null || manualDeparted != null || beganAfterDeletion) return changed;
@@ -899,6 +919,11 @@ final class DeliveryProgress {
                     && !sample.zones().keySet().equals(zones.keySet()) && !partial && !changes.isEmpty()) {
                 markPartial("전체 목록과 기록된 구역이 다름");
                 changed = true;
+            }
+            if (sample.allZones()) {
+                var entire = new LinkedHashMap<String,Zone>();
+                for (String key : sample.zones().keySet()) if (zones.containsKey(key)) entire.put(key, zones.get(key));
+                if (entire.size() == sample.zones().size()) changed |= clearCoveredPartial(entire);
             }
             boolean noRemaining = routeProgress(Map.of()).complete();
             if (noRemaining && !finished) { finished = true; changed = true; }

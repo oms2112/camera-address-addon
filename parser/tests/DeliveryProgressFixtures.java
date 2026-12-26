@@ -1559,6 +1559,35 @@ public final class DeliveryProgressFixtures {
         var restored = DeliveryProgress.Day.read(late.date,new JSONObject(late.json().toString()));
         check(restored.partial() && restored.partialReason().equals("배송 중 새 구역이 보임"),
                 "a card that only appears mid-route is partial and keeps its reason after restart");
+        // The 갱신 sweep ran before the first list look, which showed only some cards.
+        var swept = day();
+        var sweptWatch = new DeliveryProgress.Watch();
+        var all = new DeliveryZoneSweep.Result(Map.of(A,z(20,20),B,z(20,20),C,z(10,10)),true);
+        swept.offerInitialSweep(all,START);
+        swept.refreshRemaining(all.zones());
+        stable(sweptWatch,swept,sample(false,Map.of(A,z(20,20),B,z(20,20))),1);
+        check(swept.partial() && swept.departure().count() == 50, "a scrolled first look after the sweep is partial for now");
+        stable(sweptWatch,swept,sample(false,Map.of(A,z(18,20),B,z(20,20))),2);
+        sweptWatch.suspend();
+        stable(sweptWatch,swept,sample(false,Map.of(B,z(20,20),C,z(10,10))),3);
+        stable(sweptWatch,swept,sample(false,Map.of(B,z(20,20),C,z(9,10))),4);
+        check(swept.partial(), "a scrolled list alone cannot prove the ledger covers every card");
+        var later = new DeliveryZoneSweep.Result(Map.of(A,z(18,20),B,z(20,20),C,z(9,10)),true);
+        swept.offerInitialSweep(later,START+5*M);
+        swept.refreshRemaining(later.zones());
+        check(!swept.partial() && swept.partialReason().isEmpty() && swept.metrics(START+5*M,true).completed() == 3,
+                "an entire sweep whose 초기-남은 drop matches the ledger on every card makes the day complete");
+
+        var missed = day();
+        var missedWatch = new DeliveryProgress.Watch();
+        stable(missedWatch,missed,sample(false,Map.of(A,z(20,20))),0);
+        stable(missedWatch,missed,sample(false,Map.of(A,z(19,20))),1);
+        var gap = new DeliveryZoneSweep.Result(Map.of(A,z(19,20),B,z(8,10)),true);
+        missed.offerInitialSweep(gap,START+2*M);
+        missed.refreshRemaining(gap.zones());
+        check(missed.partial() && missed.partialReason().equals("첫 확인 때 일부 구역만 보임"),
+                "a card delivered before it was ever seen keeps the day partial");
+
         var started = day();
         stable(new DeliveryProgress.Watch(),started,sample(true,Map.of(A,z(9,10))),0);
         check(started.partial() && started.partialReason().equals("첫 확인 전에 배송한 건 있음"),
