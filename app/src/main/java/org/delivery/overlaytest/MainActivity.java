@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private static final int ACTIVE_MINT = 0xFF6EE7B7;
     private static final int BACKUP_SETTINGS = 4202, FONT_BLOCK_CONSENT = 4203;
     private Switch fontBlock;
-    private TextView fontBlockStatus, menuTapStatus;
+    private TextView fontBlockStatus, menuTapStatus, updateNoticeStatus;
     private android.widget.CompoundButton.OnCheckedChangeListener fontBlockListener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences settings;
@@ -1067,6 +1067,7 @@ public final class MainActivity extends Activity {
         setFontBlockChecked(settings.getBoolean(FontBlockVpnService.ENABLED, false));
         if (fontBlockStatus != null) fontBlockStatus.setText(FontBlockVpnService.status());
         if (menuTapStatus != null) menuTapStatus.setText(MenuTapGuard.status());
+        if (updateNoticeStatus != null) updateNoticeStatus.setText(UpdateNotice.status(this));
         ServiceRecovery.opened(this);
         MaintenanceJob.syncBackup(this);
         handler.post(refresh);
@@ -1250,6 +1251,11 @@ public final class MainActivity extends Activity {
                 12, ui.muted, false);
         footer.setGravity(Gravity.CENTER);
         place(body, footer, 0);
+        if (UpdateNotice.QUICK) {
+            updateNoticeStatus = label(UpdateNotice.status(this), 12, ui.muted, false);
+            updateNoticeStatus.setGravity(Gravity.CENTER);
+            place(body, updateNoticeStatus, 0);
+        }
     }
 
     private void updateStatusBadges(boolean desired, boolean running) {
