@@ -29,6 +29,11 @@ final class LoadingProbe {
     /** Every window change, whatever the loader looks like: time, app windows and the top class. */
     private static final ArrayDeque<String> timeline = new ArrayDeque<>();
     private static String lastWindows = "";
+    /** Shape of Smile Master's top window, sampled for a while after each screen change. */
+    private static final ArrayDeque<String> structure = new ArrayDeque<>();
+    private static String lastStructure = "";
+    private static long watchUntil, watchStart;
+    private static final Runnable SAMPLE = LoadingProbe::sample;
     private static AccessibilityService service;
     private static String activity = "";
     private static final Runnable CHECK = LoadingProbe::check;
@@ -46,6 +51,11 @@ final class LoadingProbe {
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getClassName() != null) {
             activity = shortName(event.getClassName());
             note("창 " + activity);
+            long now = SystemClock.elapsedRealtime();
+            if (now > watchUntil) { watchStart = now; lastStructure = ""; }
+            watchUntil = now + 20_000;
+            MAIN.removeCallbacks(SAMPLE);
+            MAIN.postDelayed(SAMPLE, 100);
         }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED)
             MAIN.post(LoadingProbe::noteWindows);
@@ -97,6 +107,78 @@ final class LoadingProbe {
         note("창 목록 " + now);
     }
 
+    /**
+     * Class counts, page text count and small centered views with no text (spinner candidates) of the
+     * top Smile Master window. Saved only when it changes, with the time since the screen changed.
+     */
+    private static void sample() {
+        var owner = service;
+        long now = SystemClock.elapsedRealtime();
+        if (owner == null || now > watchUntil) return;
+        MAIN.postDelayed(SAMPLE, 300);
+        List<AccessibilityWindowInfo> windows;
+        try { windows = owner.getWindows(); } catch (RuntimeException unavailable) { return; }
+        AccessibilityNodeInfo top = null;
+        for (var window : windows) {
+            if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+            AccessibilityNodeInfo root;
+            try { root = window.getRoot(); } catch (RuntimeException gone) { continue; }
+            if (root != null && root.getPackageName() != null && DeliveryService.MALPS.contentEquals(root.getPackageName())) { top = root; break; }
+        }
+        if (top == null) return;
+        var metrics = owner.getResources().getDisplayMetrics();
+        var shape = new Shape(metrics.widthPixels / 2, metrics.heightPixels / 2);
+        shapeWalk(top, shape, false);
+        var counts = new StringBuilder();
+        shape.classes.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(8)
+                .forEach(e -> counts.append(counts.length() > 0 ? " " : "").append(e.getKey()).append(e.getValue()));
+        String now2 = "칸 " + shape.nodes + (shape.nodes > 1_500 ? "+" : "") + " · 웹 글자 " + shape.webText
+                + " · " + counts + (shape.candidates.length() > 0 ? "\n      가운데 작은 칸: " + shape.candidates : "")
+                + (shape.covers.length() > 0 ? "\n      화면 덮는 칸: " + shape.covers : "");
+        if (now2.equals(lastStructure)) return;
+        lastStructure = now2;
+        structure.addLast(String.format(Locale.KOREA, "  %tH:%<tM:%<tS.%<tL (+%.1f초) ", System.currentTimeMillis(),
+                (now - watchStart) / 1000.0) + now2);
+        while (structure.size() > 40) structure.removeFirst();
+    }
+
+    private static final class Shape {
+        final int cx, cy;
+        int nodes, webText;
+        final java.util.HashMap<String, Integer> classes = new java.util.HashMap<>();
+        final StringBuilder candidates = new StringBuilder(), covers = new StringBuilder();
+        Shape(int cx, int cy) { this.cx = cx; this.cy = cy; }
+    }
+
+    private static void shapeWalk(AccessibilityNodeInfo node, Shape shape, boolean inWeb) {
+        if (node == null || shape.nodes++ > 1_500) return;
+        String cls = node.getClassName() == null ? "?" : shortName(node.getClassName());
+        boolean visible = node.isVisibleToUser();
+        if (visible) shape.classes.merge(cls, 1, Integer::sum);
+        boolean web = inWeb || cls.endsWith("WebView");
+        CharSequence text = node.getText(), said = node.getContentDescription();
+        boolean hasText = text != null && text.toString().trim().length() > 0 || said != null && said.toString().trim().length() > 0;
+        if (visible && web && hasText) shape.webText++;
+        if (visible && !hasText) {
+            var box = new Rect();
+            node.getBoundsInScreen(box);
+            int w = box.width(), h = box.height();
+            if (w >= 24 && h >= 24 && w <= 420 && h <= 420 && Math.abs(box.centerX() - shape.cx) < 300
+                    && Math.abs(box.centerY() - shape.cy) < 500 && shape.candidates.length() < 220)
+                shape.candidates.append(shape.candidates.length() > 0 ? ", " : "").append(cls).append(web ? "(웹)" : "")
+                        .append(' ').append(w).append('×').append(h).append('@').append(box.centerX()).append(',').append(box.centerY());
+            if (w >= shape.cx * 2 * 9 / 10 && h >= shape.cy * 2 * 6 / 10 && !cls.endsWith("WebView") && shape.covers.length() < 160
+                    && node.getParent() != null)
+                shape.covers.append(shape.covers.length() > 0 ? ", " : "").append(cls).append(web ? "(웹)" : "")
+                        .append(' ').append(w).append('×').append(h).append(node.isClickable() ? " 누름" : "");
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child;
+            try { child = node.getChild(i); } catch (RuntimeException gone) { continue; }
+            shapeWalk(child, shape, web);
+        }
+    }
+
     static String report() {
         var out = new StringBuilder("스마일 마스터 로딩 진단 · ").append(BuildConfig.VERSION_NAME).append(' ');
         String sha = BuildConfig.SOURCE_COMMIT;
@@ -108,6 +190,8 @@ final class LoadingProbe {
         if (episodes.isEmpty()) out.append("\n아직 없음 · 스마일 마스터에서 로딩이 길게 뜬 뒤 다시 복사해 주세요.");
         for (String episode : episodes) out.append("\n\n").append(episode);
         out.append("\n\n").append(LoadingGuard.report());
+        out.append("\n\n화면 구조 변화 (화면이 바뀐 뒤 20초 동안, 최근 ").append(structure.size()).append("건)");
+        for (String line : structure) out.append('\n').append(line);
         out.append("\n\n창 변화 기록 (최근 ").append(timeline.size()).append("건)");
         for (String line : timeline) out.append('\n').append(line);
         out.append("\n\n최근 주소 조회 (마지막 40건)\n").append(FontBlockVpnService.recentLookups(40, -1, -1));
