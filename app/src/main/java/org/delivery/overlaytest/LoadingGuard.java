@@ -14,22 +14,22 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 로딩 자동 닫기: Smile Master sometimes keeps its loading window over 배달완료 or 집하완료 long after
- * the page is ready, and one Back closes it. This presses Back once for the driver, only when:
- * the switch is on; the window is a bare loading window (smaller than the screen, no text, nothing to
- * press); it appeared right after a screen opened, not after a 전송/저장 tap; it is still there after
- * WAIT_MS and again at the moment of pressing. Never more than once per loading window.
+ * 로딩 자동 닫기: Smile Master sometimes leaves its page loader (rings in the middle of the screen) on
+ * 배달완료 or 집하완료 for half a minute, and one Back clears it and shows the list. This presses Back
+ * once for the driver, only when: the switch is on; the loader ({@link LoadingSpinner}) appeared within
+ * ENTRY_MS of a screen opening, not after a 전송/저장-like tap; it is still there after WAIT_MS and again
+ * at the moment of pressing. After pressing it stays quiet for QUIET_MS.
  */
 final class LoadingGuard {
     static final String ENABLED = "loading_guard_enabled";
     static final long WAIT_MS = 4_000;
-    private static final long POLL_MS = 400, ENTRY_MS = 2_500, GIVE_UP_MS = 90_000;
+    private static final long POLL_MS = 400, ENTRY_MS = 4_000, WATCH_MS = 60_000, QUIET_MS = 20_000;
     /** A tap on one of these may start a real save; its loading window is never closed. */
     private static final String[] SAVING = {"전송", "저장", "등록", "처리", "확인", "서명", "촬영", "완료처리", "보내기"};
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ArrayDeque<String> log = new ArrayDeque<>();
     private static AccessibilityService service;
-    private static long screenOpened = -1, savingTap = -1, seen = -1;
+    private static long screenOpened = -1, savingTap = -1, seen = -1, pressed = -1;
     private static boolean acted;
     private static int closed;
     private static final Runnable CHECK = LoadingGuard::check;
@@ -44,7 +44,8 @@ final class LoadingGuard {
             return;
         }
         if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && type != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return;
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && seen < 0) screenOpened = now;
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        if (seen < 0) screenOpened = now;
         if (!on) return;
         MAIN.removeCallbacks(CHECK);
         MAIN.postDelayed(CHECK, 200);
@@ -60,10 +61,14 @@ final class LoadingGuard {
         var owner = service;
         if (owner == null) return;
         long now = SystemClock.elapsedRealtime();
-        boolean loading = loadingWindow(owner);
+        boolean loading = spinnerShown(owner);
         if (!loading) {
             seen = -1;
             acted = false;
+            if (screenOpened >= 0 && now - screenOpened < ENTRY_MS) {
+                MAIN.removeCallbacks(CHECK);
+                MAIN.postDelayed(CHECK, POLL_MS);
+            }
             return;
         }
         if (seen < 0) {
@@ -71,23 +76,59 @@ final class LoadingGuard {
             acted = false;
             boolean entry = screenOpened >= 0 && now - screenOpened <= ENTRY_MS;
             boolean saving = savingTap >= 0 && now - savingTap <= 15_000;
-            if (!entry || saving) {
-                acted = true; // not an entry spinner: leave it to the driver
-                note(saving ? "저장 버튼 뒤 로딩 · 건드리지 않음" : "화면 진입 로딩이 아님 · 건드리지 않음");
-            }
+            boolean quiet = pressed >= 0 && now - pressed < QUIET_MS;
+            if (!entry || saving || quiet) acted = true; // not a fresh entry loader: leave it to the driver
+            if (saving) note("저장 버튼 뒤 로딩 · 건드리지 않음");
+            else if (!entry && !quiet) note("화면 진입 로딩이 아님 · 건드리지 않음");
         }
         if (!acted && now - seen >= WAIT_MS) {
             // Look once more right before pressing: a Back with the window gone would leave the screen.
-            if (loadingWindow(owner)) {
+            if (spinnerShown(owner)) {
                 acted = true;
                 closed++;
+                pressed = now;
                 note(String.format(Locale.KOREA, "%.1f초 뒤 뒤로가기로 닫음", (now - seen) / 1000.0));
                 owner.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
             }
         }
-        if (now - seen < GIVE_UP_MS) {
+        if (now - seen < WATCH_MS) {
             MAIN.removeCallbacks(CHECK);
             MAIN.postDelayed(CHECK, POLL_MS);
+        }
+    }
+
+    /** The top Smile Master window shows the page loader in the middle. */
+    static boolean spinnerShown(AccessibilityService owner) {
+        List<AccessibilityWindowInfo> windows;
+        try { windows = owner.getWindows(); } catch (RuntimeException unavailable) { return false; }
+        for (var window : windows) {
+            if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+            AccessibilityNodeInfo root;
+            try { root = window.getRoot(); } catch (RuntimeException gone) { continue; }
+            if (root == null || root.getPackageName() == null || !DeliveryService.MALPS.contentEquals(root.getPackageName())) continue;
+            var boxes = new java.util.ArrayList<int[]>();
+            collect(root, boxes, false, new int[1]);
+            var metrics = owner.getResources().getDisplayMetrics();
+            return LoadingSpinner.matches(boxes.toArray(new int[0][]), metrics.widthPixels, metrics.heightPixels);
+        }
+        return false;
+    }
+
+    /** Boxes of visible, text-less nodes inside the page. */
+    private static void collect(AccessibilityNodeInfo node, java.util.List<int[]> boxes, boolean inWeb, int[] seen) {
+        if (node == null || seen[0]++ > 1_500) return;
+        String cls = node.getClassName() == null ? "" : node.getClassName().toString();
+        boolean web = inWeb || cls.endsWith("WebView");
+        if (inWeb && node.isVisibleToUser() && boxes.size() < 400) {
+            CharSequence text = node.getText(), said = node.getContentDescription();
+            if ((text == null || text.toString().trim().isEmpty()) && (said == null || said.toString().trim().isEmpty())) {
+                var box = new Rect();
+                node.getBoundsInScreen(box);
+                boxes.add(new int[]{box.left, box.top, box.right, box.bottom});
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            try { collect(node.getChild(i), boxes, web, seen); } catch (RuntimeException gone) { }
         }
     }
 

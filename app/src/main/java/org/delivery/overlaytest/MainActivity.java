@@ -348,7 +348,7 @@ public final class MainActivity extends Activity {
         loadingGuard.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(LoadingGuard.ENABLED, checked).apply());
         place(options, loadingGuard, 4);
-        place(options, label("배달완료·집하완료 화면에 들어갈 때 로딩 창이 4초 넘게 남아 있으면 SM비서가 뒤로가기를 한 번 눌러 닫아요. "
+        place(options, label("배달완료·집하완료 화면에 들어갈 때 가운데 로딩 표시가 4초 넘게 남아 있으면 SM비서가 뒤로가기를 한 번 눌러 닫아요. "
                 + "전송·저장을 누른 뒤의 로딩은 건드리지 않아요.", 13, ui.muted, false), 2);
         if (LoadingProbe.ENABLED) {
             Button loadingProbe = new Button(this);
