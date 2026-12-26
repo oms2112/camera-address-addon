@@ -24,7 +24,7 @@ $output = Join-Path $repo 'build/host-pickup-fixtures'
 New-Item -Path $output -ItemType Directory -Force | Out-Null
 $cp = "$output$([IO.Path]::PathSeparator)$dependencies"
 $source = Join-Path $repo 'app/src/main/java/org/delivery/overlaytest'
-$classes = @('PickupText','PickupRules','PickupRulePatterns','PickupRuleManifest','BatchPickupParser',
+$classes = @('FontBlockDns','PickupText','PickupRules','PickupRulePatterns','PickupRuleManifest','BatchPickupParser',
     'PickupBatchCommon','PickupRecipientList','PickupImportText','PickupBatch','PickupBatchItem',
     'PickupBatchResult','PickupAddress','PickupRegions','PickupFare','PickupBatchRunState','PickupRuleSignature','PickupCargoDraft','PickupPartyEdit',
     'PickupDeliveryTable','PickupPhotoImport','DeliveryProgress','DeliveryProgressReader','DeliveryProgressText','DeliveryProgressPlacement','DeliveryProgressDashboard','DeliveryZoneSweep','DeliveryCardDiagnostic','DeliverySwipeProbe','DeliveryWindowReadAudit','DeliveryManualZoneScan','PickupCompletionText','PickupTally','CodLedger')
@@ -71,6 +71,7 @@ Check-Fixtures 'PostalAddressDisplayFixtures'
 Check-Fixtures 'PickupCompletionFixtures'
 Check-Fixtures 'PickupTallyFixtures'
 Check-Fixtures 'CodLedgerFixtures'
+Check-Fixtures 'FontBlockDnsFixtures'
 Check-Review $bundled
 foreach ($channel in @(@($LiveBundle, 'parser-live'), @($StagingBundle, 'parser-staging'))) {
     if (!$channel[0]) { continue }

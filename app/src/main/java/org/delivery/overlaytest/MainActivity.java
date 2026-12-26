@@ -30,7 +30,9 @@ import android.widget.Toast;
 
 public final class MainActivity extends Activity {
     private static final int ACTIVE_MINT = 0xFF6EE7B7;
-    private static final int BACKUP_SETTINGS = 4202;
+    private static final int BACKUP_SETTINGS = 4202, FONT_BLOCK_CONSENT = 4203;
+    private Switch fontBlock;
+    private android.widget.CompoundButton.OnCheckedChangeListener fontBlockListener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences settings;
     private TextView status;
@@ -316,6 +318,26 @@ public final class MainActivity extends Activity {
                 }).show());
         ui.action(voiceEngineHelp, ui.ink, ui.tonal, true);
         place(options, voiceEngineHelp, 4);
+
+        divider(features);
+        options = collapsibleSection(features, "스마일 마스터 빠르게", "구글 글꼴 차단",
+                R.drawable.ui_fresh, ui.info, 1, () -> enabledCount(settings.getBoolean(FontBlockVpnService.ENABLED, false)));
+        fontBlock = new Switch(this);
+        fontBlock.setText("구글 글꼴 차단");
+        ui.toggle(fontBlock);
+        fontBlock.setChecked(settings.getBoolean(FontBlockVpnService.ENABLED, false));
+        fontBlockListener = (button, checked) -> {
+            if (checked) confirmFontBlock();
+            else {
+                settings.edit().putBoolean(FontBlockVpnService.ENABLED, false).apply();
+                FontBlockVpnService.stop(this);
+            }
+        };
+        fontBlock.setOnCheckedChangeListener(fontBlockListener);
+        place(options, fontBlock, 4);
+        place(options, label("인터넷이 느릴 때 스마일 마스터 사진촬영·서명 화면이 늦게 뜨는 원인인 구글 글꼴 내려받기를 막아요. "
+                + "스마일 마스터에만 적용되고, 다른 앱의 인터넷은 그대로예요.", 13, ui.muted, false), 2);
+        place(options, label("휴대폰 위에 VPN 표시가 떠요. Tailscale 같은 다른 VPN과는 함께 쓸 수 없어요.", 13, ui.muted, false), 2);
 
         divider(features);
         options = collapsibleSection(features, "주소 사진 저장", "사진 저장 · 확인 버튼 · 개인정보",
@@ -1025,6 +1047,8 @@ public final class MainActivity extends Activity {
         if (voiceEngineHelp != null) voiceEngineHelp.setVisibility(AddressSpeech.needsEngineHelp(this)
                 ? android.view.View.VISIBLE : android.view.View.GONE);
         if (DeliveryService.current != null) DeliveryService.current.syncEnabled();
+        // Another VPN may have taken over since; the service turned the switch off then.
+        setFontBlockChecked(settings.getBoolean(FontBlockVpnService.ENABLED, false));
         ServiceRecovery.opened(this);
         MaintenanceJob.syncBackup(this);
         handler.post(refresh);
@@ -1032,8 +1056,48 @@ public final class MainActivity extends Activity {
         if (!trialPromptShown && mayStartTrial()) showTrial(false);
     }
 
+    private void confirmFontBlock() {
+        new AlertDialog.Builder(this).setTitle("구글 글꼴 차단")
+                .setMessage("스마일 마스터가 구글 글꼴을 내려받지 못하게 막아 화면이 빨리 뜨게 해요. "
+                        + "글씨체는 휴대폰 기본 글꼴로 바뀌어요.\n\n"
+                        + "이 기능은 안드로이드 VPN을 사용해요. 스마일 마스터의 주소 조회만 SM비서를 거치고, "
+                        + "구글 글꼴 주소 두 개만 막고 나머지는 공용 DNS로 그대로 보내요. 내용은 저장하거나 보내지 않아요.\n\n"
+                        + "• 다음 창에서 VPN 연결을 허용해 주세요.\n"
+                        + "• Tailscale 같은 다른 VPN을 켜면 이 기능은 꺼져요.\n"
+                        + "• 휴대폰 설정의 '개인 DNS'를 켜 두었다면 꺼야 작동해요.\n"
+                        + "• 켠 뒤 스마일 마스터를 한 번 완전히 닫았다가 다시 열어 주세요.")
+                .setNegativeButton("취소", (dialog, which) -> setFontBlockChecked(false))
+                .setOnCancelListener(dialog -> setFontBlockChecked(false))
+                .setPositiveButton("켜기", (dialog, which) -> {
+                    Intent consent = android.net.VpnService.prepare(this);
+                    if (consent == null) onActivityResult(FONT_BLOCK_CONSENT, RESULT_OK, null);
+                    else {
+                        try { startActivityForResult(consent, FONT_BLOCK_CONSENT); }
+                        catch (RuntimeException unavailable) { setFontBlockChecked(false); }
+                    }
+                }).show();
+    }
+
+    private void setFontBlockChecked(boolean checked) {
+        if (fontBlock == null) return;
+        fontBlock.setOnCheckedChangeListener(null);
+        fontBlock.setChecked(checked);
+        fontBlock.setOnCheckedChangeListener(fontBlockListener);
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == FONT_BLOCK_CONSENT) {
+            boolean ok = result == RESULT_OK;
+            settings.edit().putBoolean(FontBlockVpnService.ENABLED, ok).apply();
+            setFontBlockChecked(ok);
+            if (ok) {
+                FontBlockVpnService.start(this);
+                android.widget.Toast.makeText(this, "구글 글꼴 차단을 켰어요. 스마일 마스터를 다시 열어 주세요.",
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (request == BACKUP_SETTINGS && result == RESULT_OK) {
             ServiceRecovery.preferenceChanged(this);
             recreate();

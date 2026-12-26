@@ -33,6 +33,10 @@
         <activity android:name=".DailyInspectionActivity" android:exported="false"
             android:launchMode="singleTop" android:windowSoftInputMode="adjustResize"
             android:theme="@style/DashboardTheme" />
+        <service android:name=".FontBlockVpnService" android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+        </service>
         <receiver android:name=".InspectionReminders" android:exported="false" />
         <receiver android:name=".InspectionWidget" android:exported="true"
             android:label="SM비서 일상 점검">
