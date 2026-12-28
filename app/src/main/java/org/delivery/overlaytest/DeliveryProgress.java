@@ -173,8 +173,8 @@ final class DeliveryProgress {
     static final class ScanLoadWatch {
         private static final long WINDOW_MS = 10_000;
         static final long SETTLE_MS = 1_000;
-        record Read(String moved,int scans) {
-            private static final Read NONE = new Read(null,0);
+        record Read(String moved,int scans,boolean settled) {
+            private static final Read NONE = new Read(null,0,false);
         }
         private int scans;
         private long seenAt = -1, pendingAt;
@@ -224,7 +224,7 @@ final class DeliveryProgress {
                 }
                 listed = pending;
             }
-            return moved == null && scans == 0 ? Read.NONE : new Read(moved,scans);
+            return new Read(moved,scans,true);
         }
 
         private static Map<String,Zone> without(Map<String,Zone> cards,String key) {
@@ -1238,11 +1238,13 @@ final class DeliveryProgress {
         }
 
         private static final long ROUND_GUARD_MS = 2*60_000, ROUND_REST_MS = 10*60_000;
+        // The way to the next address between two scanned batches is work, so only a long gap is a break there.
+        private static final long SCAN_REST_MS = 30*60_000, SCAN_RECENT_MS = 30*60_000, SCAN_GUARD_MS = 30_000;
 
         /** The time between two rounds is a break. A break the driver already took there is kept as it is. */
-        private void restBetweenRounds(long now) {
+        private void restBetweenRounds(long now,long least) {
             long from = changes.get(changes.size()-1).at(), to = paused() ? pausedAt : now;
-            if (to-from < ROUND_REST_MS) return;
+            if (to-from < least) return;
             if (!breaks.isEmpty()) from = Math.max(from,breaks.get(breaks.size()-1).to());
             if (to > from) breaks.add(new Break(from,to));
         }
@@ -1317,19 +1319,9 @@ final class DeliveryProgress {
 
             for (String key : List.copyOf(zones.keySet()))
                 if (untouchedTemporary(key) && !loads.containsKey(key)) forgetZone(key);
-            if (followup) {
-                // An extra scan that left the list without a receipt stays as an open question.
-                additional.forEach((key,load) -> { if (!loads.containsKey(key)) setLoad(key,new Zone(load.unresolved(),null)); });
-                additional.clear();
-                additionalCompleted = 0;
-            }
-            for (var entry : zones.entrySet()) {
-                long done = doneIn(entry.getKey());
-                if (entry.getValue().remaining() != 0 || done <= 0) continue;
-                comparedZones.putIfAbsent(entry.getKey(),entry.getValue());
-                routeStarts.putIfAbsent(entry.getKey(),new RouteStart((int)Math.min(999_999,done),true,false,false));
-            }
-            if (allDone) restBetweenRounds(now);
+            if (followup) foldAdditional(loads);
+            settleFinishedStarts();
+            if (allDone) restBetweenRounds(now,ROUND_REST_MS);
             loads.forEach(this::setLoad);
             refreshRemaining(sweep.zones());
             rememberNames(names);
@@ -1348,33 +1340,121 @@ final class DeliveryProgress {
             return (int)Math.min(Integer.MAX_VALUE,added);
         }
 
-        /** New scans can put parcels back in a finished zone. The scan messages must cover every added parcel. */
-        int addScans(Map<String,Zone> cards,int scans,long now) {
-            if (scans < 1 || !date(now).equals(date) || followupMode()) return 0;
+        /** Time left before a card of a zone that just finished can be trusted, or 0. */
+        long scanGuardLeft(long now) {
+            return changes.isEmpty() ? 0 : Math.max(0,changes.get(changes.size()-1).at()+SCAN_GUARD_MS-now);
+        }
+
+        /** Cheap check before a copy of the day is made: a listed card holds parcels this day calls finished. */
+        boolean mayAddScans(Map<String,Zone> cards) {
+            boolean followup = followupMode();
+            return cards.entrySet().stream().anyMatch(card -> card.getValue().remaining() > 0
+                    && (followup || finishedZone(card.getKey())));
+        }
+
+        private boolean finishedZone(String key) {
+            Zone compared = comparedZones.get(key);
+            return zones.containsKey(key) && (closedZone(key) || compared != null && compared.remaining() == 0);
+        }
+
+        /**
+         * New scans can put parcels back in a finished zone or in a finished day. A card is new load when the
+         * last scan came after everything recorded in its zone; otherwise the scan messages must cover it.
+         * It only adds load, never a completion.
+         */
+        int addScans(Map<String,Zone> cards,Map<String,String> names,int scans,long scannedAt,long now) {
+            boolean recent = scannedAt > 0 && scannedAt <= now && now-scannedAt <= SCAN_RECENT_MS && date(scannedAt).equals(date);
+            if (scans < 1 && !recent || !date(now).equals(date)) return 0;
+            boolean followup = followupMode();
             var loads = new LinkedHashMap<String,Zone>();
-            long added = 0;
+            var unproven = new HashSet<String>();
+            long credit = 0;
+            boolean tooSoon = false;
             for (var entry : cards.entrySet()) {
                 String key = entry.getKey();
-                if (entry.getValue().remaining() <= 0 || !zones.containsKey(key)) continue;
-                Zone compared = comparedZones.get(key);
-                if (!closedZone(key) && (compared == null || compared.remaining() > 0)) continue;
+                int remaining = entry.getValue().remaining();
+                if (remaining <= 0 || !key.matches(KEY) || !followup && !finishedZone(key)) continue;
+                var extra = additional.get(key);
+                // Parcels that already left this extra load still need the driver's answer first.
+                if (extra != null && extra.unresolved() > remaining) return 0;
+                long last = 0, confirmed = 0;
+                for (Change change : changes) if (change.key().equals(key)) {
+                    last = change.at();
+                    confirmed = change.driverConfirmed() ? change.count() : 0;
+                }
                 loads.put(key,entry.getValue());
-                added += entry.getValue().remaining();
+                boolean soon = last > now-SCAN_GUARD_MS;
+                if (recent && last < scannedAt && !soon && !(driverClosed.contains(key) && remaining <= confirmed)) continue;
+                unproven.add(key);
+                credit += remaining;
+                tooSoon |= soon;
             }
-            if (loads.isEmpty() || added > scans) return 0;
+            if (credit > scans) {
+                if (followup && tooSoon) return 0;
+                loads.keySet().removeAll(unproven);
+            }
+            var all = new HashSet<>(zones.keySet());
+            all.addAll(additional.keySet());
+            all.addAll(loads.keySet());
+            if (loads.isEmpty() || all.size() > 100) return 0;
+            long added = loads.values().stream().mapToLong(Zone::remaining).sum();
+            boolean sumIsDeparture = initialDeparture != null && initialDeparture == startedLoad() && manualDeparted == null
+                    && !beganAfterDeletion && !missedStart();
+            if (hasFirstDelivery() && zones.entrySet().stream()
+                    .allMatch(e -> e.getValue().remaining() == 0 || untouchedTemporary(e.getKey())))
+                restBetweenRounds(now,SCAN_REST_MS);
+            if (followup) {
+                foldAdditional(loads);
+                settleFinishedStarts();
+                coverRoute(loads.keySet());
+                measuredInterval++;
+            }
             loads.forEach(this::setLoad);
+            rememberNames(names);
             if (sweepSnapshot != null) {
                 var counts = new LinkedHashMap<>(sweepSnapshot.zones());
                 counts.putAll(loads);
                 sweepSnapshot = new DeliveryZoneSweep.Result(counts,sweepSnapshot.entire());
             }
+            if (sumIsDeparture && startedLoad() <= 999_999) {
+                initialDeparture = (int)startedLoad();
+                initialOffer = null;
+            }
             finished = false;
-            return (int)added;
+            return (int)Math.min(Integer.MAX_VALUE,added);
+        }
+
+        private long startedLoad() { return routeStarts.values().stream().mapToLong(RouteStart::count).sum(); }
+
+        /** Extra parcels outside the new load stay as an open question in the ordinary list. */
+        private void foldAdditional(Map<String,Zone> loads) {
+            additional.forEach((key,load) -> { if (!loads.containsKey(key)) setLoad(key,new Zone(load.unresolved(),null)); });
+            additional.clear();
+            additionalCompleted = 0;
+        }
+
+        /** A finished zone starts with at least what was delivered there, extra parcels included. */
+        private void settleFinishedStarts() {
+            for (var entry : zones.entrySet()) {
+                long done = doneIn(entry.getKey());
+                if (entry.getValue().remaining() != 0 || done <= 0) continue;
+                comparedZones.putIfAbsent(entry.getKey(),entry.getValue());
+                var start = routeStarts.get(entry.getKey());
+                if (start == null || start.count() < done)
+                    routeStarts.put(entry.getKey(),new RouteStart((int)Math.min(999_999,done),true,false,false));
+            }
         }
 
         /** The scanned parcel moved from "기타" to its own zone, so the first card must not count as another one. */
         boolean releaseTemporary(String key) {
-            if (followupMode() || !zones.containsKey(key) || !untouchedTemporary(key)) return false;
+            if (followupMode()) {
+                var extra = additional.get(key);
+                if (extra == null || extra.unresolved() != extra.remaining() || !untouchedTemporary(key)) return false;
+                additional.remove(key);
+                if (!zones.containsKey(key)) zoneNames.remove(key);
+                return true;
+            }
+            if (!zones.containsKey(key) || !untouchedTemporary(key)) return false;
             forgetZone(key);
             return true;
         }

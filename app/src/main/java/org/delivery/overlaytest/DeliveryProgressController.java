@@ -42,6 +42,7 @@ final class DeliveryProgressController {
     private final DeliveryProgress.AddedParcelWatch addedParcelWatch = new DeliveryProgress.AddedParcelWatch();
     private final DeliveryProgress.FollowupScanWatch followupScanWatch = new DeliveryProgress.FollowupScanWatch();
     private final DeliveryProgress.ScanLoadWatch scanLoadWatch = new DeliveryProgress.ScanLoadWatch();
+    private long lastScanAt;
     private long lastServerToastEvent = -1;
     private boolean awaitingDefaultFilter;
     private long filterChangedAt = -1;
@@ -377,12 +378,15 @@ final class DeliveryProgressController {
                     || sweep != null || manualScan != null) return;
             lastServerToastEvent = eventTime;
             if (store.today(now).followupMode()) followupScanWatch.scanned(SystemClock.elapsedRealtime());
-            else scanLoadWatch.scanned(SystemClock.elapsedRealtime());
+            scanLoadWatch.scanned(SystemClock.elapsedRealtime());
+            lastScanAt = now;
+            completionDiagnostic("스캔 성공 알림 수신 · 새 물량 확인 대기");
             service.requestDeliveryRead();
             return;
         }
         lastServerToastEvent = eventTime;
         followupScanWatch.reset();
+        if (notice == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED) lastScanAt = 0;
         String diagnostic = notice == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED
                 ? "스마일마스터 스캔정보 취소 알림 수신" : "스마일마스터 서버 전송 성공 알림 수신";
         if (DeliveryProgress.date(System.currentTimeMillis()).equals(date)
@@ -1103,7 +1107,7 @@ final class DeliveryProgressController {
                 showWhileLoading(day,reading,viewport,now);
                 return;
             }
-            if (!followup && compareSameZone && defaultFilter && !reader.missingNodes
+            if (compareSameZone && defaultFilter && !reader.missingNodes
                     && observeScanLoad(day,listed,names,DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading),now,uptime)) return;
             var currentCards = new LinkedHashMap<>(keys);
             if (followup) currentCards.entrySet().removeIf(e -> e.getValue().remaining() == 0
@@ -1326,14 +1330,24 @@ final class DeliveryProgressController {
             completionDiagnostic("기타 카드가 원래 구역으로 이동 · 물량 중복 제외 · 완료 추가 없음");
             changed = true;
         }
-        int added = read.scans() == 0 ? 0 : store.addScans(store.today(now),listed,read.scans(),now);
+        var current = store.today(now);
+        boolean ended = day.followupMode();
+        boolean wanted = (read.scans() > 0 || lastScanAt > 0) && current.mayAddScans(listed);
+        int added = read.settled() && wanted
+                ? store.addScans(current,listed,names,read.scans(),lastScanAt,now) : 0;
         if (added > 0) {
+            boolean rested = store.today(now).restEndsAt(now);
             scanLoadWatch.used(added);
-            completionDiagnostic("끝난 구역에 새 스캔 " + DeliveryProgressText.orders(added) + " 확인 · 물량에 추가 · 완료 추가 없음");
+            completionDiagnostic((ended ? "배송 종료 뒤" : "끝난 구역에") + " 새 스캔 " + DeliveryProgressText.orders(added)
+                    + " 확인 · 물량에 추가 · 완료 추가 없음" + (rested ? " · 자동 휴식" : ""));
+            if (ended || rested) Toast.makeText(service,"새 물량 " + DeliveryProgressText.orders(added) + "을 오늘 물량에 더했어요."
+                    + (rested ? "\n쉬는 시간은 휴식으로 뺐어요." : ""),Toast.LENGTH_LONG).show();
             changed = true;
         }
         if (!changed) {
             if (scanLoadWatch.waiting(uptime)) scheduleRecheck(DeliveryProgress.ScanLoadWatch.SETTLE_MS+100);
+            else if (wanted && now-lastScanAt < 60_000 && current.scanGuardLeft(now) > 0)
+                scheduleRecheck(current.scanGuardLeft(now)+100);
             return false;
         }
         watch.suspend();

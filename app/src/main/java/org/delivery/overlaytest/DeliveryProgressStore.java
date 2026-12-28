@@ -111,8 +111,9 @@ final class DeliveryProgressStore {
         return addLoad(day,now,candidate -> candidate.startRound(sweep,names,now));
     }
 
-    int addScans(DeliveryProgress.Day day,java.util.Map<String,DeliveryProgress.Zone> cards,int scans,long now) {
-        return addLoad(day,now,candidate -> candidate.addScans(cards,scans,now));
+    int addScans(DeliveryProgress.Day day,java.util.Map<String,DeliveryProgress.Zone> cards,
+                 java.util.Map<String,String> names,int scans,long scannedAt,long now) {
+        return addLoad(day,now,candidate -> candidate.addScans(cards,names,scans,scannedAt,now));
     }
 
     boolean releaseTemporary(DeliveryProgress.Day day,String key,long now) {

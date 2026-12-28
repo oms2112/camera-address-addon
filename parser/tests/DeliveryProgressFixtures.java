@@ -64,6 +64,7 @@ public final class DeliveryProgressFixtures {
         secondRoundWaitsForProof();
         timeBetweenRoundsIsABreak();
         scansReopenAFinishedZone();
+        scansAfterTheFinishJoinTheDay();
         temporaryScanCardIsNotCountedTwice();
         outsideBannerShowsSavedProgressWithoutPolling();
         outsideBannerExpansionFollowsScreenChangesOnly();
@@ -1475,13 +1476,72 @@ public final class DeliveryProgressFixtures {
     private static void scansReopenAFinishedZone() throws Exception {
         var day = firstRound(new DeliveryProgress.Watch(),false);
         var cards = Map.of(A,z(3,null));
-        check(day.addScans(cards,0,START+2*M) == 0 && day.addScans(cards,2,START+2*M) == 0 && day.zone(A).remaining() == 0,
-                "an old list without a matching number of scans stays finished");
-        check(day.addScans(cards,3,START+2*M) == 3 && day.addScans(cards,3,START+2*M) == 0,"three new scans are added once");
+        long at = START+2*M;
+        check(day.addScans(cards,Map.of(),0,0,at) == 0 && day.addScans(cards,Map.of(),2,0,at) == 0
+                && day.addScans(cards,Map.of(),0,START+M/2,at) == 0 && day.zone(A).remaining() == 0,
+                "an old list without a later or matching scan stays finished");
+        var later = DeliveryProgress.Day.read(day.date,day.json());
+        check(later.addScans(cards,Map.of(),1,START+M+5_000,START+M+10_000) == 0
+                && later.addScans(cards,Map.of(),0,START+M+5_000,START+M+40_000) == 3,
+                "a scan after the finish proves the card once the list had time to reload");
+        check(day.addScans(cards,Map.of(),3,0,at) == 3 && day.addScans(cards,Map.of(),3,0,at) == 0,"three new scans are added once");
         var saved = DeliveryProgress.Day.read(day.date,day.json());
         check(saved.zone(A).remaining() == 3 && saved.metrics(START+2*M,false).completed() == 5,"the reopened zone survives a restart");
         check(saved.confirmServerFinal(A,3,START+3*M) && saved.metrics(START+3*M,false).completed() == 8
                 && saved.routeProgress(Map.of()).total() == 8,"the next batch in the same zone is counted as well");
+    }
+
+    private static void scansAfterTheFinishJoinTheDay() throws Exception {
+        for (boolean sameZone : new boolean[]{true,false}) for (boolean observed : new boolean[]{true,false}) {
+            String where = " (same zone "+sameZone+", listed first "+observed+")";
+            var day = firstRound(new DeliveryProgress.Watch(),true);
+            String key = sameZone ? A : B;
+            var cards = Map.of(key,z(11,null));
+            if (observed) {
+                stable(new DeliveryProgress.Watch(),day,sample(false,cards),3);
+                check(day.additional().get(key).remaining() == 11,"the finished day first shows extra parcels"+where);
+            }
+            check(day.followupMode() && day.mayAddScans(cards),"the first batch looks like a finished day"+where);
+            var first = day.metrics(START+4*M,false);
+            check(day.addScans(cards,Map.of(key,"가상 1"),0,0,START+4*M) == 0,"no scan message adds nothing"+where);
+            check(day.addScans(cards,Map.of(key,"가상 1"),1,START+3*M,START+4*M) == 11 && !day.followupMode()
+                    && !day.finished() && day.additional().isEmpty(),"the next batch joins without a refresh"+where);
+            check(day.metrics(START+4*M,false).equals(first) && !day.restEndsAt(START+4*M),"no completion and no break is made up"+where);
+            var route = day.routeProgress(Map.of());
+            check(route.total() == 16 && route.remaining() == 11 && route.completed() == 5 && route.entire()
+                    && day.lastBannerRemaining() == 11 && day.departure().count() == 16,"both batches share one total"+where);
+            var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+            var watch = new DeliveryProgress.Watch();
+            stable(watch,saved,sample(false,cards),5);
+            stable(watch,saved,sample(false,Map.of(key,z(10,null))),6);
+            check(saved.metrics(START+6*M,false).completed() == 6 && saved.additional().isEmpty(),
+                    "a delivery counts by itself instead of asking"+where);
+            check(saved.confirmServerFinal(key,10,START+7*M) && saved.savedCompletion(START+7*M).count() == 16
+                    && saved.comparison().difference() == 0,"the day can finish again"+where);
+            check(saved.addScans(Map.of(C,z(1,null)),Map.of(C,"가상 3"),1,START+8*M,START+9*M) == 1
+                    && saved.routeProgress(Map.of()).total() == 17,"a third batch of one parcel joins as well"+where);
+        }
+        var open = firstRound(new DeliveryProgress.Watch(),true);
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,open,sample(false,Map.of(A,z(11,null))),3);
+        stable(watch,open,sample(false,Map.of(A,z(10,null))),4);
+        check(open.addScans(Map.of(A,z(10,null)),Map.of(),1,START+3*M,START+5*M) == 0,"an open question is answered first");
+        check(open.resolveAdditional(A,1,false,true,START+5*M)
+                && open.addScans(Map.of(A,z(12,null)),Map.of(),2,START+6*M,START+7*M) == 12
+                && open.routeProgress(Map.of()).total() == 18 && open.metrics(START+7*M,false).completed() == 6,
+                "after the answer the next scan joins the rest");
+        var temporary = firstRound(new DeliveryProgress.Watch(),true);
+        check(temporary.addScans(Map.of(C,z(1,null)),Map.of(C,"기타"),1,START+3*M,START+4*M) == 1
+                && temporary.releaseTemporary(C) && temporary.addScans(Map.of(A,z(1,null)),Map.of(),0,START+3*M,START+4*M) == 1
+                && temporary.routeProgress(Map.of()).total() == 6,"a temporary card that joined moves as one parcel");
+        var extra = firstRound(new DeliveryProgress.Watch(),true);
+        stable(new DeliveryProgress.Watch(),extra,sample(false,Map.of(C,z(1,null))),3);
+        extra.rememberNames(Map.of(C,"기타"));
+        check(extra.releaseTemporary(C) && extra.addScans(Map.of(A,z(1,null)),Map.of(),1,START+3*M,START+4*M) == 1
+                && extra.routeProgress(Map.of()).total() == 6,"an extra temporary card moves as one parcel");
+        var rested = firstRound(new DeliveryProgress.Watch(),true);
+        check(rested.addScans(Map.of(A,z(9,null)),Map.of(),1,START+60*M,START+61*M) == 9 && rested.restEndsAt(START+61*M),
+                "a long wait before the next scan is a break");
     }
 
     private static void temporaryScanCardIsNotCountedTwice() throws Exception {
