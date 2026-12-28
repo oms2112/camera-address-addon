@@ -29,7 +29,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 바로가기 버튼: one small button at the right edge, on 배달완료 and 집하완료 only, that goes to the other of the
+ * 바로가기 버튼: a small [<] at the right edge, on 배달완료 and 집하완료 only. Opened, so that a stray touch does
+ * nothing, it shows one button that goes to the other of the
  * two through the main screen. It presses only the system Back, those two menu tiles and 예 on
  * Smile Master's "이동 하시겠습니까?" about unsent scans; 전송, 저장 and every other dialog stay with the driver. QuickMove holds the rules.
  */
@@ -37,7 +38,7 @@ final class QuickMoveController {
     static final String ENABLED = "quick_move_enabled";
     private static final String POSITION = "quick_move_y";
     private static final long READ_DELAY_MS = 150, QUIET_READ_MS = 1_000, MOVE_POLL_MS = 120,
-            HIDE_GRACE_MS = 1_500;
+            HIDE_GRACE_MS = 1_500, FOLD_MS = 5_000;
     private static final int MAX_NODES = 3_000;
     private static final int WHITE = 0xFFF9FAFB, FILL = 0xE61F2933;
 
@@ -45,12 +46,12 @@ final class QuickMoveController {
     private final SharedPreferences settings;
     private final WindowManager windows;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable read = this::read, step = this::step;
+    private final Runnable read = this::read, step = this::step, fold = () -> { open = false; if (bar != null) render(); };
     private LinearLayout bar;
     private WindowManager.LayoutParams barParams;
     private String barState;
     private View shield;
-    private boolean readQueued;
+    private boolean readQueued, open;
     private QuickMove move;
     private String page = "";
     private long lastReadAt = -QUIET_READ_MS, lastPageAt;
@@ -107,6 +108,8 @@ final class QuickMoveController {
 
     private void start(String target) {
         if (move != null || target == null) return;
+        main.removeCallbacks(fold);
+        open = false;
         move = new QuickMove(target, SystemClock.elapsedRealtime());
         render();
         showShield();
@@ -372,7 +375,7 @@ final class QuickMoveController {
 
     private void render() {
         if (!enabled()) return;
-        String state = page + "|" + (move == null ? "" : move.target());
+        String state = page + "|" + open + "|" + (move == null ? "" : move.target());
         if (bar != null && state.equals(barState)) return;
         if (bar == null) {
             var view = new LinearLayout(service);
@@ -399,6 +402,22 @@ final class QuickMoveController {
             bar.addView(text(name(move.target()) + "로 이동 중…", WHITE), new LinearLayout.LayoutParams(-2, -1));
             return;
         }
+        var handle = new ImageView(service);
+        handle.setImageResource(R.drawable.ui_chevron_right);
+        handle.setImageTintList(ColorStateList.valueOf(WHITE));
+        handle.setScaleType(ImageView.ScaleType.CENTER);
+        handle.setScaleX(open ? 1 : -1);
+        handle.setContentDescription(open ? "바로가기 접기" : "바로가기 펼치기, 위아래로 끌면 옮길 수 있어요");
+        handle.setOnTouchListener(new Drag());
+        handle.setOnClickListener(v -> {
+            open = !open;
+            main.removeCallbacks(fold);
+            if (open) main.postDelayed(fold, FOLD_MS);
+            render();
+        });
+        // Narrow while folded, so it covers little of the parcel list.
+        bar.addView(handle, new LinearLayout.LayoutParams(dp(open ? 48 : 32), -1));
+        if (!open) return;
         String target = QuickMove.other(page);
         var button = new LinearLayout(service);
         button.setOrientation(LinearLayout.VERTICAL);
@@ -412,10 +431,9 @@ final class QuickMoveController {
         label.setTextSize(13);
         label.setPadding(0, 0, 0, 0);
         button.addView(label, new LinearLayout.LayoutParams(-2, -2));
-        button.setContentDescription(name(target) + " 화면으로 이동, 위아래로 끌면 옮길 수 있어요");
-        button.setOnTouchListener(new Drag());
+        button.setContentDescription(name(target) + " 화면으로 이동");
         button.setOnClickListener(v -> start(target));
-        bar.addView(button, new LinearLayout.LayoutParams(dp(48), -1));
+        bar.addView(button, new LinearLayout.LayoutParams(dp(64), -1));
     }
 
     private static String name(String target) {
@@ -453,6 +471,8 @@ final class QuickMoveController {
     }
 
     private void removeBar() {
+        main.removeCallbacks(fold);
+        open = false;
         var view = bar;
         bar = null;
         barState = null;
