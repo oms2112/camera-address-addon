@@ -333,8 +333,8 @@ public final class MainActivity extends Activity {
         quickMove.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(QuickMoveController.ENABLED, checked).apply());
         place(options, quickMove, 4);
-        place(options, label("스마일 마스터 오른쪽 끝에 작은 화살표가 떠요. 누르면 배송완료·집하완료 버튼이 펼쳐지고, 고른 화면으로 "
-                + "메인을 거쳐 대신 이동해요. 화살표는 위아래로 끌어 옮길 수 있어요.", 13, ui.muted, false), 2);
+        place(options, label("배달완료 화면에는 집하, 집하완료 화면에는 배송 버튼이 오른쪽 끝에 떠요. 누르면 메인을 거쳐 그 화면으로 "
+                + "대신 이동해요. 버튼은 위아래로 끌어 옮길 수 있어요.", 13, ui.muted, false), 2);
         place(options, label("전송이나 확인 버튼은 누르지 않아요. 전송 안 한 스캔이 있어 확인창이 뜨면 멈춰요.", 13, ui.muted, false), 2);
         fontBlock = new Switch(this);
         fontBlock.setText("구글 글꼴 차단");

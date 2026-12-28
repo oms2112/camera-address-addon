@@ -65,6 +65,11 @@ final class QuickMove {
         return new View(PAGES.contains(text) ? Kind.PAGE : Kind.GUARDED, text);
     }
 
+    /** The page the button goes to from this one, or null where there is no button. */
+    static String other(String page) {
+        return DELIVERY.equals(page) ? PICKUP : PICKUP.equals(page) ? DELIVERY : null;
+    }
+
     static String clean(String text) {
         return text == null ? "" : text.replaceAll("[\\s\\p{Z}]+", "");
     }

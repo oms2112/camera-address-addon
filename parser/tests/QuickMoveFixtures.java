@@ -65,6 +65,9 @@ public final class QuickMoveFixtures {
         move = new QuickMove("배달완료", 0);
         move.next(QuickMove.View.UNREADABLE, 0);
         check(move.next(QuickMove.View.UNREADABLE, 12_000) == QuickMove.Act.STOP_STUCK, "an unreadable screen gives up");
+        check("집하완료".equals(QuickMove.other("배달완료")) && "배달완료".equals(QuickMove.other("집하완료"))
+                && QuickMove.other("집배달예정") == null && QuickMove.other("롯데택배") == null,
+                "each of the two pages leads to the other, and no other page has a button");
         System.out.println("Quick move checks passed: " + checks);
     }
 
