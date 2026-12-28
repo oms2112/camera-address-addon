@@ -214,7 +214,6 @@ final class PickupTallyController {
      * goes back to 일반집하 by hand, the visit is left alone until they leave 집하완료.
      */
     private void autoComputerTab(Found found, Rect window) {
-        if (service.leavingPickup()) return;
         if (!found.computerPage() && !found.general) {
             autoTabUsed = false;
             generalSeenAt = 0;

@@ -65,19 +65,26 @@ public final class QuickMoveFixtures {
         move = new QuickMove("배달완료", 0);
         move.next(QuickMove.View.UNREADABLE, 0);
         check(move.next(QuickMove.View.UNREADABLE, 12_000) == QuickMove.Act.STOP_STUCK, "an unreadable screen gives up");
+        String title = "미전송 스캔데이터 확인.", ask = "전송완료가 안된 스캔데이터가 있습니다.\n이동 하시겠습니까?";
+        check(QuickMove.leaveQuestion(List.of(title, ask, "예", "아니오")), "the leave question is recognised");
+        check(!QuickMove.leaveQuestion(List.of(title, "전송완료가 안된 스캔데이터가 있습니다.\n전송후 페이지 이동이 가능합니다. \n전송 하시겠습니까?", "취소", "확인"))
+                && !QuickMove.leaveQuestion(List.of(title, "전송완료가 안된 스캔데이터가 있습니다. 전송 하시겠습니까?", "예", "아니오")),
+                "a question that offers to send is never answered");
+        check(!QuickMove.leaveQuestion(List.of("집하완료 전송", "스캔된 데이터 3건 집하완료를 전송합니다.", "아니오", "예"))
+                && !QuickMove.leaveQuestion(List.of("앱을 종료하시겠습니까?", "취소", "확인"))
+                && !QuickMove.leaveQuestion(List.of(title, ask, "예")), "nor any other box");
         move = new QuickMove("배달완료", 0);
-        var computer = page("집하완료").onComputerTab();
-        move.next(computer, 0);
-        check(move.next(computer, 300) == QuickMove.Act.GENERAL_TAB, "전산집하 is left through 일반집하");
-        check(move.next(computer, 420) == QuickMove.Act.WAIT, "the tab is pressed once");
-        check(move.next(page("집하완료"), 600) == QuickMove.Act.WAIT, "일반집하 settles");
-        check(move.next(page("집하완료"), 900) == QuickMove.Act.BACK, "then Back");
+        move.next(page("집하완료"), 0);
+        move.next(page("집하완료"), 300);
+        check(move.next(QuickMove.View.LEAVE_QUESTION, 600) == QuickMove.Act.WAIT, "the question settles");
+        check(move.next(QuickMove.View.LEAVE_QUESTION, 900) == QuickMove.Act.ANSWER_LEAVE && move.answered(), "and is answered once");
+        check(move.next(QuickMove.View.LEAVE_QUESTION, 1_000) == QuickMove.Act.WAIT, "not twice");
+        check(move.next(page("집하완료"), 1_100) == QuickMove.Act.WAIT, "no second Back while the page closes");
+        move.next(HOME, 1_300);
+        check(move.next(HOME, 1_800) == QuickMove.Act.OPEN_TILE, "the move goes on from the main screen");
         move = new QuickMove("배달완료", 0);
-        move.next(computer, 0);
-        move.next(computer, 300);
-        check(move.next(computer, 1_900) == QuickMove.Act.BACK && move.next(computer, 2_300) == QuickMove.Act.WAIT,
-                "a tab that will not change gets one plain Back");
-        check(QuickMove.badge("3 전송") == 3 && QuickMove.badge("전송") == 0 && QuickMove.badge(null) == 0, "the unsent badge");
+        move.next(QuickMove.View.LEAVE_QUESTION, 0);
+        check(move.next(QuickMove.View.LEAVE_QUESTION, 900) == QuickMove.Act.STOP_DIALOG, "a question the driver opened is theirs");
 
         check("집하완료".equals(QuickMove.other("배달완료")) && "배달완료".equals(QuickMove.other("집하완료"))
                 && QuickMove.other("집배달예정") == null && QuickMove.other("롯데택배") == null,

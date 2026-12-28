@@ -21,29 +21,24 @@ final class QuickMove {
         GUARDED,
         /** A confirm box or another small window over the page. */
         DIALOG,
+        /** "전송완료가 안된 스캔데이터가 있습니다. 이동 하시겠습니까?": 예 leaves the page and sends nothing. */
+        LEAVE_QUESTION,
         UNREADABLE
     }
 
-    /** computerTab: 집하완료 is on its 전산집하 tab. */
-    record View(Kind kind, String title, boolean computerTab) {
-        View(Kind kind, String title) { this(kind, title, false); }
-        View onComputerTab() { return new View(kind, title, true); }
-
-        static final View UNREADABLE = new View(Kind.UNREADABLE, ""), DIALOG = new View(Kind.DIALOG, "");
+    record View(Kind kind, String title) {
+        static final View UNREADABLE = new View(Kind.UNREADABLE, ""), DIALOG = new View(Kind.DIALOG, ""),
+                LEAVE_QUESTION = new View(Kind.LEAVE_QUESTION, "");
     }
 
-    /**
-     * GENERAL_TAB: show 일반집하 before leaving. Smile Master keeps scans on its server and refuses to
-     * leave only for unsent ones of the tab shown, so 전산집하 scans stay as they are and wait there.
-     */
-    enum Act { WAIT, BACK, GENERAL_TAB, OPEN_TILE, ARRIVED, STOP_DIALOG, STOP_GUARDED, STOP_STUCK }
+    enum Act { WAIT, BACK, ANSWER_LEAVE, OPEN_TILE, ARRIVED, STOP_DIALOG, STOP_GUARDED, STOP_STUCK }
 
     /** Titles of Smile Master 1.6.3 menu pages, without spaces. */
     private static final Set<String> PAGES = Set.of("집배달예정", "집배달출발", PICKUP, DELIVERY, "집배달현황",
             "분류코드검색", "화물추적", "재해예방");
     private static final String HOME_TITLE = "롯데택배";
     private static final long SETTLE_MS = 250, HOME_SETTLE_MS = 400, BLOCKED_MS = 800, STEP_MS = 3_000,
-            OPEN_MS = 5_000, TAB_MS = 1_500, TOTAL_MS = 12_000;
+            OPEN_MS = 5_000, TOTAL_MS = 12_000;
     private static final int MAX_BACKS = 3;
 
     /** A text on screen, in tree order. */
@@ -78,10 +73,22 @@ final class QuickMove {
         return DELIVERY.equals(page) ? PICKUP : PICKUP.equals(page) ? DELIVERY : null;
     }
 
-    /** The badge in 전송's text ("3 전송"), or 0. */
-    static int badge(CharSequence text) {
-        var number = java.util.regex.Pattern.compile("\\d{1,4}").matcher(text == null ? "" : text);
-        return number.find() ? Integer.parseInt(number.group()) : 0;
+    /**
+     * Whether the visible texts are Smile Master's question about leaving unsent scans. Version 1.6.3
+     * asked "전송 하시겠습니까?" under the same title, where the positive button starts a send, so any
+     * wording that offers to send is refused.
+     */
+    static boolean leaveQuestion(List<String> texts) {
+        boolean title = false, leave = false, yes = false, no = false;
+        for (String raw : texts) {
+            String text = clean(raw);
+            if (text.contains("전송하시겠습니까") || text.contains("전송후") || text.contains("전송합니다")) return false;
+            title |= text.contains("미전송스캔데이터확인");
+            leave |= text.contains("이동하시겠습니까");
+            yes |= text.equals("예");
+            no |= text.equals("아니오");
+        }
+        return title && leave && yes && no;
     }
 
     static String clean(String text) {
@@ -92,7 +99,7 @@ final class QuickMove {
     private final long startedAt;
     private final Set<String> left = new HashSet<>();
     private View last;
-    private long since, backAt, openedAt = -1, tabAt = -1;
+    private long since, backAt, openedAt = -1, answeredAt = -1;
     private boolean homeSeen;
 
     QuickMove(String target, long now) {
@@ -102,6 +109,9 @@ final class QuickMove {
 
     String target() { return target; }
 
+    /** Whether this move left unsent scans behind. */
+    boolean answered() { return answeredAt >= 0; }
+
     /** What to do for this read of the screen. BACK and OPEN_TILE are to be done once, right now. */
     Act next(View view, long now) {
         if (!view.equals(last)) {
@@ -110,6 +120,14 @@ final class QuickMove {
         }
         long steady = now - since;
         if (view.kind() == Kind.PAGE && view.title().equals(target)) return Act.ARRIVED;
+        if (view.kind() == Kind.LEAVE_QUESTION) {
+            // Only the question this move's own Back brought up, and only once.
+            if (answeredAt >= 0) return now - answeredAt >= STEP_MS ? Act.STOP_DIALOG : Act.WAIT;
+            if (left.isEmpty() || homeSeen) return steady >= BLOCKED_MS ? Act.STOP_DIALOG : Act.WAIT;
+            if (steady < SETTLE_MS) return Act.WAIT;
+            answeredAt = now;
+            return Act.ANSWER_LEAVE;
+        }
         if (view.kind() == Kind.DIALOG && steady >= BLOCKED_MS) return Act.STOP_DIALOG;
         if (view.kind() == Kind.GUARDED && steady >= BLOCKED_MS) return Act.STOP_GUARDED;
         if (now - startedAt >= TOTAL_MS) return Act.STOP_STUCK;
@@ -124,14 +142,6 @@ final class QuickMove {
         if (homeSeen || left.contains(view.title()) || left.size() >= MAX_BACKS)
             return now - Math.max(backAt, since) >= STEP_MS ? Act.STOP_STUCK : Act.WAIT;
         if (steady < SETTLE_MS) return Act.WAIT;
-        if (view.computerTab()) {
-            if (tabAt < 0) {
-                tabAt = now;
-                return Act.GENERAL_TAB;
-            }
-            // The tab did not change: go back anyway, and Smile Master's own question stops the move.
-            if (now - tabAt < TAB_MS) return Act.WAIT;
-        }
         left.add(view.title());
         backAt = now;
         return Act.BACK;

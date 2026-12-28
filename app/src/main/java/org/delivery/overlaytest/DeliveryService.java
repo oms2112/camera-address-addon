@@ -63,8 +63,6 @@ public final class DeliveryService extends AccessibilityService {
         return quickMove;
     }
 
-    boolean leavingPickup() { return quickMove != null && quickMove.leavingPickup(); }
-
     private PickupTallyController pickupTally() {
         if (pickupTally == null) pickupTally = new PickupTallyController(this);
         return pickupTally;
