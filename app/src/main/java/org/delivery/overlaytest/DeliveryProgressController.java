@@ -211,6 +211,8 @@ final class DeliveryProgressController {
         manualVerifiedAbsent.removeAll(present);
         var scope = new DeliveryProgressText.ReviewScope(wholeRowForReview,manualVerifiedAbsent);
         var overview = DeliveryProgressText.overview(day,counted,entire,current,observed,readable,selected,clippedKeys,scope,now);
+        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF))
+            store.voiceEstimate(overview == null ? null : overview.voiceEstimate());
         var reviewRows = new LinkedHashMap<String,DeliveryProgressText.ZoneRow>();
         if (overview != null) for (var row : overview.rows()) if (row.hasReviewAction()) reviewRows.put(row.key(),row);
         lastReviewRows = reviewRows;

@@ -1363,23 +1363,41 @@ public final class DeliveryProgressFixtures {
     }
 
     private static void voiceAnswerReportsOnlyVerifiedRemainingCounts() throws Exception {
-        for (String question : List.of("오늘 남은 배송이 몇 건이에요?", "배송 몇 건 남았어요",
-                "몇 건 남았어?", "남은 택배 알려줘", "지금 택배가 몇 개나 남아 있어요?",
-                "배송 얼마나 남았어요?", "오늘 남은 거 몇 개야?", "배송 중 남은 건수 좀 알려 줘",
-                "남은 배송 몇 건인지 알려 주세요", "잔여 물량 알려주세요")) {
-            check(DeliveryProgressText.matchesRemainingVoiceQuestion(List.of(question)),
-                    "voice accepts a natural remaining-count question: " + question);
-        }
-        check(DeliveryProgressText.matchesRemainingVoiceQuestion(List.of("택배를 남았어", "택배 몇 개 남았어"))
-                        && !DeliveryProgressText.matchesRemainingVoiceQuestion(List.of(
-                                "남은 배송 몇 건이야? 전송해 줘", "고객 주소 읽어줘", "배송 완료 몇 건이야"))
-                        && !DeliveryProgressText.matchesRemainingVoiceQuestion(null)
-                        && !DeliveryProgressText.matchesRemainingVoiceQuestion(List.of()),
-                "voice checks alternative candidates and accepts only a remaining-count question");
+        var remaining = DeliveryProgressText.VoiceQuestion.REMAINING;
+        var finish = DeliveryProgressText.VoiceQuestion.FINISH_TIME;
+        var completed = DeliveryProgressText.VoiceQuestion.COMPLETED;
+        var speed = DeliveryProgressText.VoiceQuestion.SPEED;
+        var unknown = DeliveryProgressText.VoiceQuestion.UNKNOWN;
+        Map.of(
+                remaining,List.of("오늘 남은 배송이 몇 건이에요?", "오늘 남은 거 몇 개야?", "배송 중 남은 건수 좀 알려 줘",
+                        "배달 몇 건 남았어", "배송 남은 거 몇 개야", "오늘 배송 남은 거 알려줘",
+                        "남은 배송", "몇 건 남았는데", "몇 건 남았냐", "남은 물건 몇 개야",
+                        "잔여 물량 알려주세요", "지금 택배가 몇 개나 남아 있어요?"),
+                finish,List.of("언제 끝날까", "몇 시에 끝나", "오늘 배송 몇 시쯤 끝나", "예상 완료 시각 알려줘"),
+                completed,List.of("몇 개 했어", "오늘 몇 건 했어", "배송 완료 몇 건이야", "완료 건수 알려줘"),
+                speed,List.of("속도 어때", "배송 속도 알려줘", "시간당 몇 건이야", "오늘 페이스 어때"),
+                unknown,List.of("남은 배송 몇 건이야? 전송해 줘", "남은 건수랑 완료 건수 알려줘", "고객 주소 읽어줘",
+                        "내일 몇 시에 끝나", "몇 시에 끝났어", "언제", "지금 완료해", "몇 개야",
+                        "운전 속도 어때", "다운로드 속도 어때", "속도 바꿔줘", "남은 건수 말하지 마",
+                        "언제 끝나고 속도 어때", "뭐야"))
+                .forEach((intent,phrases) -> phrases.forEach(phrase -> check(
+                        DeliveryProgressText.voiceQuestion(List.of(phrase)) == intent,
+                        "voice classification for " + phrase + " must be " + intent)));
+        check(DeliveryProgressText.voiceQuestion(List.of("택배를 남았어", "택배 몇 개 남았어")) == remaining
+                        && DeliveryProgressText.voiceQuestion(List.of("몇 건 남았어", "몇 개 했어")) == unknown
+                        && DeliveryProgressText.voiceQuestion(null) == unknown
+                        && DeliveryProgressText.voiceQuestion(List.of()) == unknown,
+                "alternative recognition candidates must agree on exactly one question");
         var day = day();
         String noRecord = "아직 확인된 기록이 없어요.";
+        check(DeliveryProgressText.voiceAnswer(unknown,day,START,null).equals(
+                "남은 건수, 끝나는 시간 중에 물어봐 주세요."), "ambiguous voice input asks for clarification");
         check(DeliveryProgressText.remainingVoiceAnswer(day,START).equals(noRecord),
                 "a blank day never says zero");
+        check(DeliveryProgressText.voiceAnswer(finish,day,START,null).contains("첫 배송")
+                        && DeliveryProgressText.voiceAnswer(speed,day,START,null).contains("기록이 부족")
+                        && DeliveryProgressText.voiceAnswer(completed,day,START,null).contains("확인된 기록은 없어요"),
+                "a day without a delivery has no speed, estimate or fabricated completion");
         var placeholder = sample(false,Map.of(C,z(0,null)));
         day.rememberVisibleRemaining(placeholder);
         check(DeliveryProgressText.remainingVoiceAnswer(day,START+M).equals(noRecord),
@@ -1390,11 +1408,14 @@ public final class DeliveryProgressFixtures {
         day.refreshRemaining(counts);
         day.setSweepSnapshot(partial,true);
         check(DeliveryProgressText.remainingVoiceAnswer(day,START+11*M).equals(
-                "마지막으로 확인한 구역 기준, 남은 배송은 32건입니다."), "older saved counts have no invented time");
+                "마지막으로 확인한 구역 기준, 남은 배송은 32건입니다. 확인 시각은 알 수 없어요."),
+                "older saved counts report an unknown confirmation time");
         check(day.rememberVoiceReadings(counts,START+M)
                         && !day.rememberVoiceReadings(counts,START+M+1),
                 "confirmation times update without writing on every poll");
         var restored = DeliveryProgress.Day.read(day.date,day.json());
+        check(DeliveryProgressText.remainingVoiceAnswer(restored,START+2*M).equals(
+                "마지막으로 확인한 구역 기준, 남은 배송은 32건입니다."), "a recent known time is distinct from an unknown time");
         check(DeliveryProgressText.remainingVoiceAnswer(restored,START+11*M).equals(
                 "10분 전 확인한 구역 기준, 남은 배송은 32건입니다."), "a saved partial count retains its real age");
         restored.rememberVoiceReadings(Map.of(A,counts.get(A)),START+11*M);
@@ -1414,10 +1435,47 @@ public final class DeliveryProgressFixtures {
         stable(watch,done,route(0,2),1);
         check(DeliveryProgressText.remainingVoiceAnswer(done,START+2*M).contains("남은 배송은 0건"),
                 "zero is spoken only after confirmed completion");
+        check(DeliveryProgressText.voiceAnswer(finish,done,START+2*M,null).contains("모두 끝났어요")
+                        && DeliveryProgressText.voiceAnswer(completed,done,START+2*M,null).contains("2건"),
+                "a finished route reports the saved completed count and has no projected finish");
         done.observeAdditional(Map.of(B,z(1,null)),false);
         done.rememberVoiceReadings(Map.of(B,z(1,null)),START+2*M);
         check(DeliveryProgressText.remainingVoiceAnswer(done,START+12*M).equals(
                 "10분 전 확인한 추가 구역 기준, 남은 추가 배송은 1건입니다."), "follow-up counts stay explicitly scoped");
+
+        var active = day();
+        var activeWatch = new DeliveryProgress.Watch();
+        stable(activeWatch,active,sample(false,Map.of(A,z(10,10))),0);
+        stable(activeWatch,active,sample(false,Map.of(A,z(9,10))),2);
+        check(DeliveryProgressText.voiceAnswer(finish,active,START+2*M,null).contains("기록이 부족")
+                        && DeliveryProgressText.voiceAnswer(speed,active,START+2*M,null).contains("기록이 부족"),
+                "one observed completion cannot make the speed or estimate ready");
+        var latest = sample(false,Map.of(A,z(8,10)));
+        stable(activeWatch,active,latest,4);
+        active.rememberVisibleRemaining(latest);
+        active.rememberVoiceReadings(latest.zones(),START+4*M);
+        var panel = DeliveryProgressText.overview(active,latest.zones(),false,true,latest.zones(),true,A,START+6*M);
+        var estimate = panel.voiceEstimate();
+        check(estimate != null && panel.eta().endsWith(DeliveryProgressText.time(estimate.finish()))
+                        && estimate.finish() == active.estimatedFinish(8,START+6*M,active.metrics(START+6*M,true)),
+                "voice estimate is the exact timestamp rendered in the delivery banner");
+        var etaAnswer = DeliveryProgressText.voiceAnswer(finish,active,START+16*M,estimate);
+        check(etaAnswer.contains("확인한 구역 기준, 지금 속도면") && etaAnswer.contains("10분 전 예상")
+                        && etaAnswer.contains("12분 전에 확인"),
+                "an older partial projection includes both scope and confirmation age: " + etaAnswer);
+        var savedBanner = DeliveryProgressText.lastConfirmedOverview(active,START+16*M).panel();
+        check(DeliveryProgressText.voiceAnswer(speed,active,START+16*M,estimate).contains(savedBanner.speed())
+                        && DeliveryProgressText.voiceAnswer(completed,active,START+16*M,estimate).contains("2건")
+                        && DeliveryProgressText.voiceAnswer(completed,active,START+16*M,estimate).contains("12분 전"),
+                "velocity and completed count come from the same recorded metrics as the saved banner");
+        check(DeliveryProgressText.voiceAnswer(finish,active,estimate.finish()+1,estimate).contains("예상 완료 시각이 지났어요")
+                        && DeliveryProgressText.voiceAnswer(finish,active,START+16*M,null).contains("아직 확인할 수 없어요"),
+                "a past or missing banner estimate does not become a new estimate");
+        check(active.pause(START+16*M)
+                        && DeliveryProgressText.voiceAnswer(finish,active,START+17*M,estimate).contains("일시정지")
+                        && !DeliveryProgressText.voiceAnswer(finish,active,START+17*M,estimate).contains("쯤")
+                        && DeliveryProgressText.voiceAnswer(speed,active,START+17*M,estimate).contains("일시정지"),
+                "a paused session does not voice a finish time");
     }
 
     private static void outsideBannerShowsSavedProgressWithoutPolling() throws Exception {

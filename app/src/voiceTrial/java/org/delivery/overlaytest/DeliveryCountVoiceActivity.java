@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.speech.ModelDownloadListener;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -23,22 +24,25 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
 
-/** A foreground-only trial for one local voice question and a read-only count. */
+/** Foreground-only voice access to the delivery banner's recorded figures. */
 public final class DeliveryCountVoiceActivity extends Activity {
     private static final int MICROPHONE = 1;
-    private static final String QUESTION = "“몇 건 남았어?” 또는 “남은 택배 알려줘”라고 말해 보세요.";
+    private static final String QUESTION = "“몇 건 남았어?”, “언제 끝나?”, “몇 개 했어?”, “속도 어때?”라고 물어보세요.";
     private static final String NOT_HEARD = "음성을 알아듣지 못했어요. 다시 누른 뒤 ‘듣는 중’에 말해 주세요.";
     private static final String NO_RECOGNIZER = "이 휴대전화에서 기기 내 음성 인식을 사용할 수 없습니다.";
-    private static final String NO_KOREAN_MODEL = "기기 내 한국어 음성 인식을 준비한 뒤 다시 시도해 주세요.";
+    private static final String MODEL_SETTINGS = "휴대전화 설정에서 ‘오프라인 음성 인식’을 찾아 한국어를 내려받아 주세요.";
     private final Handler main = new Handler(Looper.getMainLooper());
     private Button ask;
+    private Button download;
     private TextView status;
+    private TextView transcript;
     private final Runnable listenTimeout = () -> {
         endAttempt();
         status.setText("음성 입력 시간이 지났습니다. 다시 눌러 주세요.");
     };
     private final Runnable playbackTimeout = this::endAttempt;
     private SpeechRecognizer recognizer;
+    private SpeechRecognizer modelDownloader;
     private TextToSpeech speaker;
     private int speechRequest;
     private boolean resumed, listenAfterPermission, ownsAudio;
@@ -53,7 +57,7 @@ public final class DeliveryCountVoiceActivity extends Activity {
         page.setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(16));
         scroll.addView(page);
         setContentView(scroll);
-        ui.subpageHeader(page, "남은 배송 음성 조회");
+        ui.subpageHeader(page, "배송 현황 음성 조회");
 
         var card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -69,7 +73,16 @@ public final class DeliveryCountVoiceActivity extends Activity {
         status.setTextSize(17);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         card.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        transcript = new TextView(this);
+        transcript.setTextColor(ui.muted);
+        transcript.setTextSize(14);
+        transcript.setSaveEnabled(false);
+        transcript.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        transcript.setVisibility(View.GONE);
+        card.addView(transcript, new LinearLayout.LayoutParams(-1, -2));
         ask = ui.pageAction(card, "음성으로 묻기", 0, ui.surface, ui.accent, this::toggleListening);
+        download = ui.pageAction(card, "한국어 음성 모델 내려받기", 0, false, this::downloadKorean);
+        download.setVisibility(View.GONE);
         var privacy = new TextView(this);
         privacy.setText("음성은 이 휴대전화 안에서만 처리해요.");
         privacy.setTextColor(ui.muted);
@@ -89,17 +102,26 @@ public final class DeliveryCountVoiceActivity extends Activity {
     @Override protected void onPause() {
         resumed = false;
         if (recognizer != null) status.setText(QUESTION);
+        clearTranscript();
         endAttempt();
         super.onPause();
     }
 
+    @Override protected void onDestroy() {
+        releaseDownloader();
+        super.onDestroy();
+    }
+
     private void toggleListening() {
+        clearTranscript();
+        download.setVisibility(View.GONE);
+        releaseDownloader();
         if (recognizer != null) {
             endAttempt();
             status.setText(QUESTION);
         } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
                 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
-            status.setText(NO_RECOGNIZER);
+            status.setText(NO_RECOGNIZER + "\n" + MODEL_SETTINGS);
         } else {
             endAttempt();
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
@@ -130,25 +152,36 @@ public final class DeliveryCountVoiceActivity extends Activity {
                     if (recognizer != current || !resumed) return;
                     var phrases = results == null ? null : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     stopListening();
-                    if (!DeliveryProgressText.matchesRemainingVoiceQuestion(phrases)) {
-                        endAttempt();
-                        status.setText(phrases == null || phrases.isEmpty() ? NOT_HEARD
-                                : "남은 배송 건수를 묻는 질문을 알아듣지 못했어요.\n" + QUESTION);
+                    var question = DeliveryProgressText.voiceQuestion(phrases);
+                    if (question == DeliveryProgressText.VoiceQuestion.UNKNOWN) {
+                        var heard = phrases == null ? null : phrases.stream()
+                                .filter(phrase -> phrase != null && !phrase.isBlank()).findFirst().orElse(null);
+                        if (heard == null) {
+                            endAttempt();
+                            status.setText(NOT_HEARD);
+                            return;
+                        }
+                        transcript.setText("인식한 문장\n" + heard);
+                        transcript.setVisibility(View.VISIBLE);
+                        speak(DeliveryProgressText.VOICE_QUESTION_HELP);
                         return;
                     }
                     long now = System.currentTimeMillis();
                     var store = DeliveryProgressStore.get(DeliveryCountVoiceActivity.this);
                     var day = store.today(now);
                     speak(store.saveError() ? "배송 기록을 확인하지 못했습니다."
-                            : DeliveryProgressText.remainingVoiceAnswer(day, now));
+                            : DeliveryProgressText.voiceAnswer(question,day,now,store.voiceEstimate()));
                 }
 
                 @Override public void onError(int error) {
                     if (recognizer != current) return;
                     endAttempt();
+                    if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                            || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+                        showKoreanModelHelp();
+                        return;
+                    }
                     status.setText(switch (error) {
-                        case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
-                             SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> NO_KOREAN_MODEL;
                         case SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> NOT_HEARD;
                         case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "마이크 권한을 확인해 주세요.";
                         default -> "음성을 듣지 못했습니다. 다시 눌러 주세요.";
@@ -170,22 +203,94 @@ public final class DeliveryCountVoiceActivity extends Activity {
             status.setText("마이크를 준비하는 중…");
             ask.setText("듣기 중지");
             main.postDelayed(listenTimeout, 10_000);
-            var request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
-                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            var request = koreanRecognition()
                     .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 request.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, new ArrayList<>(List.of(
                         "남은 배송 몇 건이야", "몇 건 남았어", "택배 몇 개 남았어",
-                        "배송 얼마나 남았어요", "남은 택배 알려줘")));
+                        "남은 택배 알려줘", "언제 끝날까", "몇 시에 끝나", "몇 개 했어", "속도 어때")));
             }
             current.startListening(request);
         } catch (RuntimeException unavailable) {
             endAttempt();
-            status.setText(NO_RECOGNIZER);
+            status.setText(NO_RECOGNIZER + "\n" + MODEL_SETTINGS);
         }
+    }
+
+    private Intent koreanRecognition() {
+        return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+    }
+
+    private void showKoreanModelHelp() {
+        boolean canDownload = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        status.setText("기기 내 한국어 음성 모델을 사용할 수 없어요.\n" + (canDownload
+                ? "버튼을 눌러 한국어 모델을 내려받아 보세요.\n" + MODEL_SETTINGS : MODEL_SETTINGS));
+        download.setEnabled(true);
+        download.setVisibility(canDownload ? View.VISIBLE : View.GONE);
+    }
+
+    private void downloadKorean() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !resumed || modelDownloader != null) return;
+        endAttempt();
+        download.setEnabled(false);
+        try {
+            var current = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+            modelDownloader = current;
+            status.setText("한국어 모델 다운로드를 요청했어요. 음성은 전송하지 않아요.");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                current.triggerModelDownload(koreanRecognition(), getMainExecutor(), new ModelDownloadListener() {
+                    @Override public void onProgress(int percent) {
+                        if (modelDownloader == current) status.setText("한국어 모델 받는 중… " + percent + "%");
+                    }
+
+                    @Override public void onSuccess() {
+                        if (modelDownloader != current) return;
+                        releaseDownloader();
+                        download.setVisibility(View.GONE);
+                        status.setText("한국어 모델이 준비됐어요. ‘음성으로 묻기’를 눌러 주세요.");
+                    }
+
+                    @Override public void onScheduled() {
+                        if (modelDownloader != current) return;
+                        releaseDownloader();
+                        status.setText("한국어 모델 다운로드가 예약됐어요. 완료된 뒤 다시 물어봐 주세요.");
+                    }
+
+                    @Override public void onError(int error) {
+                        if (modelDownloader != current) return;
+                        releaseDownloader();
+                        downloadFailed();
+                    }
+                });
+            } else {
+                current.triggerModelDownload(koreanRecognition());
+                status.setText("한국어 모델 다운로드를 요청했어요. 휴대전화 안내에 따라 완료한 뒤 다시 물어봐 주세요.\n"
+                        + MODEL_SETTINGS);
+            }
+        } catch (RuntimeException unavailable) {
+            releaseDownloader();
+            downloadFailed();
+        }
+    }
+
+    private void downloadFailed() {
+        status.setText("한국어 모델을 내려받지 못했어요.\n" + MODEL_SETTINGS);
+        download.setEnabled(true);
+    }
+
+    private void releaseDownloader() {
+        var previous = modelDownloader;
+        modelDownloader = null;
+        if (previous != null) previous.destroy();
+    }
+
+    private void clearTranscript() {
+        transcript.setText("");
+        transcript.setVisibility(View.GONE);
     }
 
     private void stopListening() {

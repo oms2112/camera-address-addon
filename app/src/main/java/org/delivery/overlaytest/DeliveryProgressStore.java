@@ -34,6 +34,7 @@ final class DeliveryProgressStore {
     private final File directory;
     private byte[] key;
     private DeliveryProgress.Day current;
+    private DeliveryProgressText.VoiceEstimate voiceEstimate;
     private boolean saveError;
 
     static DeliveryProgressStore get(Context context) {
@@ -62,6 +63,8 @@ final class DeliveryProgressStore {
     }
 
     boolean saveError() { return saveError; }
+    DeliveryProgressText.VoiceEstimate voiceEstimate() { return voiceEstimate; }
+    void voiceEstimate(DeliveryProgressText.VoiceEstimate value) { voiceEstimate = value; }
 
     DeliveryZoneSweep.Result latestSweep(LocalDate date) { return day(date).sweepSnapshot(); }
 
@@ -165,6 +168,7 @@ final class DeliveryProgressStore {
         try {
             makeDirectory();
             write(file(day.date), day.json().toString().getBytes(StandardCharsets.UTF_8));
+            if (day.paused() && voiceEstimate != null && voiceEstimate.date().equals(day.date)) voiceEstimate = null;
             saveError = false;
         } catch (Exception failed) { saveError = true; }
     }

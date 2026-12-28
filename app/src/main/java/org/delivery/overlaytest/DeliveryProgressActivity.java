@@ -118,7 +118,7 @@ public final class DeliveryProgressActivity extends Activity {
         if (settingsTab) bannerSettings(page);
         else {
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
-                fullAction(page, "남은 배송 음성 조회", SURFACE, RECORD, () -> startActivity(new Intent()
+                fullAction(page, "배송 현황 음성 조회", SURFACE, RECORD, () -> startActivity(new Intent()
                         .setClassName(this, "org.delivery.overlaytest.DeliveryCountVoiceActivity")));
             }
             periods(page, today, now);
