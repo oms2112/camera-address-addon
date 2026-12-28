@@ -68,9 +68,6 @@ final class QuickMoveController {
         return "마지막 이동 · " + settings.getString(TIMING, "아직 없음");
     }
 
-    /** During a move the other readers of the page pause: each reads all of it, on this same thread. */
-    boolean moving() { return move != null; }
-
     void onEvent(AccessibilityEvent event) {
         if (!enabled()) {
             hide();

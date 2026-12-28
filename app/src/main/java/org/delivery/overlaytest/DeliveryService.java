@@ -63,8 +63,6 @@ public final class DeliveryService extends AccessibilityService {
         return quickMove;
     }
 
-    private boolean quickMoving() { return quickMove != null && quickMove.moving(); }
-
     private PickupTallyController pickupTally() {
         if (pickupTally == null) pickupTally = new PickupTallyController(this);
         return pickupTally;
@@ -339,12 +337,8 @@ public final class DeliveryService extends AccessibilityService {
         if (malpsEvent && PickupCompletionProbe.ENABLED) PickupCompletionProbe.onEvent(this, event);
         if (malpsEvent) MenuTapGuard.onEvent(this, event,
                 enabled && settings != null && settings.getBoolean(MenuTapGuard.ENABLED, true));
-        if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()
-                // A pickup send's success toast still counts while the shortcut is moving.
-                && (!quickMoving() || type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED)) {
-            pickupTally().onEvent(event);
-            codTrack().onEvent(event);
-        }
+        if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) pickupTally().onEvent(event);
+        if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) codTrack().onEvent(event);
         if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) quickMove().onEvent(event);
         if (enabled && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 && owner != null && "org.delivery.licenseadmin".contentEquals(owner)) {
@@ -515,8 +509,6 @@ public final class DeliveryService extends AccessibilityService {
                 }
                 missingRootAt = -1;
                 hideOverlay();
-                // A move takes a second or two; the page it ends on is read right after.
-                if (quickMoving()) return;
                 readMalps(root, now);
                 if (!PickupFlow.active() && !PickupBatchFlow.active()) {
                     pickupTally().ensureRead();
