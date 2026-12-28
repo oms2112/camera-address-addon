@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.time.LocalDate;
+import java.util.regex.Pattern;
 
 /** Shared copy for the Android banner and the host-side preview. */
 final class DeliveryProgressText {
@@ -17,12 +18,22 @@ final class DeliveryProgressText {
     static final String TITLE = "배송 현황";
     static final String WAITING = "배송 감지 대기";
     static final String FIRST_DELIVERY_HINT = "첫 배송이 확인되면 기록을 시작해요";
-    private static final Set<String> REMAINING_QUESTIONS = Set.of(
-            "남은배송몇건", "남은배송몇건인지", "남은배송몇건이야", "남은배송몇건이에요", "남은배송몇건인가요",
-            "남은배송몇건인지알려줘", "남은배송몇건인지알려주세요", "남은배송알려줘", "남은배송읽어줘",
-            "남은배송건수알려줘", "남은배송건수알려주세요", "남은배송읽어주세요",
-            "배송몇건남았어", "배송몇건남았어요", "배송몇건남았나요",
-            "몇건남았어", "몇건남았어요", "남은택배몇개", "남은택배몇건");
+    private static final String DELIVERY_TOPIC = "(?:배송(?:건수|물량)?|택배(?:건수|물량)?|물량|거)(?:은|는|이|가|을|를)?";
+    private static final String COUNT_QUESTION = "(?:몇(?:건|개)(?:이나|나)?|얼마(?:나)?)";
+    private static final String READ_REQUEST = "(?:좀)?(?:알려|말해|읽어)(?:줘(?:요)?|주세요|줄래(?:요)?|주실래요)";
+    private static final String QUESTION_ENDING =
+            "(?:이야|야|이에요|예요|이지|이니|이죠|죠|인가(?:요)?|입니까|인지(?:" + READ_REQUEST + ")?)?";
+    private static final String REMAINING_VERB =
+            "(?:남았(?:어(?:요)?|나(?:요)?|니|지|습니까|는지(?:" + READ_REQUEST + ")?)"
+                    + "|남아(?:요|있(?:어(?:요)?|나(?:요)?|니|지|습니까|는지(?:" + READ_REQUEST + ")?))?"
+                    + "|남은거(?:야|예요|죠))";
+    private static final Pattern REMAINING_QUESTION = Pattern.compile(
+            "(?:(?:오늘|지금|현재|아직)(?:기준)?)?(?:"
+                    + "(?:남은|남아있는|잔여)(?:" + DELIVERY_TOPIC + ")?(?:"
+                    + COUNT_QUESTION + QUESTION_ENDING + "|" + READ_REQUEST + ")"
+                    + "|(?:" + DELIVERY_TOPIC + ")?" + COUNT_QUESTION + REMAINING_VERB
+                    + "|" + DELIVERY_TOPIC + "(?:중)?(?:남은|남아있는)(?:"
+                    + COUNT_QUESTION + QUESTION_ENDING + "|(?:건수|물량)?" + READ_REQUEST + "))");
     enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
     static final int DEFAULT_TRANSPARENCY = 15, MAX_TRANSPARENCY = 75;
     static int transparency(int requested) {
@@ -117,11 +128,10 @@ final class DeliveryProgressText {
         return overview(day,counted,sweep != null && sweep.entire(),false,counted,true,null,Set.of(),ReviewScope.NONE,now,true);
     }
 
-    static boolean isRemainingVoiceQuestion(String spoken) {
-        if (spoken == null) return false;
-        String question = spoken.replaceAll("[\\s\\p{Z}]+", "").replaceFirst("[.!?。！？]+$", "")
-                .replaceFirst("^오늘", "").replaceFirst("^남은배송[이가은는](?=몇건)", "남은배송");
-        return REMAINING_QUESTIONS.contains(question);
+    static boolean matchesRemainingVoiceQuestion(List<String> candidates) {
+        return candidates != null && candidates.stream().anyMatch(spoken -> spoken != null
+                && REMAINING_QUESTION.matcher(spoken.replaceAll("[\\s\\p{Z}]+", "")
+                .replaceFirst("[.!?。！？]+$", "")).matches());
     }
 
     static String remainingVoiceAnswer(DeliveryProgress.Day day,long now) {

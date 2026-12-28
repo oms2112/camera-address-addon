@@ -1363,11 +1363,19 @@ public final class DeliveryProgressFixtures {
     }
 
     private static void voiceAnswerReportsOnlyVerifiedRemainingCounts() throws Exception {
-        check(DeliveryProgressText.isRemainingVoiceQuestion("오늘 남은 배송이 몇 건이에요?")
-                        && DeliveryProgressText.isRemainingVoiceQuestion("배송 몇 건 남았어요")
-                        && !DeliveryProgressText.isRemainingVoiceQuestion("남은 배송 몇 건이야? 전송해 줘")
-                        && !DeliveryProgressText.isRemainingVoiceQuestion("고객 주소 읽어줘"),
-                "voice accepts only remaining-count questions");
+        for (String question : List.of("오늘 남은 배송이 몇 건이에요?", "배송 몇 건 남았어요",
+                "몇 건 남았어?", "남은 택배 알려줘", "지금 택배가 몇 개나 남아 있어요?",
+                "배송 얼마나 남았어요?", "오늘 남은 거 몇 개야?", "배송 중 남은 건수 좀 알려 줘",
+                "남은 배송 몇 건인지 알려 주세요", "잔여 물량 알려주세요")) {
+            check(DeliveryProgressText.matchesRemainingVoiceQuestion(List.of(question)),
+                    "voice accepts a natural remaining-count question: " + question);
+        }
+        check(DeliveryProgressText.matchesRemainingVoiceQuestion(List.of("택배를 남았어", "택배 몇 개 남았어"))
+                        && !DeliveryProgressText.matchesRemainingVoiceQuestion(List.of(
+                                "남은 배송 몇 건이야? 전송해 줘", "고객 주소 읽어줘", "배송 완료 몇 건이야"))
+                        && !DeliveryProgressText.matchesRemainingVoiceQuestion(null)
+                        && !DeliveryProgressText.matchesRemainingVoiceQuestion(List.of()),
+                "voice checks alternative candidates and accepts only a remaining-count question");
         var day = day();
         String noRecord = "아직 확인된 기록이 없어요.";
         check(DeliveryProgressText.remainingVoiceAnswer(day,START).equals(noRecord),

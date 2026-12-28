@@ -20,10 +20,14 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** A foreground-only trial for one local voice question and a read-only count. */
 public final class DeliveryCountVoiceActivity extends Activity {
     private static final int MICROPHONE = 1;
-    private static final String QUESTION = "“남은 배송 몇 건이야?”라고 말해 주세요.";
+    private static final String QUESTION = "“몇 건 남았어?” 또는 “남은 택배 알려줘”라고 말해 보세요.";
+    private static final String NOT_HEARD = "음성을 알아듣지 못했어요. 다시 누른 뒤 ‘듣는 중’에 말해 주세요.";
     private static final String NO_RECOGNIZER = "이 휴대전화에서 기기 내 음성 인식을 사용할 수 없습니다.";
     private static final String NO_KOREAN_MODEL = "기기 내 한국어 음성 인식을 준비한 뒤 다시 시도해 주세요.";
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -126,10 +130,10 @@ public final class DeliveryCountVoiceActivity extends Activity {
                     if (recognizer != current || !resumed) return;
                     var phrases = results == null ? null : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     stopListening();
-                    String first = phrases == null || phrases.isEmpty() ? null : phrases.get(0);
-                    if (!DeliveryProgressText.isRemainingVoiceQuestion(first)) {
+                    if (!DeliveryProgressText.matchesRemainingVoiceQuestion(phrases)) {
                         endAttempt();
-                        status.setText(QUESTION);
+                        status.setText(phrases == null || phrases.isEmpty() ? NOT_HEARD
+                                : "남은 배송 건수를 묻는 질문을 알아듣지 못했어요.\n" + QUESTION);
                         return;
                     }
                     long now = System.currentTimeMillis();
@@ -145,7 +149,7 @@ public final class DeliveryCountVoiceActivity extends Activity {
                     status.setText(switch (error) {
                         case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
                              SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> NO_KOREAN_MODEL;
-                        case SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> QUESTION;
+                        case SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> NOT_HEARD;
                         case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "마이크 권한을 확인해 주세요.";
                         default -> "음성을 듣지 못했습니다. 다시 눌러 주세요.";
                     });
@@ -154,22 +158,30 @@ public final class DeliveryCountVoiceActivity extends Activity {
                 @Override public void onEndOfSpeech() {
                     if (recognizer == current) status.setText("질문을 확인하는 중…");
                 }
-                @Override public void onReadyForSpeech(Bundle params) {}
+                @Override public void onReadyForSpeech(Bundle params) {
+                    if (recognizer == current) status.setText("듣는 중… " + QUESTION);
+                }
                 @Override public void onBeginningOfSpeech() {}
                 @Override public void onRmsChanged(float rms) {}
                 @Override public void onBufferReceived(byte[] buffer) {}
                 @Override public void onPartialResults(Bundle results) {}
                 @Override public void onEvent(int event, Bundle params) {}
             });
-            status.setText("듣는 중… " + QUESTION);
+            status.setText("마이크를 준비하는 중…");
             ask.setText("듣기 중지");
             main.postDelayed(listenTimeout, 10_000);
-            current.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            var request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
                     .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false));
+                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                request.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, new ArrayList<>(List.of(
+                        "남은 배송 몇 건이야", "몇 건 남았어", "택배 몇 개 남았어",
+                        "배송 얼마나 남았어요", "남은 택배 알려줘")));
+            }
+            current.startListening(request);
         } catch (RuntimeException unavailable) {
             endAttempt();
             status.setText(NO_RECOGNIZER);
