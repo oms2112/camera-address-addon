@@ -9,10 +9,10 @@ package org.delivery.overlaytest;
 final class Reconnect {
     enum Act {
         WAIT, OPEN_PANEL,
-        /** The tile's own click action. */
-        PRESS,
-        /** A touch on the tile, for a phone that took the click and did nothing. */
+        /** A touch on the tile. Samsung refuses the click action (seen on the driver's phone). */
         TAP,
+        /** The tile's own click action, for a phone that ignored the touch. */
+        PRESS,
         DONE,
         /** 비행기 모드 was on before the driver asked. */
         ALREADY_ON,
@@ -22,7 +22,7 @@ final class Reconnect {
         STILL_ON
     }
 
-    static final long HOLD_MS = 5_000;
+    static final long HOLD_MS = 2_000;
     private static final long FIND_MS = 5_000, SWITCH_MS = 3_500, REOPEN_MS = 1_200, OFF_LIMIT_MS = 20_000;
 
     private static final int ON_TRIES = 2;
@@ -32,9 +32,6 @@ final class Reconnect {
 
     /** Whether this run switched 비행기 모드 on and has not seen it off again. */
     boolean on() { return onAt >= 0; }
-
-    /** The phone answered the touch, not the click, when switching on. */
-    boolean touchWorked() { return onAt >= 0 && onTries > 1; }
 
     /** tile: the tile is on screen and has stopped moving with the opening panel. */
     Act next(boolean airplane, boolean tile, long now) {
@@ -52,7 +49,7 @@ final class Reconnect {
             if (onTries >= ON_TRIES) return Act.NOT_SWITCHED;
             if (tile) {
                 pressedAt = now;
-                return onTries++ == 0 ? Act.PRESS : Act.TAP;
+                return onTries++ == 0 ? Act.TAP : Act.PRESS;
             }
             if (onTries > 0) return now - pressedAt >= SWITCH_MS + FIND_MS ? Act.NOT_SWITCHED : Act.WAIT;
             return now - openedAt >= FIND_MS ? Act.NO_TILE : Act.WAIT;
@@ -64,8 +61,7 @@ final class Reconnect {
         if (offPressedAt >= 0 && now - offPressedAt < SWITCH_MS) return Act.WAIT;
         if (tile) {
             offPressedAt = now;
-            // Start with the way that worked for on, then alternate.
-            return (offTries++ % 2 == 0) == touchWorked() ? Act.TAP : Act.PRESS;
+            return offTries++ % 2 == 0 ? Act.TAP : Act.PRESS;
         }
         if (now - openedAt < REOPEN_MS) return Act.WAIT;
         openedAt = now;

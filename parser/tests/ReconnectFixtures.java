@@ -15,12 +15,12 @@ public final class ReconnectFixtures {
 
         var closed = new Reconnect();
         closed.next(false, false, 0);
-        check(closed.next(false, true, 300) == Reconnect.Act.PRESS, "pressed on");
+        check(closed.next(false, true, 300) == Reconnect.Act.TAP, "pressed on");
         closed.next(true, true, 600);
-        check(closed.on() && closed.next(true, false, 5_000) == Reconnect.Act.WAIT, "held on for five seconds");
-        check(closed.next(true, false, 5_700) == Reconnect.Act.OPEN_PANEL, "a panel closed meanwhile is opened again");
-        check(closed.next(true, true, 6_000) == Reconnect.Act.PRESS, "and pressed off");
-        check(closed.next(false, false, 6_300) == Reconnect.Act.DONE, "off counts even when the panel is gone");
+        check(closed.on() && closed.next(true, false, 2_500) == Reconnect.Act.WAIT, "held on for two seconds");
+        check(closed.next(true, false, 2_700) == Reconnect.Act.OPEN_PANEL, "a panel closed meanwhile is opened again");
+        check(closed.next(true, true, 3_000) == Reconnect.Act.TAP, "and pressed off");
+        check(closed.next(false, false, 3_300) == Reconnect.Act.DONE, "off counts even when the panel is gone");
         var byHand = new Reconnect();
         byHand.next(false, false, 0);
         byHand.next(false, true, 300);
@@ -29,13 +29,13 @@ public final class ReconnectFixtures {
 
         var touch = new Reconnect();
         touch.next(false, false, 0);
-        check(touch.next(false, true, 700) == Reconnect.Act.PRESS, "the click comes first");
+        check(touch.next(false, true, 700) == Reconnect.Act.TAP, "the touch comes first");
         check(touch.next(false, true, 4_000) == Reconnect.Act.WAIT, "and gets time to work");
-        check(touch.next(false, true, 4_300) == Reconnect.Act.TAP, "an ignored click is followed by a touch");
+        check(touch.next(false, true, 4_300) == Reconnect.Act.PRESS, "an ignored touch is followed by a click");
         touch.next(true, true, 4_600);
-        check(touch.touchWorked() && touch.next(true, true, 9_700) == Reconnect.Act.TAP, "what worked for on is used for off");
-        check(touch.next(true, true, 13_300) == Reconnect.Act.PRESS, "then the other way");
-        check(touch.next(false, true, 13_600) == Reconnect.Act.DONE, "and off is off");
+        check(touch.next(true, true, 6_700) == Reconnect.Act.TAP, "off starts with a touch too");
+        check(touch.next(true, true, 10_300) == Reconnect.Act.PRESS, "then the other way");
+        check(touch.next(false, true, 10_600) == Reconnect.Act.DONE, "and off is off");
 
         check(Reconnect.tileName("비행기 탑승 모드, 꺼짐, 버튼") && Reconnect.tileName("비행기 모드")
                 && Reconnect.tileName("Airplane mode"), "tile names");

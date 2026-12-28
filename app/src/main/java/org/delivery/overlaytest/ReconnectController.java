@@ -34,7 +34,7 @@ final class ReconnectController {
     static final String ENABLED = "reconnect_button_enabled";
     private static final String PENDING = "reconnect_airplane_pending", RESULT = "reconnect_last_result";
     private static final String SYSTEM_UI = "com.android.systemui";
-    private static final long POLL_MS = 150, STEADY_MS = 700, SEND_QUIET_MS = 15_000;
+    private static final long POLL_MS = 80, STEADY_MS = 300, SEND_QUIET_MS = 15_000;
     private static final int MAX_NODES = 1_500;
 
     private final DeliveryService service;
@@ -47,7 +47,7 @@ final class ReconnectController {
     private long sentAt = -SEND_QUIET_MS;
     private String tileKind = "", pressNote = "";
     private final Rect tileAt = new Rect();
-    private long tileSince;
+    private long tileSince, startedAt;
 
     ReconnectController(DeliveryService service) {
         this.service = service;
@@ -91,6 +91,7 @@ final class ReconnectController {
             return;
         }
         run = new Reconnect();
+        startedAt = SystemClock.elapsedRealtime();
         tileKind = pressNote = "";
         tileAt.setEmpty();
         showCover();
@@ -112,11 +113,12 @@ final class ReconnectController {
                 settings.edit().putBoolean(PENDING, true).commit();
                 boolean taken = false;
                 try { taken = tile.performAction(AccessibilityNodeInfo.ACTION_CLICK); } catch (RuntimeException gone) { }
-                if (!run.on()) pressNote = (tile.isEnabled() ? "" : "버튼 꺼짐 상태 · ") + (taken ? "클릭 받음" : "클릭 거절");
+                if (!run.on()) pressNote += (questionOpen() ? " · 확인창 있음" : "") + (tile.isEnabled() ? "" : " · 버튼 꺼짐 상태")
+                        + (taken ? " · 클릭 받음" : " · 클릭 거절");
             }
             case TAP -> {
                 settings.edit().putBoolean(PENDING, true).commit();
-                if (!run.on()) pressNote += (questionOpen() ? " · 확인창 있음" : "") + " · 터치";
+                if (!run.on()) pressNote = "터치";
                 tap(new Rect(tileAt));
             }
             case DONE -> {
@@ -151,7 +153,8 @@ final class ReconnectController {
         main.removeCallbacks(step);
         removeCover();
         var edit = settings.edit().putString(RESULT, result + (tileKind.isEmpty() ? "" : " · " + tileKind)
-                + (pressNote.isEmpty() ? "" : " · " + pressNote));
+                + (pressNote.isEmpty() ? "" : " · " + pressNote)
+                + " · " + (SystemClock.elapsedRealtime() - startedAt + 500) / 1_000 + "초");
         if (!airplane() && !result.startsWith("눌렀지만")) edit.putBoolean(PENDING, false);
         edit.apply();
         closePanel();
@@ -190,6 +193,7 @@ final class ReconnectController {
             tileAt.setEmpty();
             return false;
         }
+        openCover();
         if (!box.equals(tileAt)) {
             tileAt.set(box);
             tileSince = now;
@@ -198,18 +202,19 @@ final class ReconnectController {
     }
 
     private void tap(Rect box) {
-        // The cover would take the touch itself; it lets touches through for the rest of the run.
-        if (cover != null) try {
-            coverParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            service.getSystemService(WindowManager.class).updateViewLayout(cover, coverParams);
-        } catch (RuntimeException gone) { }
-        main.postDelayed(() -> {
-            if (run == null || box.isEmpty()) return;
-            var path = new Path();
-            path.moveTo(box.exactCenterX(), box.exactCenterY());
-            service.dispatchGesture(new GestureDescription.Builder()
-                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 80)).build(), null, null);
-        }, 200);
+        if (box.isEmpty()) return;
+        var path = new Path();
+        path.moveTo(box.exactCenterX(), box.exactCenterY());
+        service.dispatchGesture(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 50)).build(), null, null);
+    }
+
+    /** The cover would take the touch itself, so it lets touches through from when the tile is first seen. */
+    private void openCover() {
+        if (cover == null || (coverParams.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) return;
+        coverParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        try { service.getSystemService(WindowManager.class).updateViewLayout(cover, coverParams); }
+        catch (RuntimeException gone) { }
     }
 
     /** Whether the phone answered the press with a question; it is only noted, never answered. */
