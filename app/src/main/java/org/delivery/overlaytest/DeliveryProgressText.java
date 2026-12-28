@@ -9,7 +9,6 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.time.LocalDate;
-import java.util.regex.Pattern;
 
 /** Shared copy for the Android banner and the host-side preview. */
 final class DeliveryProgressText {
@@ -18,26 +17,6 @@ final class DeliveryProgressText {
     static final String TITLE = "배송 현황";
     static final String WAITING = "배송 감지 대기";
     static final String FIRST_DELIVERY_HINT = "첫 배송이 확인되면 기록을 시작해요";
-    static final String VOICE_QUESTION_HELP = "남은 건수, 끝나는 시간 중에 물어봐 주세요.";
-    private static final Pattern OTHER_REQUEST = Pattern.compile(
-            "주소|고객|이름|전화|송장|내일|어제|전송|스캔|취소|삭제|정지|완료(?:해|처리)|돈|금액"
-                    + "|자동차|운전|인터넷|다운로드|업로드|바꿔|변경|높여|낮춰|속도제한|알려주지마|말하지마|읽지마"
-                    + "|(?:최근|지난)(?:한|1)시간");
-    private static final Pattern QUANTITY = Pattern.compile("몇(?:건|개)|건수");
-    private static final Pattern REMAINING = Pattern.compile("남은|남았|남아|잔여");
-    private static final Pattern COUNT_OR_REQUEST = Pattern.compile("몇(?:건|개)|얼마|건수|알려|말해|읽어");
-    private static final Pattern SHORT_REMAINING = Pattern.compile(
-            "(?:(?:오늘|지금|현재)(?:기준)?)?(?:남은(?:배송|배달|택배|물건|물량)|잔여(?:량|물량))");
-    private static final Pattern COMPLETED = Pattern.compile("완료|(?:배송|배달|처리)한|했(?:어|니|냐|나|지|는데|습니까|는지)");
-    private static final Pattern END_TIME = Pattern.compile(
-            "예상(?:배송)?(?:완료|마감)|(?:언제|몇시|얼마나걸).*(?:끝나|끝날|끝낼|마쳐|마칠|완료|걸려|걸릴)"
-                    + "|(?:끝나|끝날|끝낼|마쳐|마칠|완료).*(?:언제|몇시)|(?:끝나는|끝낼)시간");
-    private static final Pattern SPEED = Pattern.compile("속도|페이스");
-    private static final Pattern HOURLY_DELIVERIES = Pattern.compile(
-            "(?:시간당|(?:한|1)시간(?:에|당))(?:(?:평균|배송|배달|처리|완료)(?:이|가|을|를)?)*"
-                    + "(?:몇(?:건|개)|건수|배송량|처리량|물량|평균)");
-    private static final Pattern CLOCK = Pattern.compile("시간|몇시|언제");
-    enum VoiceQuestion { REMAINING, FINISH_TIME, COMPLETED, SPEED, UNKNOWN }
     enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
     static final int DEFAULT_TRANSPARENCY = 15, MAX_TRANSPARENCY = 75;
     static int transparency(int requested) {
@@ -106,9 +85,7 @@ final class DeliveryProgressText {
         return ordered;
     }
     record Panel(String percent,Double fraction,String headline,String speed,String detail,String scope,boolean complete) {}
-    record Overview(LocalDate date,String amount,String coverage,String stats,String eta,List<ZoneRow> rows,Panel panel,
-                    VoiceEstimate voiceEstimate) {}
-    record VoiceEstimate(LocalDate date,long remaining,boolean entire,long lastCompleted,long asOf,long finish) {}
+    record Overview(LocalDate date,String amount,String coverage,String stats,String eta,List<ZoneRow> rows,Panel panel) {}
 
     record ReviewScope(boolean wholeRow,Set<String> confirmedAbsent) {
         static final ReviewScope NONE = new ReviewScope(false,Set.of());
@@ -132,110 +109,6 @@ final class DeliveryProgressText {
         var counted = day.lastBannerZones();
         var sweep = day.sweepSnapshot();
         return overview(day,counted,sweep != null && sweep.entire(),false,counted,true,null,Set.of(),ReviewScope.NONE,now,true);
-    }
-
-    static VoiceQuestion voiceQuestion(List<String> candidates) {
-        if (candidates == null) return VoiceQuestion.UNKNOWN;
-        var matched = java.util.EnumSet.noneOf(VoiceQuestion.class);
-        for (String spoken : candidates) {
-            if (spoken == null || spoken.length() > 200) continue;
-            String question = spoken.replaceAll("[\\s\\p{Z}]+", "").replaceFirst("[.!?。！？]+$", "");
-            if (OTHER_REQUEST.matcher(question).find()) continue;
-            var hourlyPhrase = HOURLY_DELIVERIES.matcher(question);
-            boolean hourly = hourlyPhrase.find();
-            // A quantity attached to an hourly phrase is a rate, even when followed by "했어".
-            String other = hourly ? hourlyPhrase.replaceAll("") : question;
-            var intents = java.util.EnumSet.noneOf(VoiceQuestion.class);
-            if (END_TIME.matcher(question).find()) intents.add(VoiceQuestion.FINISH_TIME);
-            if (hourly || SPEED.matcher(question).find()) intents.add(VoiceQuestion.SPEED);
-            if (COMPLETED.matcher(other).find() && QUANTITY.matcher(other).find() && !other.contains("예상"))
-                intents.add(VoiceQuestion.COMPLETED);
-            if (SHORT_REMAINING.matcher(question).matches()
-                    || REMAINING.matcher(question).find() && COUNT_OR_REQUEST.matcher(question).find()
-                    && !CLOCK.matcher(question).find()) intents.add(VoiceQuestion.REMAINING);
-            if (intents.size() > 1) return VoiceQuestion.UNKNOWN;
-            matched.addAll(intents);
-        }
-        return matched.size() == 1 ? matched.iterator().next() : VoiceQuestion.UNKNOWN;
-    }
-
-    static String voiceAnswer(VoiceQuestion question,DeliveryProgress.Day day,long now,VoiceEstimate estimate) {
-        if (question == VoiceQuestion.UNKNOWN) return VOICE_QUESTION_HELP;
-        if (!day.date.equals(DeliveryProgress.date(now))) return "아직 확인된 기록이 없어요.";
-        if (question == VoiceQuestion.REMAINING) return remainingVoiceAnswer(day,now);
-        var metrics = day.metrics(now,false);
-        boolean finished = day.savedCompletion(now) != null;
-        String last = metrics.last() > 0 && now-metrics.last() >= 10*60_000
-                ? " 마지막 완료 확인은 " + (now-metrics.last())/60_000 + "분 전이에요." : "";
-        if (question == VoiceQuestion.COMPLETED) {
-            if (!day.hasFirstDelivery()) return day.paused() ? "배송을 일시정지했어요. 아직 완료가 확인된 기록은 없어요."
-                    : "아직 완료가 확인된 기록은 없어요.";
-            return (finished ? "오늘 배송은 모두 끝났어요. " : day.paused() ? "배송을 일시정지했어요. " : "")
-                    + (day.partial() ? "오늘 확인한 완료는 " : "오늘 배송 완료는 ") + orders(metrics.completed()) + "입니다." + last;
-        }
-        if (question == VoiceQuestion.SPEED) {
-            String state = finished ? "오늘 배송은 모두 끝났어요. " : day.paused() ? "배송을 일시정지했어요. "
-                    : !day.hasFirstDelivery() ? "첫 배송 확인을 기다리고 있어요. " : "";
-            return state + (day.speedReady(metrics.last()) ? measuredSpeed(day,metrics,metrics.last()) + "을 배송했어요."
-                    : "아직 시간당 평균 배송 건수를 확인할 기록이 부족해요.") + last;
-        }
-        if (finished) return "오늘 배송은 모두 끝났어요." + last;
-        if (day.paused()) return "배송을 일시정지했어요. 재개한 뒤 예상 완료 시각을 확인할 수 있어요." + last;
-        if (!day.hasFirstDelivery()) return "첫 배송 확인을 기다리고 있어요. 아직 예상 완료 시각은 없어요.";
-        if (!day.speedReady(now)) return "아직 배송 속도를 측정할 기록이 부족해요. 예상 완료 시각은 확인 전이에요." + last;
-        Long remaining = day.lastBannerRemaining();
-        var route = day.routeProgress(day.lastBannerZones());
-        if (day.additional().isEmpty()) remaining = bannerRemaining(remaining,route);
-        if (estimate == null || !estimate.date().equals(day.date) || estimate.asOf() > now
-                || estimate.lastCompleted() != metrics.last() || remaining == null || remaining != estimate.remaining()
-                || estimate.entire() != route.entire() || !day.additional().isEmpty())
-            return "예상 완료 시각을 아직 확인할 수 없어요." + last;
-        var age = day.voiceCountAge(remaining,now);
-        long minutes = (now-estimate.asOf())/60_000;
-        String ageNotice = age == null ? " 잔여 수량의 확인 시각은 알 수 없어요."
-                : now-age.oldest() >= 10*60_000 ? " 가장 오래된 구역은 " + (now-age.oldest())/60_000 + "분 전에 확인했어요." : "";
-        String projectionAge = minutes >= 10 ? " " + minutes + "분 전 예상이에요." : "";
-        if (estimate.finish() <= now) return "마지막 예상 완료 시각이 지났어요. 새 예상 시각은 확인 전이에요."
-                + projectionAge + ageNotice;
-        var finish = Instant.ofEpochMilli(estimate.finish()).atZone(DeliveryProgress.ZONE);
-        String when = (day.date.equals(finish.toLocalDate()) ? "" : finish.getMonthValue() + "월 " + finish.getDayOfMonth() + "일 ")
-                + finish.getHour() + "시" + (finish.getMinute() == 0 ? "" : " " + finish.getMinute() + "분");
-        return (estimate.entire() ? "" : "확인한 구역 기준, ") + "지금 속도면 " + when + "쯤 끝날 것으로 예상돼요."
-                + projectionAge + ageNotice;
-    }
-
-    static String remainingVoiceAnswer(DeliveryProgress.Day day,long now) {
-        String unknown = "아직 확인된 기록이 없어요.";
-        if (!day.date.equals(DeliveryProgress.date(now))) return unknown;
-        if (day.savedCompletion(now) != null) {
-            long last = day.metrics(now,false).last();
-            long minutes = last > 0 ? (now-last)/60_000 : 0;
-            return (minutes >= 10 ? minutes + "분 전 완료 확인 기준, " : "")
-                    + "오늘 배송은 모두 끝났어요. 남은 배송은 0건입니다.";
-        }
-        if (!day.additional().isEmpty()) {
-            long remaining = day.additionalRemaining();
-            return remaining > 0 ? remainingVoiceAmount(day,remaining,now,"확인한 추가 구역 기준, ","남은 추가 배송은 ")
-                    : "추가 배송은 처리 확인을 기다리고 있어요.";
-        }
-        var route = day.routeProgress(day.lastBannerZones());
-        Long remaining = bannerRemaining(day.lastBannerRemaining(),route);
-        if (remaining == null || remaining <= 0) return unknown;
-        var sweep = day.currentSweep(day.sweepSnapshot());
-        String scope = route.entire() || sweep != null && sweep.entire() ? "" : "확인한 구역 기준, ";
-        return remainingVoiceAmount(day,remaining,now,scope,"남은 배송은 ");
-    }
-
-    private static String remainingVoiceAmount(DeliveryProgress.Day day,long remaining,long now,String scope,String label) {
-        var age = day.voiceCountAge(remaining,now);
-        String amount = label + orders(remaining) + "입니다.";
-        String latest = (scope.isEmpty() ? "마지막 확인 기준, " : "마지막으로 " + scope) + amount;
-        if (age == null) return latest + " 확인 시각은 알 수 없어요.";
-        long minutes = (now-age.oldest())/60_000;
-        if (minutes < 10) return latest;
-        if (age.oldest() == age.newest())
-            return minutes + "분 전 " + (scope.isEmpty() ? "확인 기준, " : scope) + amount;
-        return scope + amount + " 가장 오래된 구역은 " + minutes + "분 전에 확인했어요.";
     }
 
     private static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
@@ -289,7 +162,7 @@ final class DeliveryProgressText {
         } else if (stats.isEmpty()) stats = (day.beganAfterDeletion() ? "초기화 후 첫 완료 확인 대기" : "첫 배송 대기 중")
                 + " · 속도 측정 전";
         boolean latest = current && (!progress.entire() || day.allPositiveRouteVisible(observed));
-        Long remaining = bannerRemaining(countedRemaining,progress);
+        Long remaining = progress.total() > 0 ? Long.valueOf(progress.remaining()) : countedRemaining;
         boolean awaitingLast = observed.values().stream().noneMatch(zone -> zone.remaining() > 0)
                 && rows.stream().anyMatch(row -> row.canConfirm() || row.reviewDeferred());
         Long finish = snapshotOnly || done != null || remaining == null || awaitingLast
@@ -298,12 +171,7 @@ final class DeliveryProgressText {
                 + "예상 배송 완료 " + (DeliveryProgress.date(now).equals(DeliveryProgress.date(finish))
                         ? time(finish) : NEXT.format(Instant.ofEpochMilli(finish)));
         return new Overview(day.date,amount,coverage,stats,etaLine,List.copyOf(rows),
-                done != null ? done : makePanel(day,progress,amount,latest,etaLine,metrics,snapshotOnly ? metrics.last() : now),
-                finish == null ? null : new VoiceEstimate(day.date,remaining,progress.entire(),metrics.last(),now,finish));
-    }
-
-    private static Long bannerRemaining(Long counted,DeliveryProgress.RouteProgress progress) {
-        return progress.total() > 0 ? Long.valueOf(progress.remaining()) : counted;
+                done != null ? done : makePanel(day,progress,amount,latest,etaLine,metrics,snapshotOnly ? metrics.last() : now));
     }
 
     private static Overview additionalOverview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> observed,
@@ -331,7 +199,7 @@ final class DeliveryProgressText {
                 ? "처리 확인 대기 · 마지막 확인 " + orders(day.additionalRemaining()) : status+" · "+amount;
         return new Overview(day.date,amount,scope,"","",List.copyOf(rows),
                 new Panel("–",null,headline,measuredSpeed(day,metric,metric.last()),
-                        "오늘 완료 " + orders(metric.completed()),scope,false),null);
+                        "오늘 완료 " + orders(metric.completed()),scope,false));
     }
 
     static String panelPercent(DeliveryProgress.RouteProgress progress) {

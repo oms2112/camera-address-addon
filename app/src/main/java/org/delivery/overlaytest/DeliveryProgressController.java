@@ -211,8 +211,6 @@ final class DeliveryProgressController {
         manualVerifiedAbsent.removeAll(present);
         var scope = new DeliveryProgressText.ReviewScope(wholeRowForReview,manualVerifiedAbsent);
         var overview = DeliveryProgressText.overview(day,counted,entire,current,observed,readable,selected,clippedKeys,scope,now);
-        if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF))
-            store.voiceEstimate(overview == null ? null : overview.voiceEstimate());
         var reviewRows = new LinkedHashMap<String,DeliveryProgressText.ZoneRow>();
         if (overview != null) for (var row : overview.rows()) if (row.hasReviewAction()) reviewRows.put(row.key(),row);
         lastReviewRows = reviewRows;
@@ -1174,11 +1172,7 @@ final class DeliveryProgressController {
                     verifiedNames.put(key,name);
             });
             boolean stored = day.rememberNames(verifiedNames) | result.changed();
-            if (result.stable()) {
-                stored |= day.rememberVisibleRemaining(result.sample());
-                if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF) && canReviewLast && !reader.missingNodes)
-                    stored |= day.rememberVoiceReadings(result.sample().zones(),now);
-            }
+            if (result.stable()) stored |= day.rememberVisibleRemaining(result.sample());
             if (stored || pendingLedgerSave) {
                 store.save(day);
                 pendingLedgerSave = store.saveError();
@@ -1580,13 +1574,11 @@ final class DeliveryProgressController {
 
     private void saveSweep(DeliveryProgress.Day day,DeliveryZoneSweep.Result result,boolean manual,
                            Map<String,String> names,long now) {
-        boolean changed = "parser-staging".equals(BuildConfig.PARSER_RULES_REF)
-                && day.rememberVoiceReadings(result.zones(),now);
         if (day.followupMode()) {
-            if (changed | day.observeAdditional(result.zones(),true) | day.rememberNames(names)) store.save(day);
+            if (day.observeAdditional(result.zones(),true) | day.rememberNames(names)) store.save(day);
             return;
         }
-        changed |= day.offerInitialSweep(result,now);
+        boolean changed = day.offerInitialSweep(result,now);
         changed |= day.refreshRemaining(result.zones());
         var collected = new LinkedHashMap<String,String>();
         result.zones().keySet().forEach(key -> { if (names.containsKey(key)) collected.put(key,names.get(key)); });

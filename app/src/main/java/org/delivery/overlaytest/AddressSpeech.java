@@ -28,7 +28,6 @@ final class AddressSpeech {
     private final Runnable speakDelayedCount = this::speakScanCount;
     private int generation;
     private boolean ready;
-    private static boolean deliveryVoiceActive;
 
     AddressSpeech(Context context) {
         this.context = context;
@@ -38,12 +37,8 @@ final class AddressSpeech {
         return AddonState.preferences(context).getBoolean(ENGINE_HELP, false);
     }
 
-    static void setDeliveryVoiceActive(boolean active) {
-        deliveryVoiceActive = active;
-    }
-
     void announce(List<Address> addresses) {
-        if (deliveryVoiceActive || !AddonState.preferences(context).getBoolean(KEY, false)) return;
+        if (!AddonState.preferences(context).getBoolean(KEY, false)) return;
         var units = new LinkedHashSet<String>();
         for (Address address : addresses) {
             if (address.registered() && UNIT.matcher(address.unit()).matches()) units.add(address.unit());
@@ -53,7 +48,7 @@ final class AddressSpeech {
     }
 
     void announceCount(int count, boolean cashOnDelivery) {
-        if (deliveryVoiceActive || !AddonState.preferences(context).getBoolean(SCAN_COUNT_KEY, false)) return;
+        if (!AddonState.preferences(context).getBoolean(SCAN_COUNT_KEY, false)) return;
         cancelScanCount();
         delayedScanCount = koreanCount(count) + (cashOnDelivery ? ", 착불" : "");
         prepare();
@@ -139,7 +134,7 @@ final class AddressSpeech {
     private void speakPending() {
         String text = pending;
         pending = null;
-        if (deliveryVoiceActive || text == null || !AddonState.preferences(context).getBoolean(pendingSetting, false)) return;
+        if (text == null || !AddonState.preferences(context).getBoolean(pendingSetting, false)) return;
         try {
             boolean scanCount = SCAN_COUNT_KEY.equals(pendingSetting);
             Bundle parameters = scanCount ? new Bundle() : null;

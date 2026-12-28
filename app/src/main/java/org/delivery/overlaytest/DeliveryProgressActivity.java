@@ -2,7 +2,6 @@ package org.delivery.overlaytest;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -117,10 +116,6 @@ public final class DeliveryProgressActivity extends Activity {
         LinearLayout detail = null;
         if (settingsTab) bannerSettings(page);
         else {
-            if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
-                fullAction(page, "배송 현황 음성 조회", SURFACE, RECORD, () -> startActivity(new Intent()
-                        .setClassName(this, "org.delivery.overlaytest.DeliveryCountVoiceActivity")));
-            }
             periods(page, today, now);
             calendar(page, today, now);
             var day = store.day(selected);
