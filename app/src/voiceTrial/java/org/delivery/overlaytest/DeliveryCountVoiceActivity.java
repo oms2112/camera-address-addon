@@ -27,7 +27,7 @@ import java.util.List;
 /** Foreground-only voice access to the delivery banner's recorded figures. */
 public final class DeliveryCountVoiceActivity extends Activity {
     private static final int MICROPHONE = 1;
-    private static final String QUESTION = "“몇 건 남았어?”, “언제 끝나?”, “몇 개 했어?”, “속도 어때?”라고 물어보세요.";
+    private static final String QUESTION = "“몇 건 남았어?”, “언제 끝나?”, “몇 개 했어?”, “시간당 몇 개 배달해?”라고 물어보세요.";
     private static final String NOT_HEARD = "음성을 알아듣지 못했어요. 다시 누른 뒤 ‘듣는 중’에 말해 주세요.";
     private static final String NO_RECOGNIZER = "이 휴대전화에서 기기 내 음성 인식을 사용할 수 없습니다.";
     private static final String MODEL_SETTINGS = "휴대전화 설정에서 ‘오프라인 음성 인식’을 찾아 한국어를 내려받아 주세요.";
@@ -209,7 +209,8 @@ public final class DeliveryCountVoiceActivity extends Activity {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 request.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, new ArrayList<>(List.of(
                         "남은 배송 몇 건이야", "몇 건 남았어", "택배 몇 개 남았어",
-                        "남은 택배 알려줘", "언제 끝날까", "몇 시에 끝나", "몇 개 했어", "속도 어때")));
+                        "남은 택배 알려줘", "언제 끝날까", "몇 시에 끝나", "몇 개 했어",
+                        "배송 속도 어때", "시간당 몇 개 배달해", "한 시간에 몇 개 했어")));
             }
             current.startListening(request);
         } catch (RuntimeException unavailable) {

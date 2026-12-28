@@ -21,7 +21,8 @@ final class DeliveryProgressText {
     static final String VOICE_QUESTION_HELP = "남은 건수, 끝나는 시간 중에 물어봐 주세요.";
     private static final Pattern OTHER_REQUEST = Pattern.compile(
             "주소|고객|이름|전화|송장|내일|어제|전송|스캔|취소|삭제|정지|완료(?:해|처리)|돈|금액"
-                    + "|자동차|운전|인터넷|다운로드|업로드|바꿔|변경|높여|낮춰|속도제한|알려주지마|말하지마|읽지마");
+                    + "|자동차|운전|인터넷|다운로드|업로드|바꿔|변경|높여|낮춰|속도제한|알려주지마|말하지마|읽지마"
+                    + "|(?:최근|지난)(?:한|1)시간");
     private static final Pattern QUANTITY = Pattern.compile("몇(?:건|개)|건수");
     private static final Pattern REMAINING = Pattern.compile("남은|남았|남아|잔여");
     private static final Pattern COUNT_OR_REQUEST = Pattern.compile("몇(?:건|개)|얼마|건수|알려|말해|읽어");
@@ -31,7 +32,10 @@ final class DeliveryProgressText {
     private static final Pattern END_TIME = Pattern.compile(
             "예상(?:배송)?(?:완료|마감)|(?:언제|몇시|얼마나걸).*(?:끝나|끝날|끝낼|마쳐|마칠|완료|걸려|걸릴)"
                     + "|(?:끝나|끝날|끝낼|마쳐|마칠|완료).*(?:언제|몇시)|(?:끝나는|끝낼)시간");
-    private static final Pattern SPEED = Pattern.compile("속도|페이스|시간당(?:평균|몇(?:건|개))");
+    private static final Pattern SPEED = Pattern.compile("속도|페이스");
+    private static final Pattern HOURLY_DELIVERIES = Pattern.compile(
+            "(?:시간당|(?:한|1)시간(?:에|당))(?:(?:평균|배송|배달|처리|완료)(?:이|가|을|를)?)*"
+                    + "(?:몇(?:건|개)|건수|배송량|처리량|물량|평균)");
     private static final Pattern CLOCK = Pattern.compile("시간|몇시|언제");
     enum VoiceQuestion { REMAINING, FINISH_TIME, COMPLETED, SPEED, UNKNOWN }
     enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
@@ -137,11 +141,14 @@ final class DeliveryProgressText {
             if (spoken == null || spoken.length() > 200) continue;
             String question = spoken.replaceAll("[\\s\\p{Z}]+", "").replaceFirst("[.!?。！？]+$", "");
             if (OTHER_REQUEST.matcher(question).find()) continue;
-            boolean count = QUANTITY.matcher(question).find();
+            var hourlyPhrase = HOURLY_DELIVERIES.matcher(question);
+            boolean hourly = hourlyPhrase.find();
+            // A quantity attached to an hourly phrase is a rate, even when followed by "했어".
+            String other = hourly ? hourlyPhrase.replaceAll("") : question;
             var intents = java.util.EnumSet.noneOf(VoiceQuestion.class);
             if (END_TIME.matcher(question).find()) intents.add(VoiceQuestion.FINISH_TIME);
-            if (SPEED.matcher(question).find()) intents.add(VoiceQuestion.SPEED);
-            if (COMPLETED.matcher(question).find() && count && !question.contains("예상"))
+            if (hourly || SPEED.matcher(question).find()) intents.add(VoiceQuestion.SPEED);
+            if (COMPLETED.matcher(other).find() && QUANTITY.matcher(other).find() && !other.contains("예상"))
                 intents.add(VoiceQuestion.COMPLETED);
             if (SHORT_REMAINING.matcher(question).matches()
                     || REMAINING.matcher(question).find() && COUNT_OR_REQUEST.matcher(question).find()
@@ -169,8 +176,8 @@ final class DeliveryProgressText {
         if (question == VoiceQuestion.SPEED) {
             String state = finished ? "오늘 배송은 모두 끝났어요. " : day.paused() ? "배송을 일시정지했어요. "
                     : !day.hasFirstDelivery() ? "첫 배송 확인을 기다리고 있어요. " : "";
-            return state + (day.speedReady(metrics.last()) ? measuredSpeed(day,metrics,metrics.last()) + "입니다."
-                    : "아직 배송 속도를 측정할 기록이 부족해요.") + last;
+            return state + (day.speedReady(metrics.last()) ? measuredSpeed(day,metrics,metrics.last()) + "을 배송했어요."
+                    : "아직 시간당 평균 배송 건수를 확인할 기록이 부족해요.") + last;
         }
         if (finished) return "오늘 배송은 모두 끝났어요." + last;
         if (day.paused()) return "배송을 일시정지했어요. 재개한 뒤 예상 완료 시각을 확인할 수 있어요." + last;

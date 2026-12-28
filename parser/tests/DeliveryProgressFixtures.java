@@ -1375,11 +1375,14 @@ public final class DeliveryProgressFixtures {
                         "잔여 물량 알려주세요", "지금 택배가 몇 개나 남아 있어요?"),
                 finish,List.of("언제 끝날까", "몇 시에 끝나", "오늘 배송 몇 시쯤 끝나", "예상 완료 시각 알려줘"),
                 completed,List.of("몇 개 했어", "오늘 몇 건 했어", "배송 완료 몇 건이야", "완료 건수 알려줘"),
-                speed,List.of("속도 어때", "배송 속도 알려줘", "시간당 몇 건이야", "오늘 페이스 어때"),
+                speed,List.of("속도 어때", "배송 속도 알려줘", "시간당 몇 건이야", "오늘 페이스 어때",
+                        "시간당 몇 개 배달해", "한 시간에 몇 개 했어", "1시간에 몇 건 배송했어",
+                        "시간당 배송 몇 건이야", "시간당 평균 완료 몇 건이야", "시간당 배송량 알려줘"),
                 unknown,List.of("남은 배송 몇 건이야? 전송해 줘", "남은 건수랑 완료 건수 알려줘", "고객 주소 읽어줘",
                         "내일 몇 시에 끝나", "몇 시에 끝났어", "언제", "지금 완료해", "몇 개야",
                         "운전 속도 어때", "다운로드 속도 어때", "속도 바꿔줘", "남은 건수 말하지 마",
-                        "언제 끝나고 속도 어때", "뭐야"))
+                        "언제 끝나고 속도 어때", "시간당 몇 건이고 오늘 완료는 몇 건이야",
+                        "지난 한 시간에 몇 개 했어", "뭐야"))
                 .forEach((intent,phrases) -> phrases.forEach(phrase -> check(
                         DeliveryProgressText.voiceQuestion(List.of(phrase)) == intent,
                         "voice classification for " + phrase + " must be " + intent)));
@@ -1464,7 +1467,7 @@ public final class DeliveryProgressFixtures {
                         && etaAnswer.contains("12분 전에 확인"),
                 "an older partial projection includes both scope and confirmation age: " + etaAnswer);
         var savedBanner = DeliveryProgressText.lastConfirmedOverview(active,START+16*M).panel();
-        check(DeliveryProgressText.voiceAnswer(speed,active,START+16*M,estimate).contains(savedBanner.speed())
+        check(DeliveryProgressText.voiceAnswer(speed,active,START+16*M,estimate).startsWith(savedBanner.speed() + "을 배송했어요.")
                         && DeliveryProgressText.voiceAnswer(completed,active,START+16*M,estimate).contains("2건")
                         && DeliveryProgressText.voiceAnswer(completed,active,START+16*M,estimate).contains("12분 전"),
                 "velocity and completed count come from the same recorded metrics as the saved banner");
