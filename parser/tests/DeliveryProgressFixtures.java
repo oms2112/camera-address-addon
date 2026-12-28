@@ -62,6 +62,7 @@ public final class DeliveryProgressFixtures {
         confirmedExtraDeliveryKeepsOriginalDeparture();
         secondRoundIsAddedToTheSameDay();
         secondRoundWaitsForProof();
+        timeBetweenRoundsIsABreak();
         scansReopenAFinishedZone();
         temporaryScanCardIsNotCountedTwice();
         outsideBannerShowsSavedProgressWithoutPolling();
@@ -1443,6 +1444,32 @@ public final class DeliveryProgressFixtures {
         stable(watch,plain,route(6,10),1);
         check(plain.startRound(new DeliveryZoneSweep.Result(Map.of(A,z(6,10)),true),Map.of(),START+60*M) == 0
                 && plain.metrics(START+60*M,false).completed() == 4,"an ordinary refresh in a single round changes nothing");
+    }
+
+    private static void timeBetweenRoundsIsABreak() throws Exception {
+        var load = new DeliveryZoneSweep.Result(Map.of(A,z(30,null),B,z(20,null)),true);
+        for (boolean swept : new boolean[]{false,true}) {
+            var day = firstRound(new DeliveryProgress.Watch(),swept);
+            check(day.startRound(load,Map.of(),START+61*M) == 50 && day.restEndsAt(START+61*M),"the wait for the second round is a break");
+            var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+            check(saved.confirmServerFinal(A,30,START+71*M),"the second round goes on after a restart");
+            var metric = saved.metrics(START+71*M,false);
+            check(metric.workMs() == 10*M && metric.breakMs() == 60*M && metric.completed() == 35,
+                    "only the delivery time counts for the average speed");
+        }
+        var soon = firstRound(new DeliveryProgress.Watch(),true);
+        check(soon.startRound(load,Map.of(),START+6*M) == 50 && !soon.restEndsAt(START+6*M),"a short gap is ordinary work");
+        var taken = firstRound(new DeliveryProgress.Watch(),true);
+        check(taken.pause(START+11*M) && taken.resume(START+41*M) && taken.startRound(load,Map.of(),START+61*M) == 50,"the driver took a break");
+        var reopened = DeliveryProgress.Day.read(taken.date,taken.json());
+        check(reopened.confirmServerFinal(A,30,START+71*M) && reopened.metrics(START+71*M,false).breakMs() == 50*M,
+                "a break taken by the driver is never counted twice");
+        var paused = firstRound(new DeliveryProgress.Watch(),true);
+        check(paused.pause(START+21*M) && paused.startRound(load,Map.of(),START+61*M) == 50 && paused.paused(),
+                "a running break stays under the driver's control");
+        var resumed = DeliveryProgress.Day.read(paused.date,paused.json());
+        check(resumed.resume(START+61*M) && resumed.confirmServerFinal(A,30,START+71*M)
+                && resumed.metrics(START+71*M,false).workMs() == 10*M,"the wait before it is a break as well");
     }
 
     private static void scansReopenAFinishedZone() throws Exception {

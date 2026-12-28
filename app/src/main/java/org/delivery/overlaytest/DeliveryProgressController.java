@@ -1628,8 +1628,10 @@ final class DeliveryProgressController {
             lastRefresh = saved.currentSweep(saved.sweepSnapshot());
             lastRefreshManual = false;
             scanLoadWatch.reset();
-            completionDiagnostic("갱신에서 새 물량 " + DeliveryProgressText.orders(added) + " 확인 · 다음 회전으로 합산 · 완료 추가 없음");
-            Toast.makeText(service,"새 물량 " + DeliveryProgressText.orders(added) + "을 오늘 물량에 더했어요.",Toast.LENGTH_SHORT).show();
+            completionDiagnostic("갱신에서 새 물량 " + DeliveryProgressText.orders(added) + " 확인 · 다음 회전으로 합산 · 완료 추가 없음"
+                    + (saved.restEndsAt(now) ? " · 회전 사이 자동 휴식" : ""));
+            Toast.makeText(service,"새 물량 " + DeliveryProgressText.orders(added) + "을 오늘 물량에 더했어요."
+                    + (saved.restEndsAt(now) ? "\n회전 사이 시간은 휴식으로 뺐어요." : ""),Toast.LENGTH_LONG).show();
             return;
         }
         result = day.confirmedSweep(result);

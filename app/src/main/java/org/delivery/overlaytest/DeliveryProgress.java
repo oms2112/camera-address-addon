@@ -1237,7 +1237,17 @@ final class DeliveryProgress {
             return true;
         }
 
-        private static final long ROUND_GUARD_MS = 2*60_000;
+        private static final long ROUND_GUARD_MS = 2*60_000, ROUND_REST_MS = 10*60_000;
+
+        /** The time between two rounds is a break. A break the driver already took there is kept as it is. */
+        private void restBetweenRounds(long now) {
+            long from = changes.get(changes.size()-1).at(), to = paused() ? pausedAt : now;
+            if (to-from < ROUND_REST_MS) return;
+            if (!breaks.isEmpty()) from = Math.max(from,breaks.get(breaks.size()-1).to());
+            if (to > from) breaks.add(new Break(from,to));
+        }
+
+        boolean restEndsAt(long now) { return !breaks.isEmpty() && breaks.get(breaks.size()-1).to() == now; }
 
         private boolean untouchedTemporary(String key) {
             return "기타".equals(zoneNames.get(key)) && changes.stream().noneMatch(change -> change.key().equals(key));
@@ -1319,6 +1329,7 @@ final class DeliveryProgress {
                 comparedZones.putIfAbsent(entry.getKey(),entry.getValue());
                 routeStarts.putIfAbsent(entry.getKey(),new RouteStart((int)Math.min(999_999,done),true,false,false));
             }
+            if (allDone) restBetweenRounds(now);
             loads.forEach(this::setLoad);
             refreshRemaining(sweep.zones());
             rememberNames(names);
