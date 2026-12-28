@@ -667,6 +667,9 @@ final class DeliveryProgress {
         private boolean manualSweepSnapshot;
         private Long lastVisibleRemaining;
         private Set<String> lastVisibleKeys = Set.of();
+        private record VoiceReading(int remaining,long at) {}
+        record VoiceCountAge(long oldest,long newest) {}
+        private final Map<String,VoiceReading> voiceReadings = new LinkedHashMap<>();
         private boolean beganAfterDeletion;
         private long pausedAt;
         private boolean started, partial, finished;
@@ -707,6 +710,39 @@ final class DeliveryProgress {
             lastVisibleRemaining = remaining;
             lastVisibleKeys = Set.copyOf(sample.zones().keySet());
             return true;
+        }
+
+        // Keep the confirmation time tied to each quantity so a partial reread cannot freshen the whole route.
+        boolean rememberVoiceReadings(Map<String,Zone> cards,long now) {
+            if (!date(now).equals(date)) return false;
+            boolean changed = false;
+            for (var entry : cards.entrySet()) {
+                String key = entry.getKey();
+                int count = entry.getValue().remaining();
+                var previous = voiceReadings.get(key);
+                if (!key.matches(KEY) || count == 0 || previous == null && voiceReadings.size() >= 100) continue;
+                if (previous != null && previous.remaining() == count && now >= previous.at()
+                        && now-previous.at() < 60_000) continue;
+                voiceReadings.put(key,new VoiceReading(count,now));
+                changed = true;
+            }
+            return changed;
+        }
+
+        VoiceCountAge voiceCountAge(long remaining,long now) {
+            var counts = new LinkedHashMap<String,Integer>();
+            if (additional.isEmpty()) lastBannerZones().forEach((key,zone) -> counts.put(key,zone.remaining()));
+            else additional.forEach((key,zone) -> counts.put(key,zone.remaining()));
+            if (remaining <= 0 || counts.values().stream().mapToLong(Integer::intValue).sum() != remaining) return null;
+            long oldest = now, newest = 0;
+            for (var entry : counts.entrySet()) {
+                if (entry.getValue() == 0) continue;
+                var reading = voiceReadings.get(entry.getKey());
+                if (reading == null || reading.remaining() != entry.getValue() || reading.at() > now) return null;
+                oldest = Math.min(oldest,reading.at());
+                newest = Math.max(newest,reading.at());
+            }
+            return new VoiceCountAge(oldest,newest);
         }
         boolean paused() { return pausedAt != 0; }
         boolean beganAfterDeletion() { return beganAfterDeletion; }
@@ -1574,10 +1610,14 @@ final class DeliveryProgress {
             var extra = new JSONObject();
             for (var e : additional.entrySet()) extra.put(e.getKey(),new JSONArray()
                     .put(e.getValue().unresolved()).put(e.getValue().remaining()));
+            var voice = new JSONObject();
+            for (var entry : voiceReadings.entrySet()) voice.put(entry.getKey(),new JSONArray()
+                    .put(entry.getValue().remaining()).put(entry.getValue().at()));
             return new JSONObject().put("v", 1).put("date", date.toString()).put("zones", counts).put("changes", done)
                     .put("zoneNames",labels).put("revisedZoneKeys",revisedKeys).put("sweep",snapshot).put("comparedZones",compared)
                     .put("routeStarts",starts).put("coveredRoute",new JSONArray(coveredRoute))
                     .put("lastVisibleRemaining",lastVisibleRemaining).put("lastVisibleKeys",new JSONArray(lastVisibleKeys))
+                    .put("voiceReadings",voice.length() == 0 ? null : voice)
                     .put("beganAfterDeletion",beganAfterDeletion)
                     .put("additional",extra).put("additionalCompleted",additionalCompleted)
                     .put("discardedLast",new JSONArray(discardedLast))
@@ -1597,6 +1637,16 @@ final class DeliveryProgress {
             day.beganAfterDeletion = value.optBoolean("beganAfterDeletion",false);
             long lastVisible = value.optLong("lastVisibleRemaining",-1);
             if (lastVisible >= 0 && lastVisible <= 99_999_900) day.lastVisibleRemaining = lastVisible;
+            var voice = value.optJSONObject("voiceReadings");
+            if (voice != null && voice.length() <= 100) for (var keys = voice.keys(); keys.hasNext();) {
+                String key = keys.next();
+                var row = voice.optJSONArray(key);
+                if (!key.matches(KEY) || row == null) continue;
+                long at = row.optLong(1,0);
+                int count = row.optInt(0,0);
+                if (count > 0 && count <= 999_999 && at > 0 && date(at).equals(date))
+                    day.voiceReadings.put(key,new VoiceReading(count,at));
+            }
             var zones = value.getJSONObject("zones");
             for (var keys = zones.keys(); keys.hasNext();) {
                 String key = keys.next();

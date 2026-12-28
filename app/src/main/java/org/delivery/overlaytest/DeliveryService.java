@@ -49,6 +49,11 @@ public final class DeliveryService extends AccessibilityService {
     private static final int MAX_ATTEMPTS = 2;
 
     static DeliveryService current;
+
+    static void setDeliveryVoiceActive(boolean active) {
+        AddressSpeech.setDeliveryVoiceActive(active);
+        if (active && current != null) current.addressSpeech.stop();
+    }
     private PickupTallyController pickupTally;
 
     private CodTrackController codTrack;

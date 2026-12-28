@@ -63,6 +63,12 @@ android {
     sourceSets {
         debug.java.srcDir 'src/developerDiagnostics/java'
         release.java.srcDir(developerRelease ? 'src/developerDiagnostics/java' : 'src/productionDiagnostics/java')
+        if (parserRulesRef == 'parser-staging') {
+            [debug, release].each { source ->
+                source.java.srcDir 'src/voiceTrial/java'
+                source.manifest.srcFile 'src/voiceTrial/AndroidManifest.xml'
+            }
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

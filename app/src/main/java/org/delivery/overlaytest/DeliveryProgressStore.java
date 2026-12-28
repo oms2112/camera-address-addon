@@ -124,6 +124,8 @@ final class DeliveryProgressStore {
             if (today(now) != day) return false;
             var candidate = DeliveryProgress.Day.read(day.date,day.json());
             if (!candidate.confirmManualCoverage(reviewed,names,now)) return false;
+            if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF))
+                candidate.rememberVoiceReadings(reviewed.zones(),now);
             writeDay(candidate);
             if (!saveError) { current = candidate; return true; }
         } catch (Exception failed) { saveError = true; }

@@ -59,6 +59,7 @@ public final class DeliveryProgressFixtures {
         oldPendingLastCardCanBeDiscardedWithoutACompletion();
         confirmedExtraDeliveryKeepsOriginalDeparture();
         outsideBannerShowsSavedProgressWithoutPolling();
+        voiceAnswerReportsOnlyVerifiedRemainingCounts();
         outsideBannerExpansionFollowsScreenChangesOnly();
         bannerSettingsKeepBackgroundAndAnchorsSeparate();
         departureReportAndDirectEntryStaySeparate();
@@ -1359,6 +1360,56 @@ public final class DeliveryProgressFixtures {
                 && after.departure().count() == 11 && after.savedCompletion(START+6*M).count() == 12
                 && after.lastBannerRemaining() == 0 && DeliveryProgressText.hideCompletedBanner(true,after,START+6*M),
                 "verified additional delivery retains departure, advances the journal once, and restores completion");
+    }
+
+    private static void voiceAnswerReportsOnlyVerifiedRemainingCounts() throws Exception {
+        check(DeliveryProgressText.isRemainingVoiceQuestion("오늘 남은 배송이 몇 건이에요?")
+                        && DeliveryProgressText.isRemainingVoiceQuestion("배송 몇 건 남았어요")
+                        && !DeliveryProgressText.isRemainingVoiceQuestion("남은 배송 몇 건이야? 전송해 줘")
+                        && !DeliveryProgressText.isRemainingVoiceQuestion("고객 주소 읽어줘"),
+                "voice accepts only remaining-count questions");
+        var day = day();
+        String noRecord = "아직 확인된 기록이 없어요.";
+        check(DeliveryProgressText.remainingVoiceAnswer(day,START).equals(noRecord),
+                "a blank day never says zero");
+        var placeholder = sample(false,Map.of(C,z(0,null)));
+        day.rememberVisibleRemaining(placeholder);
+        check(DeliveryProgressText.remainingVoiceAnswer(day,START+M).equals(noRecord),
+                "an empty placeholder is not confirmed completion");
+
+        var counts = Map.of(A,z(20,null),B,z(12,null));
+        var partial = new DeliveryZoneSweep.Result(counts,false);
+        day.refreshRemaining(counts);
+        day.setSweepSnapshot(partial,true);
+        check(DeliveryProgressText.remainingVoiceAnswer(day,START+11*M).equals(
+                "마지막으로 확인한 구역 기준, 남은 배송은 32건입니다."), "older saved counts have no invented time");
+        check(day.rememberVoiceReadings(counts,START+M)
+                        && !day.rememberVoiceReadings(counts,START+M+1),
+                "confirmation times update without writing on every poll");
+        var restored = DeliveryProgress.Day.read(day.date,day.json());
+        check(DeliveryProgressText.remainingVoiceAnswer(restored,START+11*M).equals(
+                "10분 전 확인한 구역 기준, 남은 배송은 32건입니다."), "a saved partial count retains its real age");
+        restored.rememberVoiceReadings(Map.of(A,counts.get(A)),START+11*M);
+        check(DeliveryProgressText.remainingVoiceAnswer(restored,START+11*M).contains(
+                "가장 오래된 구역은 10분 전에 확인"), "one recent card cannot freshen a partly stale sum");
+        check(DeliveryProgressText.remainingVoiceAnswer(restored,START+24*60*M).equals(noRecord),
+                "voice never returns another day's count");
+
+        var full = new DeliveryZoneSweep.Result(counts,true);
+        day.setSweepSnapshot(full,true);
+        check(DeliveryProgressText.remainingVoiceAnswer(day,START+11*M).equals(
+                "10분 전 확인 기준, 남은 배송은 32건입니다."), "a confirmed full count includes the elapsed time");
+        var done = day();
+        var watch = new DeliveryProgress.Watch();
+        done.setManualDeparture(2);
+        stable(watch,done,route(2,2),0);
+        stable(watch,done,route(0,2),1);
+        check(DeliveryProgressText.remainingVoiceAnswer(done,START+2*M).contains("남은 배송은 0건"),
+                "zero is spoken only after confirmed completion");
+        done.observeAdditional(Map.of(B,z(1,null)),false);
+        done.rememberVoiceReadings(Map.of(B,z(1,null)),START+2*M);
+        check(DeliveryProgressText.remainingVoiceAnswer(done,START+12*M).equals(
+                "10분 전 확인한 추가 구역 기준, 남은 추가 배송은 1건입니다."), "follow-up counts stay explicitly scoped");
     }
 
     private static void outsideBannerShowsSavedProgressWithoutPolling() throws Exception {

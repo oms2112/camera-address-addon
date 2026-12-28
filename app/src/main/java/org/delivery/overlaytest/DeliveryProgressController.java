@@ -1172,7 +1172,11 @@ final class DeliveryProgressController {
                     verifiedNames.put(key,name);
             });
             boolean stored = day.rememberNames(verifiedNames) | result.changed();
-            if (result.stable()) stored |= day.rememberVisibleRemaining(result.sample());
+            if (result.stable()) {
+                stored |= day.rememberVisibleRemaining(result.sample());
+                if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF) && canReviewLast && !reader.missingNodes)
+                    stored |= day.rememberVoiceReadings(result.sample().zones(),now);
+            }
             if (stored || pendingLedgerSave) {
                 store.save(day);
                 pendingLedgerSave = store.saveError();
@@ -1574,11 +1578,13 @@ final class DeliveryProgressController {
 
     private void saveSweep(DeliveryProgress.Day day,DeliveryZoneSweep.Result result,boolean manual,
                            Map<String,String> names,long now) {
+        boolean changed = "parser-staging".equals(BuildConfig.PARSER_RULES_REF)
+                && day.rememberVoiceReadings(result.zones(),now);
         if (day.followupMode()) {
-            if (day.observeAdditional(result.zones(),true) | day.rememberNames(names)) store.save(day);
+            if (changed | day.observeAdditional(result.zones(),true) | day.rememberNames(names)) store.save(day);
             return;
         }
-        boolean changed = day.offerInitialSweep(result,now);
+        changed |= day.offerInitialSweep(result,now);
         changed |= day.refreshRemaining(result.zones());
         var collected = new LinkedHashMap<String,String>();
         result.zones().keySet().forEach(key -> { if (names.containsKey(key)) collected.put(key,names.get(key)); });

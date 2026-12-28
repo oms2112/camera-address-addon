@@ -17,6 +17,12 @@ final class DeliveryProgressText {
     static final String TITLE = "배송 현황";
     static final String WAITING = "배송 감지 대기";
     static final String FIRST_DELIVERY_HINT = "첫 배송이 확인되면 기록을 시작해요";
+    private static final Set<String> REMAINING_QUESTIONS = Set.of(
+            "남은배송몇건", "남은배송몇건인지", "남은배송몇건이야", "남은배송몇건이에요", "남은배송몇건인가요",
+            "남은배송몇건인지알려줘", "남은배송몇건인지알려주세요", "남은배송알려줘", "남은배송읽어줘",
+            "남은배송건수알려줘", "남은배송건수알려주세요", "남은배송읽어주세요",
+            "배송몇건남았어", "배송몇건남았어요", "배송몇건남았나요",
+            "몇건남았어", "몇건남았어요", "남은택배몇개", "남은택배몇건");
     enum State { WAITING, ACTIVE, PAUSED, COMPLETE }
     static final int DEFAULT_TRANSPARENCY = 15, MAX_TRANSPARENCY = 75;
     static int transparency(int requested) {
@@ -109,6 +115,45 @@ final class DeliveryProgressText {
         var counted = day.lastBannerZones();
         var sweep = day.sweepSnapshot();
         return overview(day,counted,sweep != null && sweep.entire(),false,counted,true,null,Set.of(),ReviewScope.NONE,now,true);
+    }
+
+    static boolean isRemainingVoiceQuestion(String spoken) {
+        if (spoken == null) return false;
+        String question = spoken.replaceAll("[\\s\\p{Z}]+", "").replaceFirst("[.!?。！？]+$", "")
+                .replaceFirst("^오늘", "").replaceFirst("^남은배송[이가은는](?=몇건)", "남은배송");
+        return REMAINING_QUESTIONS.contains(question);
+    }
+
+    static String remainingVoiceAnswer(DeliveryProgress.Day day,long now) {
+        String unknown = "아직 확인된 기록이 없어요.";
+        if (!day.date.equals(DeliveryProgress.date(now))) return unknown;
+        if (day.savedCompletion(now) != null) {
+            long last = day.metrics(now,false).last();
+            long minutes = last > 0 ? (now-last)/60_000 : 0;
+            return (minutes >= 10 ? minutes + "분 전 완료 확인 기준, " : "")
+                    + "오늘 배송은 모두 끝났어요. 남은 배송은 0건입니다.";
+        }
+        if (!day.additional().isEmpty()) {
+            long remaining = day.additionalRemaining();
+            return remaining > 0 ? remainingVoiceAmount(day,remaining,now,"확인한 추가 구역 기준, ","남은 추가 배송은 ")
+                    : "추가 배송은 처리 확인을 기다리고 있어요.";
+        }
+        var route = day.routeProgress(day.lastBannerZones());
+        Long remaining = route.entire() ? Long.valueOf(route.remaining()) : day.lastBannerRemaining();
+        if (remaining == null || remaining <= 0) return unknown;
+        var sweep = day.currentSweep(day.sweepSnapshot());
+        String scope = route.entire() || sweep != null && sweep.entire() ? "" : "확인한 구역 기준, ";
+        return remainingVoiceAmount(day,remaining,now,scope,"남은 배송은 ");
+    }
+
+    private static String remainingVoiceAmount(DeliveryProgress.Day day,long remaining,long now,String scope,String label) {
+        var age = day.voiceCountAge(remaining,now);
+        long minutes = age == null ? 0 : (now-age.oldest())/60_000;
+        String amount = label + orders(remaining) + "입니다.";
+        if (minutes < 10) return (scope.isEmpty() ? "마지막 확인 기준, " : "마지막으로 " + scope) + amount;
+        if (age.oldest() == age.newest())
+            return minutes + "분 전 " + (scope.isEmpty() ? "확인 기준, " : scope) + amount;
+        return scope + amount + " 가장 오래된 구역은 " + minutes + "분 전에 확인했어요.";
     }
 
     private static Overview overview(DeliveryProgress.Day day,Map<String,DeliveryProgress.Zone> counted,
