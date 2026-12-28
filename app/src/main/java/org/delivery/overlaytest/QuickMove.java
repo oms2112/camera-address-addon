@@ -37,7 +37,7 @@ final class QuickMove {
     private static final Set<String> PAGES = Set.of("집배달예정", "집배달출발", PICKUP, DELIVERY, "집배달현황",
             "분류코드검색", "화물추적", "재해예방");
     private static final String HOME_TITLE = "롯데택배";
-    private static final long SETTLE_MS = 250, HOME_SETTLE_MS = 400, BLOCKED_MS = 800, STEP_MS = 3_000,
+    private static final long SETTLE_MS = 100, HOME_SETTLE_MS = 150, BLOCKED_MS = 800, STEP_MS = 3_000,
             OPEN_MS = 5_000, TOTAL_MS = 12_000;
     private static final int MAX_BACKS = 3;
 
@@ -99,7 +99,7 @@ final class QuickMove {
     private final long startedAt;
     private final Set<String> left = new HashSet<>();
     private View last;
-    private long since, backAt, openedAt = -1, answeredAt = -1;
+    private long since, backAt, homeAt, openedAt = -1, answeredAt = -1;
     private boolean homeSeen;
 
     QuickMove(String target, long now) {
@@ -108,6 +108,15 @@ final class QuickMove {
     }
 
     String target() { return target; }
+
+    /** How long the parts of the move took, for the settings page: no page content. */
+    String timing(long now) {
+        if (openedAt < 0) return seconds(now - startedAt);
+        return seconds(now - startedAt) + " (메인까지 " + seconds(homeAt - startedAt) + " · 메인에서 " + seconds(openedAt - homeAt)
+                + " · 열기 " + seconds(now - openedAt) + ")";
+    }
+
+    private static String seconds(long ms) { return String.format(java.util.Locale.ROOT, "%.1f초", ms / 1000.0); }
 
     /** Whether this move left unsent scans behind. */
     boolean answered() { return answeredAt >= 0; }
@@ -133,6 +142,7 @@ final class QuickMove {
         if (now - startedAt >= TOTAL_MS) return Act.STOP_STUCK;
         if (openedAt >= 0) return now - openedAt >= OPEN_MS ? Act.STOP_STUCK : Act.WAIT;
         if (view.kind() == Kind.HOME) {
+            if (!homeSeen) homeAt = now;
             homeSeen = true;
             if (steady < HOME_SETTLE_MS) return Act.WAIT;
             openedAt = now;
@@ -141,7 +151,8 @@ final class QuickMove {
         if (view.kind() != Kind.PAGE) return Act.WAIT;
         if (homeSeen || left.contains(view.title()) || left.size() >= MAX_BACKS)
             return now - Math.max(backAt, since) >= STEP_MS ? Act.STOP_STUCK : Act.WAIT;
-        if (steady < SETTLE_MS) return Act.WAIT;
+        // The page the button was pressed on has been on screen all along; only later ones settle.
+        if (!left.isEmpty() && steady < SETTLE_MS) return Act.WAIT;
         left.add(view.title());
         backAt = now;
         return Act.BACK;

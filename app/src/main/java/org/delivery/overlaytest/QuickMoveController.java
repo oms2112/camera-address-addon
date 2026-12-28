@@ -36,8 +36,8 @@ import java.util.List;
  */
 final class QuickMoveController {
     static final String ENABLED = "quick_move_enabled";
-    private static final String POSITION = "quick_move_y";
-    private static final long READ_DELAY_MS = 150, QUIET_READ_MS = 1_000, MOVE_POLL_MS = 120,
+    private static final String POSITION = "quick_move_y", TIMING = "quick_move_timing";
+    private static final long READ_DELAY_MS = 150, QUIET_READ_MS = 1_000, MOVE_POLL_MS = 60,
             HIDE_GRACE_MS = 1_500, FOLD_MS = 5_000;
     private static final int MAX_NODES = 3_000;
     private static final int WHITE = 0xFFF9FAFB, FILL = 0xE61F2933;
@@ -63,6 +63,13 @@ final class QuickMoveController {
     }
 
     private boolean enabled() { return settings.getBoolean(ENABLED, false); }
+
+    static String status(SharedPreferences settings) {
+        return "마지막 이동 · " + settings.getString(TIMING, "아직 없음");
+    }
+
+    /** During a move the other readers of the page pause: each reads all of it, on this same thread. */
+    boolean moving() { return move != null; }
 
     void onEvent(AccessibilityEvent event) {
         if (!enabled()) {
@@ -147,6 +154,7 @@ final class QuickMoveController {
             case ARRIVED -> {
                 page = move.target();
                 boolean unsent = move.answered();
+                settings.edit().putString(TIMING, move.timing(SystemClock.elapsedRealtime())).apply();
                 finish(null);
                 if (unsent) Toast.makeText(service, "전송 안 한 스캔이 " + (page.equals(QuickMove.DELIVERY) ? "집하완료" : "배달완료")
                         + "에 남아 있어요. 잊지 말고 전송해 주세요.", Toast.LENGTH_LONG).show();
@@ -199,17 +207,20 @@ final class QuickMoveController {
             if (owner == null || !DeliveryService.MALPS.contentEquals(owner)) return QuickMove.View.UNREADABLE;
             Rect window = new Rect();
             root.getBoundsInScreen(window);
-            if (dialogs && leaveAsked(root)) return QuickMove.View.LEAVE_QUESTION;
             var screen = service.getResources().getDisplayMetrics();
             if (window.width() < screen.widthPixels * 9 / 10 || window.height() < screen.heightPixels / 2)
-                return QuickMove.View.DIALOG;
-            if (dialogs && questionShown(root, new int[]{0}, 0)) return QuickMove.View.DIALOG;
+                return dialogs && leaveAsked(root) ? QuickMove.View.LEAVE_QUESTION : QuickMove.View.DIALOG;
             var labels = new ArrayList<QuickMove.Label>();
             int[] nodes = {0};
             collect(root, labels, window.top + window.height() / 8, nodes, 0);
             // A title drawn after the cut would be missed, so a tree this large is not trusted.
-            if (nodes[0] > MAX_NODES) return QuickMove.View.UNREADABLE;
-            return QuickMove.view(labels, window.left, window.top, window.right, window.bottom);
+            var view = nodes[0] > MAX_NODES ? QuickMove.View.UNREADABLE
+                    : QuickMove.view(labels, window.left, window.top, window.right, window.bottom);
+            // The header alone settles these; reading the whole main screen took most of a move.
+            if (!dialogs || view.kind() == QuickMove.Kind.HOME || view.kind() == QuickMove.Kind.GUARDED
+                    || move != null && view.title().equals(move.target())) return view;
+            if (leaveAsked(root)) return QuickMove.View.LEAVE_QUESTION;
+            return questionShown(root, new int[]{0}, 0) ? QuickMove.View.DIALOG : view;
         } catch (RuntimeException gone) {
             return QuickMove.View.UNREADABLE;
         } finally {
@@ -308,7 +319,7 @@ final class QuickMoveController {
         return id == null ? "" : id.substring(id.indexOf('/') + 1);
     }
 
-    /** Presses the 배달완료 or 집하완료 tile of the main screen: by its menu id, else by its exact name. */
+    /** Presses the 배달완료 or 집하완료 tile of the main screen, found by its menu id or its exact name. */
     private boolean openTile(String target) {
         AccessibilityNodeInfo root;
         try { root = service.getRootInActiveWindow(); } catch (RuntimeException unavailable) { return false; }
@@ -320,7 +331,7 @@ final class QuickMoveController {
             root.getBoundsInScreen(window);
             int header = window.top + window.height() / 8;
             String menuId = target.equals(QuickMove.PICKUP) ? "CLDL0301" : "CLDL0401";
-            return press(root, menuId, null, header, new int[]{0}, 0) || press(root, null, target, header, new int[]{0}, 0);
+            return press(root, menuId, target, header, new int[]{0}, 0);
         } catch (RuntimeException gone) {
             return false;
         } finally {
@@ -330,13 +341,12 @@ final class QuickMoveController {
 
     private static boolean press(AccessibilityNodeInfo node, String menuId, String name, int header, int[] nodes, int depth) {
         if (node == null || ++nodes[0] > MAX_NODES || depth > 40) return false;
-        if (menuId != null) {
-            if (viewId(node).equals(menuId)) return pressInside(node, 0);
-        } else {
+        if (viewId(node).equals(menuId) && pressInside(node, 0)) return true;
+        CharSequence text = node.getText();
+        if (text != null && name.equals(QuickMove.clean(text.toString())) && node.isVisibleToUser()) {
             Rect box = new Rect();
             node.getBoundsInScreen(box);
-            CharSequence text = node.getText();
-            if (text != null && box.top >= header && name.equals(QuickMove.clean(text.toString())) && pressOutside(node)) return true;
+            if (box.top >= header && pressOutside(node)) return true;
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);

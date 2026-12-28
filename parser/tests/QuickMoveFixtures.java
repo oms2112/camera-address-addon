@@ -23,14 +23,14 @@ public final class QuickMoveFixtures {
         check(view().kind() == QuickMove.Kind.UNREADABLE, "an empty tree is unreadable");
 
         var move = new QuickMove("집하완료", 0);
-        check(move.next(page("배달완료"), 0) == QuickMove.Act.WAIT, "the page has to hold still first");
-        check(move.next(page("배달완료"), 300) == QuickMove.Act.BACK, "then Back once");
+        check(move.next(page("배달완료"), 0) == QuickMove.Act.BACK, "Back at once from the page the button is on");
         check(move.next(page("배달완료"), 420) == QuickMove.Act.WAIT, "no second Back on the same page");
         check(move.next(HOME, 700) == QuickMove.Act.WAIT, "the main screen settles");
-        check(move.next(HOME, 1_200) == QuickMove.Act.OPEN_TILE, "then the tile is opened");
+        check(move.next(HOME, 860) == QuickMove.Act.OPEN_TILE, "then the tile is opened");
         check(move.next(HOME, 1_300) == QuickMove.Act.WAIT, "the tile is never opened twice");
         check(move.next(page("배달완료"), 1_400) == QuickMove.Act.WAIT, "no Back after the main screen was seen");
         check(move.next(page("집하완료"), 1_800) == QuickMove.Act.ARRIVED, "arrived");
+        check(move.timing(1_800).equals("1.8초 (메인까지 0.7초 · 메인에서 0.2초 · 열기 0.9초)"), "the timing line");
 
         move = new QuickMove("집하완료", 0);
         for (long t = 0; t < 30_000; t += 120)
@@ -38,15 +38,14 @@ public final class QuickMoveFixtures {
         check(move.next(HOME, 30_000) == QuickMove.Act.STOP_STUCK, "a tile that opens nothing ends the move");
 
         move = new QuickMove("배달완료", 0);
-        move.next(page("집하완료"), 0);
-        check(move.next(page("집하완료"), 300) == QuickMove.Act.BACK, "leaves 집하완료");
+        check(move.next(page("집하완료"), 0) == QuickMove.Act.BACK, "leaves 집하완료");
         check(move.next(QuickMove.View.DIALOG, 500) == QuickMove.Act.WAIT, "a brief loading box does not stop it");
         check(move.next(QuickMove.View.DIALOG, 1_400) == QuickMove.Act.STOP_DIALOG, "the unsent-scan question stops it");
 
         move = new QuickMove("배달완료", 0);
         move.next(page("집하완료"), 0);
         move.next(page("집하완료"), 300);
-        check(move.next(page("집하완료"), 3_000) == QuickMove.Act.WAIT, "a slow close is waited for");
+        check(move.next(page("집하완료"), 2_900) == QuickMove.Act.WAIT, "a slow close is waited for");
         check(move.next(page("집하완료"), 3_400) == QuickMove.Act.STOP_STUCK, "a page that stays ends the move without another Back");
 
         move = new QuickMove("배달완료", 0);

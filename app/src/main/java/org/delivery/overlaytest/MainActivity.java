@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private static final int ACTIVE_MINT = 0xFF6EE7B7;
     private static final int BACKUP_SETTINGS = 4202, FONT_BLOCK_CONSENT = 4203;
     private Switch fontBlock;
-    private TextView fontBlockStatus, menuTapStatus, updateNoticeStatus;
+    private TextView fontBlockStatus, menuTapStatus, quickMoveStatus, updateNoticeStatus;
     private android.widget.CompoundButton.OnCheckedChangeListener fontBlockListener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences settings;
@@ -333,6 +333,8 @@ public final class MainActivity extends Activity {
         quickMove.setOnCheckedChangeListener((button, checked) ->
                 settings.edit().putBoolean(QuickMoveController.ENABLED, checked).apply());
         place(options, quickMove, 4);
+        quickMoveStatus = label(QuickMoveController.status(settings), 13, ui.muted, false);
+        place(options, quickMoveStatus, 2);
         place(options, label("배달완료·집하완료 화면 오른쪽 끝에 작은 화살표가 떠요. 누르면 집하 또는 배송 버튼이 나오고, 그 버튼을 누르면 "
                 + "메인을 거쳐 대신 이동해요. 화살표는 위아래로 끌어 옮길 수 있어요.", 13, ui.muted, false), 2);
         place(options, label("전송 버튼은 누르지 않아요. 전송 안 한 스캔이 있어 \"이동 하시겠습니까?\"가 뜨면 예를 대신 누르고, "
@@ -1079,6 +1081,7 @@ public final class MainActivity extends Activity {
         setFontBlockChecked(settings.getBoolean(FontBlockVpnService.ENABLED, false));
         if (fontBlockStatus != null) fontBlockStatus.setText(FontBlockVpnService.status());
         if (menuTapStatus != null) menuTapStatus.setText(MenuTapGuard.status());
+        if (quickMoveStatus != null) quickMoveStatus.setText(QuickMoveController.status(settings));
         if (updateNoticeStatus != null) updateNoticeStatus.setText(UpdateNotice.status(this));
         ServiceRecovery.opened(this);
         MaintenanceJob.syncBackup(this);
