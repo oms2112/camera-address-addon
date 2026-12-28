@@ -26,6 +26,7 @@ public final class DeliveryProgressFixtures {
         flatCardBandAndLoading();
         cardDiagnostic();
         cardsBesideTheScreenAreCounted();
+        cardRowsAreComparedWithoutNames();
         completionLogKeepsDecisionsPastRoutineReads();
         oneTapSweep();
         safeSweepFallback();
@@ -2881,6 +2882,31 @@ public final class DeliveryProgressFixtures {
         var audit = new DeliveryCardDiagnostic().report("test",true,trace,result,21,4,"현재 화면 집계 입력 통과");
         check(audit.contains("화면 안 4 / 잘린 후보 1") && audit.contains("보이는 4개 구역 · 남은 21건")
                 && !audit.contains("가상 A"), "audit reports parser-confirmed fields even if raw counters are empty");
+    }
+
+    private static void cardRowsAreComparedWithoutNames() {
+        var log = new CardRowCheck();
+        var delivery = log.line(List.of(
+                new CardRowCheck.Raw(List.of("가상 가","10~12시","12"),0,260,true),
+                new CardRowCheck.Raw(List.of("가상 나","12~14시","5"),900,1160,true),
+                new CardRowCheck.Raw(List.of("101","14~16시","7"),1080,1080,false)),0,1080);
+        check("3개 · 배송 24 | 화면 안 A=12 | 걸침 B=5 | 화면 밖 C=7 | 못 읽음 0 · 크기 없음 1 · 비표시 1".equals(delivery),
+                "the delivery row line: " + delivery);
+        var map = log.line(List.of(
+                new CardRowCheck.Raw(List.of("가상 나","12~14시","집 2 / 배5"),0,260,true),
+                new CardRowCheck.Raw(List.of("가상 라","9~11시","집 1 / 배"),1100,1360,true),
+                new CardRowCheck.Raw(List.of(),260,520,true)),0,1080);
+        check("2개 · 배송 5 · 집하 3 | 화면 안 B=집2배5 | 화면 밖 D=집1배0 | 못 읽음 1 · 크기 없음 0 · 비표시 0".equals(map),
+                "the map keeps the zone's letter: " + map);
+        check(!CardRowCheck.whole(List.of("101")) && !CardRowCheck.whole(List.of("101","14~16시"))
+                && CardRowCheck.whole(List.of("101","14~16시","7"))
+                && CardRowCheck.whole(List.of("가상 나","12~14시","집 2 / 배5")),"a zone named with digits is not a count");
+        check(log.line(List.of(new CardRowCheck.Raw(List.of("기타","18~20시","0"),0,260,true)),0,1080) == null,
+                "an empty day leaves no line");
+        List<String> lines = List.of();
+        for (int i = 0; i < 100; i++) lines = CardRowCheck.keep(lines,"줄" + i);
+        check(lines.size() == 60 && lines.get(0).equals("줄0") && lines.get(59).equals("줄99"),
+                "the morning and the latest lines both stay");
     }
 
     private static void cardsBesideTheScreenAreCounted() {

@@ -339,6 +339,24 @@ public final class MainActivity extends Activity {
                 + "메인을 거쳐 대신 이동해요. 화살표는 위아래로 끌어 옮길 수 있어요.", 13, ui.muted, false), 2);
         place(options, label("전송 버튼은 누르지 않아요. 전송 안 한 스캔이 있어 \"이동 하시겠습니까?\"가 뜨면 예를 대신 누르고, "
                 + "스캔이 남아 있다고 알려 줘요.", 13, ui.muted, false), 2);
+        if (CardRowLog.available()) {
+            Button rowLog = new Button(this);
+            rowLog.setText("시험용 · 카드 줄 기록 복사");
+            rowLog.setOnClickListener(v -> {
+                String rows = CardRowLog.text(settings);
+                if (rows.isEmpty()) {
+                    Toast.makeText(this, "아직 기록이 없어요. 배달완료나 지도를 열면 기록돼요.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                getSystemService(android.content.ClipboardManager.class).setPrimaryClip(
+                        android.content.ClipData.newPlainText("카드 줄 기록", BuildConfig.VERSION_NAME + " · "
+                                + BuildConfig.SOURCE_COMMIT.substring(0, Math.min(7, BuildConfig.SOURCE_COMMIT.length()))
+                                + "\n" + rows));
+                Toast.makeText(this, "기록을 복사했어요.", Toast.LENGTH_SHORT).show();
+            });
+            ui.action(rowLog, ui.ink, ui.tonal, true);
+            place(options, rowLog, 4);
+        }
         fontBlock = new Switch(this);
         fontBlock.setText("구글 글꼴 차단");
         ui.toggle(fontBlock);
