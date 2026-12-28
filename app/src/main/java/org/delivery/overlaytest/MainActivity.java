@@ -322,9 +322,20 @@ public final class MainActivity extends Activity {
         place(options, voiceEngineHelp, 4);
 
         divider(features);
-        options = collapsibleSection(features, "스마일 마스터 빠르게", "구글 글꼴 차단 · 두 번 누름 방지",
-                R.drawable.ui_fresh, ui.info, 2, () -> enabledCount(settings.getBoolean(FontBlockVpnService.ENABLED, false),
+        options = collapsibleSection(features, "스마일 마스터 빠르게", "바로가기 버튼 · 구글 글꼴 차단 · 두 번 누름 방지",
+                R.drawable.ui_fresh, ui.info, 3, () -> enabledCount(settings.getBoolean(QuickMoveController.ENABLED, false),
+                        settings.getBoolean(FontBlockVpnService.ENABLED, false),
                         settings.getBoolean(MenuTapGuard.ENABLED, true)));
+        Switch quickMove = new Switch(this);
+        quickMove.setText("배송·집하 바로가기 버튼");
+        ui.toggle(quickMove);
+        quickMove.setChecked(settings.getBoolean(QuickMoveController.ENABLED, false));
+        quickMove.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(QuickMoveController.ENABLED, checked).apply());
+        place(options, quickMove, 4);
+        place(options, label("스마일 마스터 오른쪽 끝에 작은 화살표가 떠요. 누르면 배송완료·집하완료 버튼이 펼쳐지고, 고른 화면으로 "
+                + "메인을 거쳐 대신 이동해요. 화살표는 위아래로 끌어 옮길 수 있어요.", 13, ui.muted, false), 2);
+        place(options, label("전송이나 확인 버튼은 누르지 않아요. 전송 안 한 스캔이 있어 확인창이 뜨면 멈춰요.", 13, ui.muted, false), 2);
         fontBlock = new Switch(this);
         fontBlock.setText("구글 글꼴 차단");
         ui.toggle(fontBlock);

@@ -57,6 +57,12 @@ public final class DeliveryService extends AccessibilityService {
         return codTrack;
     }
 
+    private QuickMoveController quickMove;
+    private QuickMoveController quickMove() {
+        if (quickMove == null) quickMove = new QuickMoveController(this);
+        return quickMove;
+    }
+
     private PickupTallyController pickupTally() {
         if (pickupTally == null) pickupTally = new PickupTallyController(this);
         return pickupTally;
@@ -333,6 +339,7 @@ public final class DeliveryService extends AccessibilityService {
                 enabled && settings != null && settings.getBoolean(MenuTapGuard.ENABLED, true));
         if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) pickupTally().onEvent(event);
         if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) codTrack().onEvent(event);
+        if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) quickMove().onEvent(event);
         if (enabled && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 && owner != null && "org.delivery.licenseadmin".contentEquals(owner)) {
             var progress = enabledDeliveryProgress();
@@ -506,7 +513,8 @@ public final class DeliveryService extends AccessibilityService {
                 if (!PickupFlow.active() && !PickupBatchFlow.active()) {
                     pickupTally().ensureRead();
                     codTrack().ensureRead();
-                }
+                    quickMove().ensureRead();
+                } else if (quickMove != null) quickMove.hide();
             } else if (externalCamera && isTemporarySystemWindow(owner)) {
                 handleTemporaryWindow(now);
             } else if (isTemporarySystemWindow(owner) && photoSignAt >= 0
@@ -1428,6 +1436,7 @@ public final class DeliveryService extends AccessibilityService {
     private void clearSession() {
         if (pickupTally != null) pickupTally.hide();
         if (codTrack != null) codTrack.hide();
+        if (quickMove != null) quickMove.hide();
         leaveDeliveryProgress();
         resetScanList();
         handler.removeCallbacks(contentRefresh);

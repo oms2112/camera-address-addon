@@ -1,0 +1,112 @@
+package org.delivery.overlaytest;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 바로가기 버튼: decides one move from the current Smile Master page to 배달완료 or 집하완료. It goes
+ * back to the main screen and opens the menu tile there, as the driver would. No Android types, so
+ * the rules are host-tested. It never asks for Back on the main screen (Smile Master answers that
+ * with "앱을 종료하시겠습니까?"), never twice on one page, and never opens a tile twice.
+ */
+final class QuickMove {
+    static final String DELIVERY = "배달완료", PICKUP = "집하완료";
+
+    enum Kind {
+        HOME,
+        /** A menu page that Back leaves without losing anything. */
+        PAGE,
+        /** Any other page (사진촬영 / 서명, 접수 ...): the driver finishes it themself. */
+        GUARDED,
+        /** A confirm box or another small window over the page. */
+        DIALOG,
+        UNREADABLE
+    }
+
+    record View(Kind kind, String title) {
+        static final View UNREADABLE = new View(Kind.UNREADABLE, ""), DIALOG = new View(Kind.DIALOG, "");
+    }
+
+    enum Act { WAIT, BACK, OPEN_TILE, ARRIVED, STOP_DIALOG, STOP_GUARDED, STOP_STUCK }
+
+    /** Titles of Smile Master 1.6.3 menu pages, without spaces. */
+    private static final Set<String> PAGES = Set.of("집배달예정", "집배달출발", PICKUP, DELIVERY, "집배달현황",
+            "분류코드검색", "화물추적", "재해예방");
+    private static final String HOME_TITLE = "롯데택배";
+    private static final long SETTLE_MS = 250, HOME_SETTLE_MS = 400, BLOCKED_MS = 800, STEP_MS = 3_000,
+            OPEN_MS = 5_000, TOTAL_MS = 12_000;
+    private static final int MAX_BACKS = 3;
+
+    /** A text on screen, in tree order. */
+    record Label(String text, int left, int top, int right, int bottom) {
+        int centerY() { return (top + bottom) / 2; }
+    }
+
+    /**
+     * The page on top. Smile Master keeps older pages in the tree, still reported visible, so the
+     * last title drawn over the header row is the one shown. An unknown title is a guarded page.
+     */
+    static View view(List<Label> labels, int left, int top, int right, int bottom) {
+        int limit = top + (bottom - top) / 8, middle = (left + right) / 2, slack = (right - left) / 8;
+        Label title = null;
+        for (Label label : labels) {
+            String text = clean(label.text());
+            if (text.isEmpty() || label.right() <= label.left() || label.bottom() <= label.top()
+                    || label.centerY() >= limit || label.bottom() <= top) continue;
+            if (Math.abs((label.left() + label.right()) / 2 - middle) > slack
+                    && !text.equals(HOME_TITLE) && !PAGES.contains(text)) continue;
+            if (title == null || label.bottom() <= title.top()
+                    || label.top() < title.bottom() && label.bottom() > title.top()) title = label;
+        }
+        if (title == null) return View.UNREADABLE;
+        String text = clean(title.text());
+        if (text.equals(HOME_TITLE)) return new View(Kind.HOME, text);
+        return new View(PAGES.contains(text) ? Kind.PAGE : Kind.GUARDED, text);
+    }
+
+    static String clean(String text) {
+        return text == null ? "" : text.replaceAll("[\\s\\p{Z}]+", "");
+    }
+
+    private final String target;
+    private final long startedAt;
+    private final Set<String> left = new HashSet<>();
+    private View last;
+    private long since, backAt, openedAt = -1;
+    private boolean homeSeen;
+
+    QuickMove(String target, long now) {
+        this.target = target;
+        startedAt = now;
+    }
+
+    String target() { return target; }
+
+    /** What to do for this read of the screen. BACK and OPEN_TILE are to be done once, right now. */
+    Act next(View view, long now) {
+        if (!view.equals(last)) {
+            last = view;
+            since = now;
+        }
+        long steady = now - since;
+        if (view.kind() == Kind.PAGE && view.title().equals(target)) return Act.ARRIVED;
+        if (view.kind() == Kind.DIALOG && steady >= BLOCKED_MS) return Act.STOP_DIALOG;
+        if (view.kind() == Kind.GUARDED && steady >= BLOCKED_MS) return Act.STOP_GUARDED;
+        if (now - startedAt >= TOTAL_MS) return Act.STOP_STUCK;
+        if (openedAt >= 0) return now - openedAt >= OPEN_MS ? Act.STOP_STUCK : Act.WAIT;
+        if (view.kind() == Kind.HOME) {
+            homeSeen = true;
+            if (steady < HOME_SETTLE_MS) return Act.WAIT;
+            openedAt = now;
+            return Act.OPEN_TILE;
+        }
+        if (view.kind() != Kind.PAGE) return Act.WAIT;
+        if (homeSeen || left.contains(view.title()) || left.size() >= MAX_BACKS)
+            return now - Math.max(backAt, since) >= STEP_MS ? Act.STOP_STUCK : Act.WAIT;
+        if (steady < SETTLE_MS) return Act.WAIT;
+        left.add(view.title());
+        backAt = now;
+        return Act.BACK;
+    }
+}
