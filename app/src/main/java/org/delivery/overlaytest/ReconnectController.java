@@ -1,9 +1,12 @@
 package org.delivery.overlaytest;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
@@ -31,7 +34,7 @@ final class ReconnectController {
     static final String ENABLED = "reconnect_button_enabled";
     private static final String PENDING = "reconnect_airplane_pending", RESULT = "reconnect_last_result";
     private static final String SYSTEM_UI = "com.android.systemui";
-    private static final long POLL_MS = 150, SEND_QUIET_MS = 15_000;
+    private static final long POLL_MS = 150, STEADY_MS = 700, SEND_QUIET_MS = 15_000;
     private static final int MAX_NODES = 1_500;
 
     private final DeliveryService service;
@@ -40,8 +43,11 @@ final class ReconnectController {
     private final Runnable step = this::step;
     private Reconnect run;
     private View cover;
+    private WindowManager.LayoutParams coverParams;
     private long sentAt = -SEND_QUIET_MS;
-    private String tileKind = "";
+    private String tileKind = "", pressNote = "";
+    private final Rect tileAt = new Rect();
+    private long tileSince;
 
     ReconnectController(DeliveryService service) {
         this.service = service;
@@ -85,7 +91,8 @@ final class ReconnectController {
             return;
         }
         run = new Reconnect();
-        tileKind = "";
+        tileKind = pressNote = "";
+        tileAt.setEmpty();
         showCover();
         step();
     }
@@ -95,7 +102,7 @@ final class ReconnectController {
         if (run == null) return;
         AccessibilityNodeInfo tile = null;
         try { tile = findTile(); } catch (RuntimeException gone) { /* The panel is moving; read again. */ }
-        var act = run.next(airplane(), tile != null, SystemClock.elapsedRealtime());
+        var act = run.next(airplane(), steady(tile), SystemClock.elapsedRealtime());
         if (run.on() && !settings.getBoolean(PENDING, false)) settings.edit().putBoolean(PENDING, true).apply();
         switch (act) {
             case WAIT -> { }
@@ -103,7 +110,14 @@ final class ReconnectController {
             case PRESS -> {
                 // Set before the press: the process may be gone before the switch reports back.
                 settings.edit().putBoolean(PENDING, true).commit();
-                try { tile.performAction(AccessibilityNodeInfo.ACTION_CLICK); } catch (RuntimeException gone) { }
+                boolean taken = false;
+                try { taken = tile.performAction(AccessibilityNodeInfo.ACTION_CLICK); } catch (RuntimeException gone) { }
+                if (!run.on()) pressNote = (tile.isEnabled() ? "" : "버튼 꺼짐 상태 · ") + (taken ? "클릭 받음" : "클릭 거절");
+            }
+            case TAP -> {
+                settings.edit().putBoolean(PENDING, true).commit();
+                if (!run.on()) pressNote += (questionOpen() ? " · 확인창 있음" : "") + " · 터치";
+                tap(new Rect(tileAt));
             }
             case DONE -> {
                 finish("성공", "비행기 모드를 껐어요. 신호가 잡히면 화면을 다시 열어 보세요.");
@@ -136,7 +150,8 @@ final class ReconnectController {
         run = null;
         main.removeCallbacks(step);
         removeCover();
-        var edit = settings.edit().putString(RESULT, result + (tileKind.isEmpty() ? "" : " · " + tileKind));
+        var edit = settings.edit().putString(RESULT, result + (tileKind.isEmpty() ? "" : " · " + tileKind)
+                + (pressNote.isEmpty() ? "" : " · " + pressNote));
         if (!airplane() && !result.startsWith("눌렀지만")) edit.putBoolean(PENDING, false);
         edit.apply();
         closePanel();
@@ -165,6 +180,53 @@ final class ReconnectController {
     }
 
     // ---- the quick settings tile ----
+
+    /** The panel slides in; a press on a tile still moving can be taken and ignored. */
+    private boolean steady(AccessibilityNodeInfo tile) {
+        long now = SystemClock.elapsedRealtime();
+        Rect box = new Rect();
+        if (tile != null) tile.getBoundsInScreen(box);
+        if (tile == null || box.isEmpty() || !tile.isVisibleToUser()) {
+            tileAt.setEmpty();
+            return false;
+        }
+        if (!box.equals(tileAt)) {
+            tileAt.set(box);
+            tileSince = now;
+        }
+        return now - tileSince >= STEADY_MS;
+    }
+
+    private void tap(Rect box) {
+        // The cover would take the touch itself; it lets touches through for the rest of the run.
+        if (cover != null) try {
+            coverParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            service.getSystemService(WindowManager.class).updateViewLayout(cover, coverParams);
+        } catch (RuntimeException gone) { }
+        main.postDelayed(() -> {
+            if (run == null || box.isEmpty()) return;
+            var path = new Path();
+            path.moveTo(box.exactCenterX(), box.exactCenterY());
+            service.dispatchGesture(new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 80)).build(), null, null);
+        }, 200);
+    }
+
+    /** Whether the phone answered the press with a question; it is only noted, never answered. */
+    private boolean questionOpen() {
+        try {
+            for (AccessibilityWindowInfo window : service.getWindows()) {
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root == null || root.getPackageName() == null) continue;
+                String owner = root.getPackageName().toString();
+                if (owner.equals(DeliveryService.MALPS) || owner.equals(service.getPackageName())) continue;
+                for (String word : new String[]{"켜기", "확인", "취소"})
+                    for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(word))
+                        if (node.isVisibleToUser() && node.getText() != null && word.contentEquals(node.getText())) return true;
+            }
+        } catch (RuntimeException gone) { /* Only a note. */ }
+        return false;
+    }
 
     private static final class Best {
         AccessibilityNodeInfo node;
@@ -235,6 +297,7 @@ final class ReconnectController {
         try {
             service.getSystemService(WindowManager.class).addView(box, params);
             cover = box;
+            coverParams = params;
         } catch (RuntimeException refused) {
             cover = null;
         }

@@ -6,10 +6,10 @@ public final class ReconnectFixtures {
 
     public static void main(String[] args) {
         check(run(400, 400, 0, Integer.MAX_VALUE).equals("DONE off presses=2"), "a normal run ends with airplane mode off");
-        check(run(3_500, 3_500, 0, Integer.MAX_VALUE).equals("DONE off presses=2"), "a slow switch is not pressed twice");
+        check(run(3_300, 3_300, 0, Integer.MAX_VALUE).equals("DONE off presses=2"), "a slow switch is not pressed twice");
         check(run(400, 400, 1, Integer.MAX_VALUE).equals("DONE off presses=3"), "a lost off press is repeated");
         check(run(400, 400, 99, Integer.MAX_VALUE).startsWith("STILL_ON on"), "a switch that will not go off is reported, not called done");
-        check(run(-1, 400, 0, Integer.MAX_VALUE).equals("NOT_SWITCHED off presses=1"), "a tile that does nothing is pressed only once");
+        check(run(-1, 400, 0, Integer.MAX_VALUE).equals("NOT_SWITCHED off presses=2"), "a tile that does nothing gets one click and one touch");
         check(run(400, 400, 0, 0).equals("NO_TILE off presses=0"), "no tile, no change");
         check(new Reconnect().next(true, true, 0) == Reconnect.Act.ALREADY_ON, "airplane mode already on is left alone");
 
@@ -26,6 +26,16 @@ public final class ReconnectFixtures {
         byHand.next(false, true, 300);
         byHand.next(true, true, 600);
         check(byHand.next(false, true, 2_000) == Reconnect.Act.DONE, "switched off by hand: not switched on again");
+
+        var touch = new Reconnect();
+        touch.next(false, false, 0);
+        check(touch.next(false, true, 700) == Reconnect.Act.PRESS, "the click comes first");
+        check(touch.next(false, true, 4_000) == Reconnect.Act.WAIT, "and gets time to work");
+        check(touch.next(false, true, 4_300) == Reconnect.Act.TAP, "an ignored click is followed by a touch");
+        touch.next(true, true, 4_600);
+        check(touch.touchWorked() && touch.next(true, true, 9_700) == Reconnect.Act.TAP, "what worked for on is used for off");
+        check(touch.next(true, true, 13_300) == Reconnect.Act.PRESS, "then the other way");
+        check(touch.next(false, true, 13_600) == Reconnect.Act.DONE, "and off is off");
 
         check(Reconnect.tileName("비행기 탑승 모드, 꺼짐, 버튼") && Reconnect.tileName("비행기 모드")
                 && Reconnect.tileName("Airplane mode"), "tile names");
@@ -51,7 +61,7 @@ public final class ReconnectFixtures {
             var act = run.next(airplane, tileFrom > 0 && now >= 300, now);
             switch (act) {
                 case WAIT, OPEN_PANEL -> { }
-                case PRESS -> {
+                case PRESS, TAP -> {
                     presses++;
                     if (!airplane) flipAt = onDelay < 0 ? -1 : now + onDelay;
                     else if (lost-- <= 0) flipAt = now + offDelay;

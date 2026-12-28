@@ -346,7 +346,7 @@ public final class MainActivity extends Activity {
         place(options, reconnect, 4);
         reconnectStatus = label(ReconnectController.status(settings), 13, ui.muted, false);
         place(options, reconnectStatus, 2);
-        place(options, label("배달완료·집하완료 화면에 재연결 버튼이 떠요. 두 번 누르면 상단바의 비행기 모드를 켰다가 "
+        place(options, label("메인·배달완료·집하완료 화면에 재연결 버튼이 떠요. 두 번 누르면 상단바의 비행기 모드를 켰다가 "
                 + "5초 뒤에 꺼서 신호를 새로 잡아요.", 13, ui.muted, false), 2);
         place(options, label("그동안 전화와 인터넷이 끊기고, 블루투스 스캐너도 끊길 수 있어요. 상단바 빠른 설정에 "
                 + "비행기 모드 버튼이 있어야 해요.", 13, ui.muted, false), 2);

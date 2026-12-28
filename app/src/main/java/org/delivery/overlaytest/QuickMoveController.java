@@ -98,7 +98,9 @@ final class QuickMoveController {
         long now = SystemClock.elapsedRealtime();
         lastReadAt = now;
         QuickMove.View view = look(false);
-        if (view.kind() == QuickMove.Kind.PAGE && QuickMove.other(view.title()) != null) {
+        // The main screen has its own menu tiles, so only 재연결 is of use there.
+        if (view.kind() == QuickMove.Kind.PAGE && QuickMove.other(view.title()) != null
+                || view.kind() == QuickMove.Kind.HOME && reconnectEnabled()) {
             page = view.title();
             lastPageAt = now;
             render();
@@ -347,7 +349,7 @@ final class QuickMoveController {
             return;
         }
         String target = QuickMove.other(page);
-        if (moveEnabled()) addButton(R.drawable.ui_arrow_swap, name(target).substring(0, 2),
+        if (moveEnabled() && target != null) addButton(R.drawable.ui_arrow_swap, name(target).substring(0, 2),
                 name(target) + " 화면으로 이동", () -> start(target));
         if (reconnectEnabled()) addButton(R.drawable.ui_autorenew, askedReconnect ? "한번 더" : "재연결",
                 askedReconnect ? "한 번 더 누르면 인터넷을 다시 연결" : "인터넷 다시 연결", this::askReconnect);
@@ -359,7 +361,8 @@ final class QuickMoveController {
         if (askedReconnect) {
             askedReconnect = false;
             // A question box or an unread page: something is still open on Smile Master.
-            if (look(true).kind() != QuickMove.Kind.PAGE) {
+            var kind = look(true).kind();
+            if (kind != QuickMove.Kind.PAGE && kind != QuickMove.Kind.HOME) {
                 Toast.makeText(service, "열려 있는 확인창을 먼저 처리해 주세요.", Toast.LENGTH_LONG).show();
                 render();
                 return;
