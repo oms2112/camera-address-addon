@@ -46,7 +46,7 @@ final class QuickMoveController {
     private final SharedPreferences settings;
     private final WindowManager windows;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable read = this::read, step = this::step, fold = () -> { open = false; if (bar != null) render(); };
+    private final Runnable read = this::read, step = this::step, fold = this::fold;
     private LinearLayout bar;
     private WindowManager.LayoutParams barParams;
     private String barState;
@@ -468,6 +468,11 @@ final class QuickMoveController {
         } catch (RuntimeException refused) {
             shield = null;
         }
+    }
+
+    private void fold() {
+        open = false;
+        if (bar != null) render();
     }
 
     private void removeBar() {
