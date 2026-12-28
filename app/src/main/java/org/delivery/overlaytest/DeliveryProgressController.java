@@ -915,7 +915,7 @@ final class DeliveryProgressController {
                 if (scannedKeys.contains(key)) key = scanned;
                 var quantity = new DeliveryProgress.Zone(card.remaining(), card.initial());
                 if (key == null || keys.put(key, followup ? quantity : day.applyDriverConfirmation(key,quantity)) != null) {
-                    if (diagnosing) copyCardDiagnostic(reader,tree,viewport,trace,reading,Map.of(),
+                    if (diagnosing) copyCardDiagnostic(root,reader,tree,viewport,trace,reading,Map.of(),
                             key == null ? "구역 식별 키 사용 불가" : "동일 구역 키 충돌");
                     if (pendingMove != null) {
                         awaitMissingMoveFrame(uptime,key == null ? "이동 후 구역 키 확인 실패" : "이동 후 동일 구역 키 충돌");
@@ -975,7 +975,7 @@ final class DeliveryProgressController {
             if (manualPrepareUntil != 0 || manualCaptureUntil != 0) observeManualProbe(geometry,uptime);
             if (diagnosing) {
                 manualCaptureUntil = 0;
-                copyCardDiagnostic(reader,tree,viewport,trace,reading,keys,
+                copyCardDiagnostic(root,reader,tree,viewport,trace,reading,keys,
                         keys.isEmpty() ? "묶인 카드 없음" : "현재 화면 집계 입력 통과");
             }
             if (sweep == null && manualStartUntil != 0) {
@@ -1394,7 +1394,7 @@ final class DeliveryProgressController {
         if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) completionDiagnostics.read(line);
     }
 
-    private void copyCardDiagnostic(Tree reader, DeliveryProgressReader.Node tree,
+    private void copyCardDiagnostic(AccessibilityNodeInfo root, Tree reader, DeliveryProgressReader.Node tree,
                                     DeliveryProgressReader.Box viewport, DeliveryProgressReader.Trace trace,
                                     DeliveryProgressReader.Reading reading, Map<String,DeliveryProgress.Zone> current, String state) {
         diagnosticWindow = -1;
@@ -1420,6 +1420,11 @@ final class DeliveryProgressController {
                         kept.put(key,new DeliveryCardDiagnostic.ZoneLabel(stored.get(key),"예정시간 확인 불가"));
             }
             report += DeliveryCardDiagnostic.zoneLists(current,cardLabels(reading,current,band),manualResult,kept);
+            if (band != null && "parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
+                var row = new DeliveryCardDiagnostic.RowCards();
+                readRow(root,band,row,new int[1],0);
+                report += row.report();
+            }
             if (!completionDiagnostics.isEmpty()) {
                 long now = System.currentTimeMillis();
                 report += "\n\n배송완료 기록 진단\n" + String.join("\n",completionDiagnostics.lines())
@@ -2068,6 +2073,34 @@ final class DeliveryProgressController {
         // Conservatively allow either side of a landscape navigation bar/cutout.
         int side = Math.max(0,full.x-usable.x);
         return new DeliveryProgressReader.Box(side,top,full.x-side,Math.min(full.y,usable.y));
+    }
+
+    /**
+     * Reads the card row's texts whatever their horizontal place or size. Anything lying wholly above or below
+     * the row, such as the parcel list, is skipped with its children.
+     */
+    private static void readRow(AccessibilityNodeInfo info,DeliveryProgressReader.Box band,
+                                DeliveryCardDiagnostic.RowCards row,int[] visited,int depth) {
+        if (++visited[0] > 800 || depth > 42) { row.limited(); return; }
+        CharSequence owner = info.getPackageName();
+        if (owner == null || !DeliveryService.MALPS.contentEquals(owner)) return;
+        var rect = new Rect();
+        info.getBoundsInScreen(rect);
+        if (rect.bottom < band.top() || rect.top >= band.bottom()) return;
+        int children = info.getChildCount();
+        if (children == 0 && rect.top >= band.top() && rect.bottom <= band.bottom()
+                && !info.isEditable() && !info.isPassword()) {
+            var value = info.getText();
+            if (value == null || value.length() == 0) value = info.getContentDescription();
+            row.text(value,new DeliveryProgressReader.Box(rect.left,rect.top,rect.right,rect.bottom),band,
+                    info.isVisibleToUser());
+        }
+        for (int i=0;i<children && visited[0] <= 800;i++) {
+            var child = info.getChild(i);
+            if (child == null) continue;
+            try { readRow(child,band,row,visited,depth+1); }
+            finally { child.recycle(); }
+        }
     }
 
     /** A bounded diagnostic walk of the card row, including clipped/invisible provider nodes. */

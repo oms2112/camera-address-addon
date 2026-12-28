@@ -25,6 +25,7 @@ public final class DeliveryProgressFixtures {
         clippedSiblingCardDoesNotDropVisibleCards();
         flatCardBandAndLoading();
         cardDiagnostic();
+        cardsBesideTheScreenAreCounted();
         completionLogKeepsDecisionsPastRoutineReads();
         oneTapSweep();
         safeSweepFallback();
@@ -2880,6 +2881,28 @@ public final class DeliveryProgressFixtures {
         var audit = new DeliveryCardDiagnostic().report("test",true,trace,result,21,4,"현재 화면 집계 입력 통과");
         check(audit.contains("화면 안 4 / 잘린 후보 1") && audit.contains("보이는 4개 구역 · 남은 21건")
                 && !audit.contains("가상 A"), "audit reports parser-confirmed fields even if raw counters are empty");
+    }
+
+    private static void cardsBesideTheScreenAreCounted() {
+        var band = new DeliveryProgressReader.Box(0,260,1080,560);
+        var row = new DeliveryCardDiagnostic.RowCards();
+        int[] lefts = {20, 280, 540, 800, 1000, 1080}, widths = {240, 240, 240, 180, 240, 0};
+        for (int i = 0; i < lefts.length; i++) {
+            int right = lefts[i]+widths[i];
+            row.text("가상 " + (char) ('A'+i),new DeliveryProgressReader.Box(lefts[i],280,right,340),band,i < 5);
+            row.text("10~12시",new DeliveryProgressReader.Box(lefts[i],340,right,400),band,i < 5);
+            row.text(String.valueOf(i+3),new DeliveryProgressReader.Box(lefts[i],400,right,460),band,i < 5);
+        }
+        row.text("구분",new DeliveryProgressReader.Box(20,480,120,540),band,true);
+        row.text("7",new DeliveryProgressReader.Box(20,480,120,540),band,true);
+        String report = row.report();
+        check(report.contains("화면 안 · 4개 · 건수 3, 4, 5, 6") && report.contains("끝에 걸침 · 1개 · 건수 7")
+                && report.contains("화면 밖 · 1개 · 건수 8") && report.contains("합계 · 6개 · 33건"),
+                "cards beside the screen are told apart from the ones on it");
+        check(report.contains("이름 없음 0") && report.contains("화면 밖 크기 없음 1 · 화면 밖 비표시 1"),
+                "how the page describes a card beside the screen is reported");
+        check(!report.contains("가상"), "zone names stay out of the row report");
+        check(new DeliveryCardDiagnostic.RowCards().report().contains("읽힌 카드 없음"), "an empty row says so");
     }
 
     private static void completionLogKeepsDecisionsPastRoutineReads() {

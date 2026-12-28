@@ -123,6 +123,76 @@ final class DeliveryCardDiagnostic {
     }
 
     /**
+     * Whether Smile Master also lists the cards beside the screen. Diagnostic only: nothing here reaches a count.
+     * Fed the card row's texts in page order (name, time, quantity); keeps places and quantities, never a name.
+     */
+    static final class RowCards {
+        enum Place { INSIDE, CUT, OUTSIDE }
+        private record Card(Place place, boolean named, int quantity) {}
+        private final List<Card> cards = new ArrayList<>();
+        private boolean text, named, timed;
+        private int unsized, hidden;
+        private boolean limited;
+
+        void limited() { limited = true; }
+
+        void text(CharSequence raw, DeliveryProgressReader.Box box, DeliveryProgressReader.Box row, boolean visible) {
+            if (raw == null || raw.toString().isBlank()) return;
+            int fields = DeliveryProgressReader.diagnosticFields(raw);
+            if (fields == 2) {
+                named = text;
+                timed = true;
+            } else if (timed && fields == 4 || fields == 7) {
+                var place = place(box,row);
+                cards.add(new Card(place,fields == 7 || named,quantity(raw.toString())));
+                if (place == Place.OUTSIDE) {
+                    if (box.width() <= 0 || box.height() <= 0) unsized++;
+                    if (!visible) hidden++;
+                }
+                timed = false;
+                text = false;
+            } else {
+                timed = false;
+                text = true;
+            }
+        }
+
+        private static Place place(DeliveryProgressReader.Box box, DeliveryProgressReader.Box row) {
+            if (!box.visibleIn(row)) return Place.OUTSIDE;
+            return box.left() < row.left() || box.right() > row.right() ? Place.CUT : Place.INSIDE;
+        }
+
+        private static int quantity(String raw) {
+            var digits = Pattern.compile("(\\d{1,4})\\D*$").matcher(raw.strip());
+            return digits.find() ? Integer.parseInt(digits.group(1)) : -1;
+        }
+
+        String report() {
+            var out = new StringBuilder("\n\n화면 밖 카드 확인");
+            if (cards.isEmpty()) return out.append(" · 읽힌 카드 없음").append(limited ? " · 수집 한도 도달" : "").toString();
+            line(out,"화면 안",Place.INSIDE);
+            line(out,"끝에 걸침",Place.CUT);
+            line(out,"화면 밖",Place.OUTSIDE);
+            out.append("\n합계 · ").append(cards.size()).append("개 · ")
+                    .append(cards.stream().mapToInt(card -> Math.max(0,card.quantity())).sum()).append("건");
+            long unnamed = cards.stream().filter(card -> !card.named()).count();
+            long unread = cards.stream().filter(card -> card.quantity() < 0).count();
+            out.append("\n이름 없음 ").append(unnamed).append(" · 건수 없음 ").append(unread)
+                    .append(" · 화면 밖 크기 없음 ").append(unsized).append(" · 화면 밖 비표시 ").append(hidden);
+            if (limited) out.append(" · 수집 한도 도달");
+            return out.toString();
+        }
+
+        private void line(StringBuilder out, String title, Place place) {
+            var found = cards.stream().filter(card -> card.place() == place).toList();
+            out.append('\n').append(title).append(" · ").append(found.size()).append("개");
+            if (!found.isEmpty()) out.append(" · 건수 ").append(found.stream()
+                    .map(card -> card.quantity() < 0 ? "?" : String.valueOf(card.quantity()))
+                    .collect(java.util.stream.Collectors.joining(", ")));
+        }
+    }
+
+    /**
      * Completion decisions (recorded, excluded, cancelled, photo links, driver confirmations) are kept apart
      * from routine reads, so a long run of reads cannot push the deciding line out before the driver copies it.
      * The copy still lists both in the order they happened.
