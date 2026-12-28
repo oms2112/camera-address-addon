@@ -65,6 +65,20 @@ public final class QuickMoveFixtures {
         move = new QuickMove("배달완료", 0);
         move.next(QuickMove.View.UNREADABLE, 0);
         check(move.next(QuickMove.View.UNREADABLE, 12_000) == QuickMove.Act.STOP_STUCK, "an unreadable screen gives up");
+        move = new QuickMove("배달완료", 0);
+        var computer = page("집하완료").onComputerTab();
+        move.next(computer, 0);
+        check(move.next(computer, 300) == QuickMove.Act.GENERAL_TAB, "전산집하 is left through 일반집하");
+        check(move.next(computer, 420) == QuickMove.Act.WAIT, "the tab is pressed once");
+        check(move.next(page("집하완료"), 600) == QuickMove.Act.WAIT, "일반집하 settles");
+        check(move.next(page("집하완료"), 900) == QuickMove.Act.BACK, "then Back");
+        move = new QuickMove("배달완료", 0);
+        move.next(computer, 0);
+        move.next(computer, 300);
+        check(move.next(computer, 1_900) == QuickMove.Act.BACK && move.next(computer, 2_300) == QuickMove.Act.WAIT,
+                "a tab that will not change gets one plain Back");
+        check(QuickMove.badge("3 전송") == 3 && QuickMove.badge("전송") == 0 && QuickMove.badge(null) == 0, "the unsent badge");
+
         check("집하완료".equals(QuickMove.other("배달완료")) && "배달완료".equals(QuickMove.other("집하완료"))
                 && QuickMove.other("집배달예정") == null && QuickMove.other("롯데택배") == null,
                 "each of the two pages leads to the other, and no other page has a button");

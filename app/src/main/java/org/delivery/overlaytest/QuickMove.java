@@ -24,18 +24,26 @@ final class QuickMove {
         UNREADABLE
     }
 
-    record View(Kind kind, String title) {
+    /** computerTab: 집하완료 is on its 전산집하 tab. */
+    record View(Kind kind, String title, boolean computerTab) {
+        View(Kind kind, String title) { this(kind, title, false); }
+        View onComputerTab() { return new View(kind, title, true); }
+
         static final View UNREADABLE = new View(Kind.UNREADABLE, ""), DIALOG = new View(Kind.DIALOG, "");
     }
 
-    enum Act { WAIT, BACK, OPEN_TILE, ARRIVED, STOP_DIALOG, STOP_GUARDED, STOP_STUCK }
+    /**
+     * GENERAL_TAB: show 일반집하 before leaving. Smile Master keeps scans on its server and refuses to
+     * leave only for unsent ones of the tab shown, so 전산집하 scans stay as they are and wait there.
+     */
+    enum Act { WAIT, BACK, GENERAL_TAB, OPEN_TILE, ARRIVED, STOP_DIALOG, STOP_GUARDED, STOP_STUCK }
 
     /** Titles of Smile Master 1.6.3 menu pages, without spaces. */
     private static final Set<String> PAGES = Set.of("집배달예정", "집배달출발", PICKUP, DELIVERY, "집배달현황",
             "분류코드검색", "화물추적", "재해예방");
     private static final String HOME_TITLE = "롯데택배";
     private static final long SETTLE_MS = 250, HOME_SETTLE_MS = 400, BLOCKED_MS = 800, STEP_MS = 3_000,
-            OPEN_MS = 5_000, TOTAL_MS = 12_000;
+            OPEN_MS = 5_000, TAB_MS = 1_500, TOTAL_MS = 12_000;
     private static final int MAX_BACKS = 3;
 
     /** A text on screen, in tree order. */
@@ -70,6 +78,12 @@ final class QuickMove {
         return DELIVERY.equals(page) ? PICKUP : PICKUP.equals(page) ? DELIVERY : null;
     }
 
+    /** The badge in 전송's text ("3 전송"), or 0. */
+    static int badge(CharSequence text) {
+        var number = java.util.regex.Pattern.compile("\\d{1,4}").matcher(text == null ? "" : text);
+        return number.find() ? Integer.parseInt(number.group()) : 0;
+    }
+
     static String clean(String text) {
         return text == null ? "" : text.replaceAll("[\\s\\p{Z}]+", "");
     }
@@ -78,7 +92,7 @@ final class QuickMove {
     private final long startedAt;
     private final Set<String> left = new HashSet<>();
     private View last;
-    private long since, backAt, openedAt = -1;
+    private long since, backAt, openedAt = -1, tabAt = -1;
     private boolean homeSeen;
 
     QuickMove(String target, long now) {
@@ -110,6 +124,14 @@ final class QuickMove {
         if (homeSeen || left.contains(view.title()) || left.size() >= MAX_BACKS)
             return now - Math.max(backAt, since) >= STEP_MS ? Act.STOP_STUCK : Act.WAIT;
         if (steady < SETTLE_MS) return Act.WAIT;
+        if (view.computerTab()) {
+            if (tabAt < 0) {
+                tabAt = now;
+                return Act.GENERAL_TAB;
+            }
+            // The tab did not change: go back anyway, and Smile Master's own question stops the move.
+            if (now - tabAt < TAB_MS) return Act.WAIT;
+        }
         left.add(view.title());
         backAt = now;
         return Act.BACK;

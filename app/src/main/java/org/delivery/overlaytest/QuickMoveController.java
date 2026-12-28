@@ -30,7 +30,8 @@ import java.util.List;
 
 /**
  * 바로가기 버튼: one small button at the right edge, on 배달완료 and 집하완료 only, that goes to the other of the
- * two through the main screen. It presses only the system Back and those two menu tiles; 전송, 저장 and
+ * two through the main screen. It presses only the system Back, those two menu tiles and, to leave
+ * 집하완료 with scans waiting, its 일반집하 tab; 전송, 저장 and
  * every dialog stay with the driver. QuickMove holds the rules.
  */
 final class QuickMoveController {
@@ -52,6 +53,8 @@ final class QuickMoveController {
     private View shield;
     private boolean readQueued;
     private QuickMove move;
+    /** Scans waiting on 전산집하: as last read, and as left behind by this move. A count only. */
+    private int tabUnsent, unsent;
     private String page = "";
     private long lastReadAt = -QUIET_READ_MS, lastPageAt;
 
@@ -108,6 +111,7 @@ final class QuickMoveController {
     private void start(String target) {
         if (move != null || target == null) return;
         move = new QuickMove(target, SystemClock.elapsedRealtime());
+        unsent = 0;
         render();
         showShield();
         step();
@@ -129,6 +133,10 @@ final class QuickMoveController {
                     return;
                 }
             }
+            case GENERAL_TAB -> {
+                unsent = tabUnsent;
+                pressGeneralTab();
+            }
             case OPEN_TILE -> {
                 if (!openTile(move.target())) {
                     finish("메인 화면에서 메뉴를 찾지 못했어요. 직접 눌러 주세요.");
@@ -137,11 +145,14 @@ final class QuickMoveController {
             }
             case ARRIVED -> {
                 page = move.target();
+                int left = unsent;
                 finish(null);
+                if (left > 0) Toast.makeText(service, "전송 안 한 집하 스캔 " + left + "건이 남아 있어요. 잊지 말고 전송해 주세요.",
+                        Toast.LENGTH_LONG).show();
                 return;
             }
             case STOP_DIALOG -> {
-                finish("확인창이 떠서 멈췄어요. 확인창을 먼저 처리해 주세요.");
+                finish("스마일 마스터 확인창이 떠서 멈췄어요. 취소를 누르고 스캔을 전송한 뒤 이동해 주세요.");
                 return;
             }
             case STOP_GUARDED -> {
@@ -155,6 +166,9 @@ final class QuickMoveController {
         }
         main.postDelayed(step, MOVE_POLL_MS);
     }
+
+    /** While leaving 집하완료, 일반집하 must not be turned back to 전산집하 by the automatic tab. */
+    boolean leavingPickup() { return move != null && !QuickMove.PICKUP.equals(move.target()); }
 
     private void finish(String message) {
         endMove();
@@ -196,7 +210,12 @@ final class QuickMoveController {
             collect(root, labels, window.top + window.height() / 8, nodes, 0);
             // A title drawn after the cut would be missed, so a tree this large is not trusted.
             if (nodes[0] > MAX_NODES) return QuickMove.View.UNREADABLE;
-            return QuickMove.view(labels, window.left, window.top, window.right, window.bottom);
+            var view = QuickMove.view(labels, window.left, window.top, window.right, window.bottom);
+            if (!dialogs || view.kind() != QuickMove.Kind.PAGE || !view.title().equals(QuickMove.PICKUP)) return view;
+            int waiting = computerTabBadge(root, new int[]{0}, 0);
+            if (waiting < 0) return view;
+            tabUnsent = waiting;
+            return view.onComputerTab();
         } catch (RuntimeException gone) {
             return QuickMove.View.UNREADABLE;
         } finally {
@@ -218,6 +237,46 @@ final class QuickMoveController {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child == null) continue;
             try { collect(child, out, limit, nodes, depth + 1); } finally { child.recycle(); }
+        }
+    }
+
+    /** The number on 전산집하's 전송 button, or -1 when that tab is not the one shown. */
+    private static int computerTabBadge(AccessibilityNodeInfo node, int[] nodes, int depth) {
+        if (node == null || ++nodes[0] > MAX_NODES || depth > 40 || parcelRow(node)) return -1;
+        if (viewId(node).equals("cmptTrsmBtnC")) {
+            if (!node.isVisibleToUser()) return -1;
+            int badge = QuickMove.badge(node.getText());
+            for (int i = 0; badge == 0 && i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child == null) continue;
+                try { if (child.isVisibleToUser()) badge = QuickMove.badge(child.getText()); } finally { child.recycle(); }
+            }
+            return badge;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            try {
+                int badge = computerTabBadge(child, nodes, depth + 1);
+                if (badge >= 0) return badge;
+            } finally { child.recycle(); }
+        }
+        return -1;
+    }
+
+    /** Shows the other tab of 집하완료; it changes what is listed and cancels no scan. */
+    private void pressGeneralTab() {
+        AccessibilityNodeInfo root = null;
+        try {
+            root = service.getRootInActiveWindow();
+            if (root == null || root.getPackageName() == null || !DeliveryService.MALPS.contentEquals(root.getPackageName())) return;
+            Rect window = new Rect();
+            root.getBoundsInScreen(window);
+            press(root, null, "일반집하", window.top, new int[]{0}, 0);
+        } catch (RuntimeException gone) {
+            // The move goes on with a plain Back.
+        } finally {
+            if (root != null) root.recycle();
         }
     }
 
