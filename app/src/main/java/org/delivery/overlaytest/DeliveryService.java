@@ -63,6 +63,12 @@ public final class DeliveryService extends AccessibilityService {
         return quickMove;
     }
 
+    private ReconnectController reconnect;
+    ReconnectController reconnect() {
+        if (reconnect == null) reconnect = new ReconnectController(this);
+        return reconnect;
+    }
+
     private PickupTallyController pickupTally() {
         if (pickupTally == null) pickupTally = new PickupTallyController(this);
         return pickupTally;
@@ -203,6 +209,7 @@ public final class DeliveryService extends AccessibilityService {
         }
         syncEnabled();
         scheduleOnlineLicenseTick();
+        reconnect().checkLeftOn();
         ServiceRecovery.connected(this);
     }
 
@@ -324,6 +331,7 @@ public final class DeliveryService extends AccessibilityService {
             return;
         }
         syncEnabled();
+        reconnect().checkLeftOn();
         recoveringScreen = false;
         handler.removeCallbacks(refresh);
         if (enabled) handler.post(refresh);
@@ -340,6 +348,7 @@ public final class DeliveryService extends AccessibilityService {
         if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) pickupTally().onEvent(event);
         if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) codTrack().onEvent(event);
         if (malpsEvent && enabled && !PickupFlow.active() && !PickupBatchFlow.active()) quickMove().onEvent(event);
+        if (malpsEvent && enabled) reconnect().onEvent(event);
         if (enabled && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 && owner != null && "org.delivery.licenseadmin".contentEquals(owner)) {
             var progress = enabledDeliveryProgress();
@@ -1489,6 +1498,7 @@ public final class DeliveryService extends AccessibilityService {
         if (settings != null) settings.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         settings = null;
         enabled = false;
+        if (reconnect != null) reconnect.disconnect();
         endSession("접근성 서비스 연결 종료");
         removeStandbyBanner();
         syncForeground(false);

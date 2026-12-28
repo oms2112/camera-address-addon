@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private static final int ACTIVE_MINT = 0xFF6EE7B7;
     private static final int BACKUP_SETTINGS = 4202, FONT_BLOCK_CONSENT = 4203;
     private Switch fontBlock;
-    private TextView fontBlockStatus, menuTapStatus, updateNoticeStatus;
+    private TextView fontBlockStatus, menuTapStatus, reconnectStatus, updateNoticeStatus;
     private android.widget.CompoundButton.OnCheckedChangeListener fontBlockListener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences settings;
@@ -322,8 +322,9 @@ public final class MainActivity extends Activity {
         place(options, voiceEngineHelp, 4);
 
         divider(features);
-        options = collapsibleSection(features, "스마일 마스터 빠르게", "바로가기 버튼 · 구글 글꼴 차단 · 두 번 누름 방지",
-                R.drawable.ui_fresh, ui.info, 3, () -> enabledCount(settings.getBoolean(QuickMoveController.ENABLED, false),
+        options = collapsibleSection(features, "스마일 마스터 빠르게", "바로가기 · 인터넷 다시 연결 · 구글 글꼴 차단",
+                R.drawable.ui_fresh, ui.info, 4, () -> enabledCount(settings.getBoolean(QuickMoveController.ENABLED, false),
+                        settings.getBoolean(ReconnectController.ENABLED, false),
                         settings.getBoolean(FontBlockVpnService.ENABLED, false),
                         settings.getBoolean(MenuTapGuard.ENABLED, true)));
         Switch quickMove = new Switch(this);
@@ -336,6 +337,19 @@ public final class MainActivity extends Activity {
         place(options, label("배달완료 화면에는 집하, 집하완료 화면에는 배송 버튼이 오른쪽 끝에 떠요. 누르면 메인을 거쳐 그 화면으로 "
                 + "대신 이동해요. 버튼은 위아래로 끌어 옮길 수 있어요.", 13, ui.muted, false), 2);
         place(options, label("전송이나 확인 버튼은 누르지 않아요. 전송 안 한 스캔이 있어 확인창이 뜨면 멈춰요.", 13, ui.muted, false), 2);
+        Switch reconnect = new Switch(this);
+        reconnect.setText("인터넷 다시 연결 버튼");
+        ui.toggle(reconnect);
+        reconnect.setChecked(settings.getBoolean(ReconnectController.ENABLED, false));
+        reconnect.setOnCheckedChangeListener((button, checked) ->
+                settings.edit().putBoolean(ReconnectController.ENABLED, checked).apply());
+        place(options, reconnect, 4);
+        reconnectStatus = label(ReconnectController.status(settings), 13, ui.muted, false);
+        place(options, reconnectStatus, 2);
+        place(options, label("배달완료·집하완료 화면에 재연결 버튼이 떠요. 두 번 누르면 상단바의 비행기 모드를 켰다가 "
+                + "5초 뒤에 꺼서 신호를 새로 잡아요.", 13, ui.muted, false), 2);
+        place(options, label("그동안 전화와 인터넷이 끊기고, 블루투스 스캐너도 끊길 수 있어요. 상단바 빠른 설정에 "
+                + "비행기 모드 버튼이 있어야 해요.", 13, ui.muted, false), 2);
         fontBlock = new Switch(this);
         fontBlock.setText("구글 글꼴 차단");
         ui.toggle(fontBlock);
@@ -1078,6 +1092,7 @@ public final class MainActivity extends Activity {
         setFontBlockChecked(settings.getBoolean(FontBlockVpnService.ENABLED, false));
         if (fontBlockStatus != null) fontBlockStatus.setText(FontBlockVpnService.status());
         if (menuTapStatus != null) menuTapStatus.setText(MenuTapGuard.status());
+        if (reconnectStatus != null) reconnectStatus.setText(ReconnectController.status(settings));
         if (updateNoticeStatus != null) updateNoticeStatus.setText(UpdateNotice.status(this));
         ServiceRecovery.opened(this);
         MaintenanceJob.syncBackup(this);

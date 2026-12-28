@@ -31,7 +31,7 @@ import java.util.List;
 /**
  * 바로가기 버튼: one small button at the right edge, on 배달완료 and 집하완료 only, that goes to the other of the
  * two through the main screen. It presses only the system Back and those two menu tiles; 전송, 저장 and
- * every dialog stay with the driver. QuickMove holds the rules.
+ * every dialog stay with the driver. QuickMove holds the rules. The 인터넷 다시 연결 button shares the bar.
  */
 final class QuickMoveController {
     static final String ENABLED = "quick_move_enabled";
@@ -50,7 +50,8 @@ final class QuickMoveController {
     private WindowManager.LayoutParams barParams;
     private String barState;
     private View shield;
-    private boolean readQueued;
+    private boolean readQueued, askedReconnect;
+    private final Runnable unask = () -> { askedReconnect = false; if (bar != null) render(); };
     private QuickMove move;
     private String page = "";
     private long lastReadAt = -QUIET_READ_MS, lastPageAt;
@@ -61,7 +62,9 @@ final class QuickMoveController {
         windows = service.getSystemService(WindowManager.class);
     }
 
-    private boolean enabled() { return settings.getBoolean(ENABLED, false); }
+    private boolean enabled() { return moveEnabled() || reconnectEnabled(); }
+    private boolean moveEnabled() { return settings.getBoolean(ENABLED, false); }
+    private boolean reconnectEnabled() { return settings.getBoolean(ReconnectController.ENABLED, false); }
 
     void onEvent(AccessibilityEvent event) {
         if (!enabled()) {
@@ -316,18 +319,18 @@ final class QuickMoveController {
 
     private void render() {
         if (!enabled()) return;
-        String state = page + "|" + (move == null ? "" : move.target());
+        String state = page + "|" + moveEnabled() + reconnectEnabled() + askedReconnect + "|" + (move == null ? "" : move.target());
         if (bar != null && state.equals(barState)) return;
         if (bar == null) {
             var view = new LinearLayout(service);
-            view.setGravity(Gravity.CENTER_VERTICAL);
+            view.setOrientation(LinearLayout.VERTICAL);
             var fill = new GradientDrawable();
             fill.setColor(FILL);
             float r = dp(14);
             fill.setCornerRadii(new float[]{r, r, 0, 0, 0, 0, r, r});
             view.setBackground(fill);
             view.setElevation(dp(4));
-            var params = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, dp(56),
+            var params = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
@@ -340,26 +343,53 @@ final class QuickMoveController {
         barState = state;
         bar.removeAllViews();
         if (move != null) {
-            bar.addView(text(name(move.target()) + "로 이동 중…", WHITE), new LinearLayout.LayoutParams(-2, -1));
+            bar.addView(text(name(move.target()) + "로 이동 중…", WHITE), new LinearLayout.LayoutParams(-2, dp(56)));
             return;
         }
         String target = QuickMove.other(page);
+        if (moveEnabled()) addButton(R.drawable.ui_arrow_swap, name(target).substring(0, 2),
+                name(target) + " 화면으로 이동", () -> start(target));
+        if (reconnectEnabled()) addButton(R.drawable.ui_autorenew, askedReconnect ? "한번 더" : "재연결",
+                askedReconnect ? "한 번 더 누르면 인터넷을 다시 연결" : "인터넷 다시 연결", this::askReconnect);
+    }
+
+    /** Calls and the internet drop for a few seconds, so one stray touch only asks for a second press. */
+    private void askReconnect() {
+        main.removeCallbacks(unask);
+        if (askedReconnect) {
+            askedReconnect = false;
+            // A question box or an unread page: something is still open on Smile Master.
+            if (look(true).kind() != QuickMove.Kind.PAGE) {
+                Toast.makeText(service, "열려 있는 확인창을 먼저 처리해 주세요.", Toast.LENGTH_LONG).show();
+                render();
+                return;
+            }
+            render();
+            service.reconnect().start();
+            return;
+        }
+        askedReconnect = true;
+        main.postDelayed(unask, 3_000);
+        render();
+    }
+
+    private void addButton(int picture, String caption, String said, Runnable action) {
         var button = new LinearLayout(service);
         button.setOrientation(LinearLayout.VERTICAL);
         button.setGravity(Gravity.CENTER);
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), null, new ColorDrawable(0xFFFFFFFF)));
         var icon = new ImageView(service);
-        icon.setImageResource(R.drawable.ui_arrow_swap);
+        icon.setImageResource(picture);
         icon.setImageTintList(ColorStateList.valueOf(WHITE));
         button.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        var label = text(name(target).substring(0, 2), WHITE);
+        var label = text(caption, WHITE);
         label.setTextSize(13);
         label.setPadding(0, 0, 0, 0);
         button.addView(label, new LinearLayout.LayoutParams(-2, -2));
-        button.setContentDescription(name(target) + " 화면으로 이동, 위아래로 끌면 옮길 수 있어요");
+        button.setContentDescription(said + ", 위아래로 끌면 옮길 수 있어요");
         button.setOnTouchListener(new Drag());
-        button.setOnClickListener(v -> start(target));
-        bar.addView(button, new LinearLayout.LayoutParams(dp(48), -1));
+        button.setOnClickListener(v -> action.run());
+        bar.addView(button, new LinearLayout.LayoutParams(dp(52), dp(56)));
     }
 
     private static String name(String target) {
