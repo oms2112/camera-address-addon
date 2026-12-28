@@ -106,6 +106,31 @@ final class DeliveryProgressStore {
         return false;
     }
 
+    /** Adds the next round's load found by a whole refresh. Returns the added parcels. */
+    int startRound(DeliveryProgress.Day day,DeliveryZoneSweep.Result sweep,java.util.Map<String,String> names,long now) {
+        return addLoad(day,now,candidate -> candidate.startRound(sweep,names,now));
+    }
+
+    int addScans(DeliveryProgress.Day day,java.util.Map<String,DeliveryProgress.Zone> cards,int scans,long now) {
+        return addLoad(day,now,candidate -> candidate.addScans(cards,scans,now));
+    }
+
+    boolean releaseTemporary(DeliveryProgress.Day day,String key,long now) {
+        return addLoad(day,now,candidate -> candidate.releaseTemporary(key) ? 1 : 0) > 0;
+    }
+
+    private int addLoad(DeliveryProgress.Day day,long now,java.util.function.ToIntFunction<DeliveryProgress.Day> change) {
+        try {
+            if (today(now) != day) return 0;
+            var candidate = DeliveryProgress.Day.read(day.date,day.json());
+            int added = change.applyAsInt(candidate);
+            if (added <= 0) return 0;
+            writeDay(candidate);
+            if (!saveError) { current = candidate; return added; }
+        } catch (Exception failed) { saveError = true; }
+        return 0;
+    }
+
     boolean reassignAdditionalScan(DeliveryProgress.Day day,DeliveryProgress.FollowupScanWatch.Assignment assignment,
                                   String name,long now) {
         try {

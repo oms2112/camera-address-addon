@@ -166,6 +166,81 @@ final class DeliveryProgress {
         }
     }
 
+    /**
+     * A parcel scanned before the departure is sent shows as "기타" once and then moves to its own zone.
+     * Links scan messages to a settled list, so work added to a finished zone is told from an old reload.
+     */
+    static final class ScanLoadWatch {
+        private static final long WINDOW_MS = 10_000;
+        static final long SETTLE_MS = 1_000;
+        record Read(String moved,int scans) {
+            private static final Read NONE = new Read(null,0);
+        }
+        private int scans;
+        private long seenAt = -1, pendingAt;
+        private Map<String,Zone> pending, listed, beside;
+        private String temporary;
+        private int temporaryCount;
+
+        void scanned(long uptime) {
+            expire(uptime);
+            scans = Math.min(999,scans+1);
+            seenAt = -1;
+        }
+
+        /** Another read is needed to settle; a "기타" card that simply stays listed is not polled. */
+        boolean waiting(long uptime) { return scans > 0 || temporary != null && uptime-pendingAt < SETTLE_MS; }
+
+        void used(int count) { scans = Math.max(0,scans-count); }
+
+        private void expire(long uptime) {
+            if (seenAt >= 0 && uptime-seenAt > WINDOW_MS) { scans = 0; seenAt = -1; }
+        }
+
+        Read observe(Map<String,Zone> cards,String other,boolean wholeRow,long uptime) {
+            expire(uptime);
+            boolean onOther = other != null && cards.containsKey(other) && cards.get(other).remaining() > 0;
+            if (onOther) {
+                if (!other.equals(temporary)) beside = listed != null ? listed : without(cards,other);
+                temporary = other;
+                temporaryCount = cards.get(other).remaining();
+            }
+            if (!cards.equals(pending)) {
+                pending = Map.copyOf(cards);
+                pendingAt = uptime;
+                return Read.NONE;
+            }
+            if (uptime-pendingAt < SETTLE_MS) return Read.NONE;
+            if (scans > 0 && seenAt < 0) seenAt = uptime;
+            String moved = null;
+            if (!onOther && wholeRow) {
+                if (temporary != null) {
+                    long gained = 0;
+                    for (var card : cards.entrySet()) {
+                        Zone before = beside.get(card.getKey());
+                        gained += Math.max(0,card.getValue().remaining()-(before == null ? 0 : before.remaining()));
+                    }
+                    if (gained >= temporaryCount) { moved = temporary; temporary = null; }
+                }
+                listed = pending;
+            }
+            return moved == null && scans == 0 ? Read.NONE : new Read(moved,scans);
+        }
+
+        private static Map<String,Zone> without(Map<String,Zone> cards,String key) {
+            var rest = new LinkedHashMap<>(cards);
+            rest.remove(key);
+            return rest;
+        }
+
+        void reset() {
+            scans = temporaryCount = 0;
+            seenAt = -1;
+            pending = listed = beside = null;
+            temporary = null;
+        }
+    }
+
     /** Pairs an explicit result with an isolated change to one identified zone. */
     static final class ServerDeliveryWatch {
         private static final long WINDOW_MS = 8_000;
@@ -1162,6 +1237,168 @@ final class DeliveryProgress {
             return true;
         }
 
+        private static final long ROUND_GUARD_MS = 2*60_000;
+
+        private boolean untouchedTemporary(String key) {
+            return "기타".equals(zoneNames.get(key)) && changes.stream().noneMatch(change -> change.key().equals(key));
+        }
+
+        /** First seen after the first completion and still without one of its own: not part of the first load. */
+        private boolean lateLoad(String key) {
+            var start = routeStarts.get(key);
+            return start != null && start.capturedAfterFirst() && doneIn(key) == 0;
+        }
+
+        private long doneIn(String key) { return completedByZone().getOrDefault(key,0L); }
+
+        /** Reopens or raises a zone. Earlier completions stay, and only later decreases can be counted. */
+        private void setLoad(String key,Zone load) {
+            driverClosed.remove(key);
+            serverClosed.remove(key);
+            discardedLast.remove(key);
+            zones.put(key,load);
+            comparedZones.put(key,load);
+            routeStarts.put(key,new RouteStart((int)Math.min(999_999,doneIn(key)+load.remaining()),true,false,false));
+        }
+
+        /**
+         * A whole-list refresh pressed by the driver can bring the next round's load, also in zones already
+         * finished. It only adds load, never a completion. Returns the added parcels, or 0 to keep the old rules.
+         */
+        int startRound(DeliveryZoneSweep.Result sweep,Map<String,String> names,long now) {
+            if (!sweep.entire() || !date(now).equals(date) || !hasFirstDelivery() || sweep.zones().size() > 100
+                    || sweep.zones().keySet().stream().anyMatch(key -> !key.matches(KEY))) return 0;
+            boolean followup = followupMode();
+            boolean allDone = followup || zones.entrySet().stream()
+                    .allMatch(e -> e.getValue().remaining() == 0 || untouchedTemporary(e.getKey()) || lateLoad(e.getKey()));
+            var loads = new LinkedHashMap<String,Zone>();
+            long added = 0;
+            boolean raised = false;
+            for (var entry : sweep.zones().entrySet()) {
+                String key = entry.getKey();
+                Zone next = entry.getValue();
+                if (next.remaining() <= 0) continue;
+                var extra = additional.get(key);
+                // Parcels that already left this extra load still need the driver's answer first.
+                if (extra != null && extra.unresolved() > next.remaining()) return 0;
+                Zone known = zones.get(key), compared = comparedZones.get(key);
+                int floor = followup || known == null || closedZone(key) || allDone && lateLoad(key) ? 0
+                        : compared == null ? known.remaining() : compared.remaining();
+                if (next.remaining() <= floor) continue;
+                long last = 0, confirmed = 0;
+                for (Change change : changes) if (change.key().equals(key)) {
+                    last = change.at();
+                    confirmed = change.driverConfirmed() ? change.count() : 0;
+                }
+                // Right after a completion the list can still show the old count.
+                if (last > now-ROUND_GUARD_MS) { if (followup) return 0; continue; }
+                // The driver's own confirmation is not undone by the same card still being listed.
+                if (!followup && driverClosed.contains(key) && next.remaining() <= confirmed) continue;
+                loads.put(key,next);
+                added += next.remaining()-floor;
+                raised |= known != null;
+            }
+            // One extra parcel after the finish keeps its own confirmation flow.
+            if (loads.isEmpty() || followup && added < 2 || !allDone && !raised) return 0;
+            var all = new HashSet<>(zones.keySet());
+            all.addAll(additional.keySet());
+            all.addAll(sweep.zones().keySet());
+            if (all.size() > 100) return 0;
+
+            for (String key : List.copyOf(zones.keySet()))
+                if (untouchedTemporary(key) && !loads.containsKey(key)) forgetZone(key);
+            if (followup) {
+                // An extra scan that left the list without a receipt stays as an open question.
+                additional.forEach((key,load) -> { if (!loads.containsKey(key)) setLoad(key,new Zone(load.unresolved(),null)); });
+                additional.clear();
+                additionalCompleted = 0;
+            }
+            for (var entry : zones.entrySet()) {
+                long done = doneIn(entry.getKey());
+                if (entry.getValue().remaining() != 0 || done <= 0) continue;
+                comparedZones.putIfAbsent(entry.getKey(),entry.getValue());
+                routeStarts.putIfAbsent(entry.getKey(),new RouteStart((int)Math.min(999_999,done),true,false,false));
+            }
+            loads.forEach(this::setLoad);
+            refreshRemaining(sweep.zones());
+            rememberNames(names);
+            rememberSweepStarts(sweep);
+            setSweepSnapshot(sweep,false);
+            finished = false;
+            measuredInterval++;
+            boolean listed = zones.entrySet().stream().allMatch(e -> e.getValue().remaining() == 0
+                    || sweep.zones().containsKey(e.getKey()));
+            if (added > 1 && (allDone || initialDeparture != null) && listed && manualDeparted == null
+                    && !beganAfterDeletion && !missedStart()) {
+                long total = routeStarts.values().stream().mapToLong(RouteStart::count).sum();
+                if (total <= 999_999) initialDeparture = (int)total;
+                initialOffer = null;
+            }
+            return (int)Math.min(Integer.MAX_VALUE,added);
+        }
+
+        /** New scans can put parcels back in a finished zone. The scan messages must cover every added parcel. */
+        int addScans(Map<String,Zone> cards,int scans,long now) {
+            if (scans < 1 || !date(now).equals(date) || followupMode()) return 0;
+            var loads = new LinkedHashMap<String,Zone>();
+            long added = 0;
+            for (var entry : cards.entrySet()) {
+                String key = entry.getKey();
+                if (entry.getValue().remaining() <= 0 || !zones.containsKey(key)) continue;
+                Zone compared = comparedZones.get(key);
+                if (!closedZone(key) && (compared == null || compared.remaining() > 0)) continue;
+                loads.put(key,entry.getValue());
+                added += entry.getValue().remaining();
+            }
+            if (loads.isEmpty() || added > scans) return 0;
+            loads.forEach(this::setLoad);
+            if (sweepSnapshot != null) {
+                var counts = new LinkedHashMap<>(sweepSnapshot.zones());
+                counts.putAll(loads);
+                sweepSnapshot = new DeliveryZoneSweep.Result(counts,sweepSnapshot.entire());
+            }
+            finished = false;
+            return (int)added;
+        }
+
+        /** The scanned parcel moved from "기타" to its own zone, so the first card must not count as another one. */
+        boolean releaseTemporary(String key) {
+            if (followupMode() || !zones.containsKey(key) || !untouchedTemporary(key)) return false;
+            forgetZone(key);
+            return true;
+        }
+
+        private void forgetZone(String key) {
+            zones.remove(key);
+            comparedZones.remove(key);
+            routeStarts.remove(key);
+            coveredRoute.remove(key);
+            zoneNames.remove(key);
+            discardedLast.remove(key);
+            revisedZoneKeys.remove(key);
+            revisedZoneKeys.values().removeIf(key::equals);
+            if (sweepSnapshot != null && sweepSnapshot.zones().containsKey(key)) {
+                var counts = new LinkedHashMap<>(sweepSnapshot.zones());
+                counts.remove(key);
+                sweepSnapshot = counts.isEmpty() ? null : new DeliveryZoneSweep.Result(counts,sweepSnapshot.entire());
+            }
+            if (lastVisibleKeys.contains(key)) {
+                var visible = new HashSet<>(lastVisibleKeys);
+                visible.remove(key);
+                lastVisibleKeys = Set.copyOf(visible);
+                lastVisibleRemaining = visible.isEmpty() ? null
+                        : (Long)visible.stream().map(zones::get).filter(Objects::nonNull).mapToLong(Zone::remaining).sum();
+            }
+        }
+
+        /** The sweep as the ledger shows it: zones already confirmed as finished stay finished. */
+        DeliveryZoneSweep.Result confirmedSweep(DeliveryZoneSweep.Result raw) {
+            if (followupMode()) return raw;
+            var counts = new LinkedHashMap<String,Zone>();
+            raw.zones().forEach((key,zone) -> counts.put(key,applyDriverConfirmation(key,zone)));
+            return new DeliveryZoneSweep.Result(counts,raw.entire());
+        }
+
         /** A post-close count change has no delivery/cancellation provenance. Keep it out of the journal. */
         boolean observeAdditional(Map<String,Zone> observed,boolean positiveOnly) {
             boolean changed = false;
@@ -1653,8 +1890,9 @@ final class DeliveryProgress {
                 boolean driver = c.optBoolean(5,false);
                 boolean server = c.optBoolean(6,false);
                 day.changes.add(new Change(at, key, n, c.getBoolean(3), interval,driver,server));
-                if (driver) day.driverClosed.add(key);
-                if (server) day.serverClosed.add(key);
+                // A zone with parcels left was reopened by a later scan or round.
+                if (driver && day.zones.get(key).remaining() == 0) day.driverClosed.add(key);
+                if (server && day.zones.get(key).remaining() == 0) day.serverClosed.add(key);
                 previous = at;
             }
             if (!validIntervals) {

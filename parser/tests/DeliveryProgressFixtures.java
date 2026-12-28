@@ -60,6 +60,10 @@ public final class DeliveryProgressFixtures {
         missingMultiParcelScanCanBeCancelled();
         oldPendingLastCardCanBeDiscardedWithoutACompletion();
         confirmedExtraDeliveryKeepsOriginalDeparture();
+        secondRoundIsAddedToTheSameDay();
+        secondRoundWaitsForProof();
+        scansReopenAFinishedZone();
+        temporaryScanCardIsNotCountedTwice();
         outsideBannerShowsSavedProgressWithoutPolling();
         outsideBannerExpansionFollowsScreenChangesOnly();
         bannerSettingsKeepBackgroundAndAnchorsSeparate();
@@ -1361,6 +1365,123 @@ public final class DeliveryProgressFixtures {
                 && after.departure().count() == 11 && after.savedCompletion(START+6*M).count() == 12
                 && after.lastBannerRemaining() == 0 && DeliveryProgressText.hideCompletedBanner(true,after,START+6*M),
                 "verified additional delivery retains departure, advances the journal once, and restores completion");
+    }
+
+    private static DeliveryProgress.Day firstRound(DeliveryProgress.Watch watch,boolean swept) {
+        var day = day();
+        var load = sample(false,Map.of(A,z(5,null)));
+        stable(watch,day,load,0);
+        if (swept) {
+            var sweep = new DeliveryZoneSweep.Result(load.zones(),true);
+            day.offerInitialSweep(sweep,START);
+            day.rememberSweepStarts(sweep);
+            day.setSweepSnapshot(sweep,false);
+        }
+        day.rememberNames(Map.of(A,"가상 1"));
+        check(day.confirmServerFinal(A,5,START+M),"the first round is delivered with a photo receipt");
+        return day;
+    }
+
+    private static void secondRoundIsAddedToTheSameDay() throws Exception {
+        for (boolean swept : new boolean[]{false,true}) for (boolean sameZone : new boolean[]{false,true}) {
+            String where = " (swept "+swept+", same zone "+sameZone+")";
+            var watch = new DeliveryProgress.Watch();
+            var day = firstRound(watch,swept);
+            var first = day.metrics(START+M,false);
+            check(day.followupMode() == swept,"a swept first round looks like a finished day"+where);
+            String again = sameZone ? A : C;
+            var load = Map.of(again,z(30,null),B,z(20,null));
+            stable(watch,day,sample(false,load),60);
+            int added = day.startRound(new DeliveryZoneSweep.Result(load,true),Map.of(again,"가상 1",B,"가상 2"),START+61*M);
+            check(added == 50 && !day.followupMode() && day.additional().isEmpty() && !day.finished(),
+                    "the refreshed second load joins the day"+where);
+            check(day.metrics(START+61*M,false).equals(first),"adding load never adds a completion"+where);
+            check(day.startRound(new DeliveryZoneSweep.Result(load,true),Map.of(),START+62*M) == 0,
+                    "refreshing again does not add the same load twice"+where);
+            var route = day.routeProgress(Map.of());
+            check(route.total() == 55 && route.remaining() == 50 && route.completed() == 5 && route.entire()
+                    && day.departure().count() == 55 && day.lastBannerRemaining() == 50,"both rounds share one total"+where);
+            var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+            var after = new DeliveryProgress.Watch();
+            stable(after,saved,sample(false,load),63);
+            stable(after,saved,sample(false,Map.of(again,z(10,null),B,z(20,null))),70);
+            check(saved.metrics(START+70*M,false).completed() == 25 && saved.routeProgress(Map.of()).remaining() == 30,
+                    "second-round decreases count after a restart too"+where);
+            check(saved.confirmServerFinal(again,10,START+80*M) && saved.confirmServerFinal(B,20,START+90*M),
+                    "both zones can finish again"+where);
+            var end = DeliveryProgress.Day.read(saved.date,saved.json());
+            check(end.savedCompletion(START+90*M).count() == 55 && end.comparison().difference() == 0,
+                    "the whole day ends at the sum of both rounds"+where);
+        }
+    }
+
+    private static void secondRoundWaitsForProof() throws Exception {
+        var load = new DeliveryZoneSweep.Result(Map.of(A,z(5,null),B,z(20,null)),true);
+        for (boolean swept : new boolean[]{false,true}) {
+            var day = firstRound(new DeliveryProgress.Watch(),swept);
+            String before = day.json().toString();
+            var old = new DeliveryZoneSweep.Result(Map.of(A,z(5,null)),true);
+            check(day.startRound(old,Map.of(),START+M+30_000) == 0 && before.equals(day.json().toString()),
+                    "the old count listed right after a completion is not a new round");
+            check(day.startRound(new DeliveryZoneSweep.Result(load.zones(),false),Map.of(),START+60*M) == 0,
+                    "a list that was not read to both ends adds nothing");
+        }
+        var early = firstRound(new DeliveryProgress.Watch(),false);
+        check(early.startRound(load,Map.of(),START+M+30_000) == 20 && early.zone(A).remaining() == 0
+                && early.zone(B).remaining() == 20 && early.metrics(START+2*M,false).completed() == 5,
+                "only the other zone joins while the finished card may still be old");
+        var day = firstRound(new DeliveryProgress.Watch(),true);
+        check(day.startRound(new DeliveryZoneSweep.Result(Map.of(B,z(1,null)),true),Map.of(),START+60*M) == 0,
+                "one extra scan after the finish keeps its own confirmation");
+        day.observeAdditional(Map.of(A,z(9,null)),false);
+        day.observeAdditional(Map.of(A,z(5,null)),false);
+        check(day.startRound(load,Map.of(),START+60*M) == 0 && day.additional().get(A).toReview(false) == 4,
+                "parcels that already left the extra load are asked about, not dropped");
+        var plain = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,plain,route(10,10),0);
+        stable(watch,plain,route(6,10),1);
+        check(plain.startRound(new DeliveryZoneSweep.Result(Map.of(A,z(6,10)),true),Map.of(),START+60*M) == 0
+                && plain.metrics(START+60*M,false).completed() == 4,"an ordinary refresh in a single round changes nothing");
+    }
+
+    private static void scansReopenAFinishedZone() throws Exception {
+        var day = firstRound(new DeliveryProgress.Watch(),false);
+        var cards = Map.of(A,z(3,null));
+        check(day.addScans(cards,0,START+2*M) == 0 && day.addScans(cards,2,START+2*M) == 0 && day.zone(A).remaining() == 0,
+                "an old list without a matching number of scans stays finished");
+        check(day.addScans(cards,3,START+2*M) == 3 && day.addScans(cards,3,START+2*M) == 0,"three new scans are added once");
+        var saved = DeliveryProgress.Day.read(day.date,day.json());
+        check(saved.zone(A).remaining() == 3 && saved.metrics(START+2*M,false).completed() == 5,"the reopened zone survives a restart");
+        check(saved.confirmServerFinal(A,3,START+3*M) && saved.metrics(START+3*M,false).completed() == 8
+                && saved.routeProgress(Map.of()).total() == 8,"the next batch in the same zone is counted as well");
+    }
+
+    private static void temporaryScanCardIsNotCountedTwice() throws Exception {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        var scans = new DeliveryProgress.ScanLoadWatch();
+        scans.scanned(0);
+        var other = Map.of(C,z(1,null));
+        stable(watch,day,sample(false,other),0);
+        day.rememberNames(Map.of(C,"기타"));
+        scans.observe(other,C,true,100);
+        var moved = Map.of(A,z(1,null));
+        check(scans.observe(moved,null,true,600).moved() == null,"a list that is still changing decides nothing");
+        stable(watch,day,sample(false,moved),1);
+        check(C.equals(scans.observe(moved,null,true,1_700).moved()) && day.releaseTemporary(C) && !day.releaseTemporary(C),
+                "the parcel that moved to its own zone leaves the temporary card");
+        check(day.routeProgress(Map.of()).remaining() == 1 && day.metrics(START+M,false).completed() == 0
+                && DeliveryProgress.Day.read(day.date,day.json()).zone(C) == null,"one scan stays one parcel");
+        var gone = new DeliveryProgress.ScanLoadWatch();
+        gone.observe(other,C,true,0);
+        gone.observe(Map.of(),null,true,500);
+        check(gone.observe(Map.of(),null,true,1_600).moved() == null,"a temporary card that only vanished was not moved");
+        var idle = new DeliveryProgress.ScanLoadWatch();
+        idle.scanned(0);
+        idle.observe(moved,null,true,100);
+        check(idle.observe(moved,null,true,1_200).scans() == 1 && idle.observe(moved,null,true,12_000).scans() == 0,
+                "a scan that added nothing expires");
     }
 
     private static void outsideBannerShowsSavedProgressWithoutPolling() throws Exception {
