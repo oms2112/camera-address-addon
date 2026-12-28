@@ -20,6 +20,7 @@ final class CardRowCheck {
 
     private static final Pattern COUNT = Pattern.compile("^\\d{1,4}$");
     private static final Pattern BOTH = Pattern.compile("^집\\s*(\\d{0,4})\\s*/\\s*배\\s*(\\d{0,4})$");
+    private static final Pattern PIN = Pattern.compile("^(\\d{1,4})\\s*/\\s*(\\d{1,4})$");
     private static final Pattern TIME = Pattern.compile("^\\d{1,2}(?::\\d{2})?\\s*~\\s*\\d{1,2}(?::\\d{2})?\\s*시?$");
 
     private final Map<String, String> letters = new HashMap<>();
@@ -57,6 +58,30 @@ final class CardRowCheck {
         if (unread + unsized + hidden > 0) out.append(" | 못 읽음 ").append(unread)
                 .append(" · 크기 없음 ").append(unsized).append(" · 비표시 ").append(hidden);
         return out.toString();
+    }
+
+    /** The pins of the main map, "집하/배달" each and without a zone; null when there are none. */
+    static String pins(List<String> texts) {
+        int pins = 0, pickups = 0, deliveries = 0;
+        for (String text : texts) {
+            var pin = PIN.matcher(text.strip());
+            if (!pin.matches()) continue;
+            pins++;
+            pickups += Integer.parseInt(pin.group(1));
+            deliveries += Integer.parseInt(pin.group(2));
+        }
+        return pins == 0 ? null : "핀 " + pins + "개 · 배송 " + deliveries + " · 집하 " + pickups;
+    }
+
+    /** Which tab of the main map is open: only that one says (집하 /배달). */
+    static String mapTab(List<String> texts) {
+        String tab = "";
+        for (String text : texts) {
+            String value = text.replaceAll("\\s", "");
+            for (String name : List.of("예정", "출발", "완료")) if (value.contains("집배달" + name)) tab = name;
+            if (value.contains("(집하/배달)") && !tab.isEmpty()) return tab;
+        }
+        return "?";
     }
 
     /** For a row whose cards have no box of their own: whether these texts, in order, make up one whole card. */

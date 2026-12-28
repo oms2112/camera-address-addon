@@ -2903,6 +2903,11 @@ public final class DeliveryProgressFixtures {
                 && CardRowCheck.whole(List.of("가상 나","12~14시","집 2 / 배5")),"a zone named with digits is not a count");
         check(log.line(List.of(new CardRowCheck.Raw(List.of("기타","18~20시","0"),0,260,true)),0,1080) == null,
                 "an empty day leaves no line");
+        var tabs = List.of("집배달 예정","(집하 /배달)","집배달 출발","집배달 완료","2026.12.29","0/16","1/13","0 / 4","100m");
+        check(CardRowCheck.mapTab(tabs).equals("예정") && "핀 3개 · 배송 33 · 집하 1".equals(CardRowCheck.pins(tabs)),
+                "the main map's pins are added up");
+        check(CardRowCheck.mapTab(List.of("집배달 예정","집배달 출발 (집하 /배달)","집배달 완료")).equals("출발")
+                && CardRowCheck.pins(List.of("2026.12.29")) == null, "the open tab is told from its label");
         List<String> lines = List.of();
         for (int i = 0; i < 100; i++) lines = CardRowCheck.keep(lines,"줄" + i);
         check(lines.size() == 60 && lines.get(0).equals("줄0") && lines.get(59).equals("줄99"),
