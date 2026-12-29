@@ -25,6 +25,7 @@ final class Screen {
     boolean scanListTitle;
     boolean incomplete;
     final List<Address> selectedAddresses;
+    final Set<String> phoneTails;
     private final List<ScanList.Field> scanFields = new ArrayList<>();
 
     Screen(AccessibilityNodeInfo source, String packageName, String savedPhotoSignKey, AddressAliases aliases) {
@@ -39,6 +40,7 @@ final class Screen {
                 && savedPhotoSignKey.equals(structureKey())) photoSignTitle = true;
         selectedAddresses = !incomplete && photoSignTitle
                 ? SelectedAddresses.read(fields, aliases) : Collections.emptyList();
+        phoneTails = !incomplete && photoSignTitle ? PhoneMemo.tails(fields) : Collections.emptySet();
     }
 
     ScanList.Snapshot scanSnapshot() {

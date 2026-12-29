@@ -131,7 +131,7 @@ public final class DeliveryService extends AccessibilityService {
                     handler.post(() -> {
                         if (this.deliveryProgress != null) this.deliveryProgress.updateBannerAppearance();
                     });
-                if (DeliveryMemoStore.KEY.equals(key) && this.externalCamera && this.overlay != null) showOverlay();
+                if ((DeliveryMemoStore.KEY.equals(key) || PhoneMemoStore.KEY.equals(key)) && this.externalCamera && this.overlay != null) showOverlay();
                 if (AddressAliasStore.KEY.equals(key)) aliases = new AddressAliases(AddressAliasStore.read(preferences));
             };
 
@@ -150,6 +150,8 @@ public final class DeliveryService extends AccessibilityService {
     private int generation;
     private boolean reading;
     private List<Address> selected = Collections.emptyList();
+    // Last four digits only, for the notes taken by phone number.
+    private java.util.Set<String> selectedPhones = Collections.emptySet(), cameraPhones = Collections.emptySet();
     private List<Address> lastTreeSelection = Collections.emptyList();
     private int previousShownDong = -1;
     private int currentDong = -1;
@@ -926,6 +928,7 @@ public final class DeliveryService extends AccessibilityService {
     private void readPhotoScreen(Screen screen, int windowId, long now) {
         photoSignAt = now;
         lastPhotoScreenAt = now;
+        if (!screen.phoneTails.isEmpty()) selectedPhones = screen.phoneTails;
         if (!screen.selectedAddresses.isEmpty()) {
             if (reading && !uncertain(screen.selectedAddresses)) {
                 generation++;
@@ -987,9 +990,10 @@ public final class DeliveryService extends AccessibilityService {
                         onCaptureFailure(request);
                         return;
                     }
-                    LocalOcr.recognize(image, aliases, addresses -> {
+                    LocalOcr.recognize(image, aliases, (addresses, phoneTails) -> {
                         if (request != generation) return;
                         reading = false;
+                        if (selectedPhones.isEmpty()) selectedPhones = phoneTails;
                         if (addresses == null) readerIssue = CaptureIssue.OCR;
                         else if (addresses.isEmpty()) readerIssue = CaptureIssue.ADDRESS;
                         else if (addresses.size() >= selected.size() && confidence(addresses) >= confidence(selected)) {
@@ -1021,6 +1025,7 @@ public final class DeliveryService extends AccessibilityService {
         boolean linked = photoSignAt >= 0 && now - photoSignAt <= CAMERA_HANDOFF_MS;
         if (!externalCamera && linked && !selected.isEmpty()) {
             cameraAddresses = selected;
+            cameraPhones = selectedPhones;
             currentDong = BannerAddresses.singleKnownDong(cameraAddresses);
             String dongWarning = null;
             if (BannerAddresses.hasMixedDongs(cameraAddresses)) {
@@ -1361,11 +1366,7 @@ public final class DeliveryService extends AccessibilityService {
             String memo = DeliveryMemo.find(memos, address);
             if (!memo.isEmpty()) {
                 text.append('\n');
-                int memoStart = text.length();
-                text.append("메모: ").append(memo);
-                text.setSpan(new RelativeSizeSpan(0.72f), memoStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                text.setSpan(new ForegroundColorSpan(0xFFFFD66E), memoStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                text.setSpan(new StyleSpan(Typeface.BOLD), memoStart, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                appendMemo(text, "메모: " + memo);
             }
             if (address.source() == Address.Source.RECIPIENT) {
                 text.append('\n');
@@ -1377,7 +1378,19 @@ public final class DeliveryService extends AccessibilityService {
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
         }
+        for (String line : PhoneMemo.bannerLines(PhoneMemoStore.read(settings), cameraPhones, checkDelivery)) {
+            text.append('\n');
+            appendMemo(text, line);
+        }
         return text;
+    }
+
+    private static void appendMemo(SpannableStringBuilder text, String memo) {
+        int start = text.length();
+        text.append(memo);
+        text.setSpan(new RelativeSizeSpan(0.72f), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new ForegroundColorSpan(0xFFFFD66E), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new StyleSpan(Typeface.BOLD), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
     private int dp(int value) {
@@ -1416,6 +1429,7 @@ public final class DeliveryService extends AccessibilityService {
         readerIssue = null;
         selected = Collections.emptyList();
         lastTreeSelection = Collections.emptyList();
+        selectedPhones = Collections.emptySet();
     }
 
     private void endCamera() {
@@ -1428,6 +1442,7 @@ public final class DeliveryService extends AccessibilityService {
         overlayFailed = false;
         cameraAddresses = Collections.emptyList();
         cameraPostalLines = Collections.emptyMap();
+        cameraPhones = Collections.emptySet();
         hideOverlay();
     }
 

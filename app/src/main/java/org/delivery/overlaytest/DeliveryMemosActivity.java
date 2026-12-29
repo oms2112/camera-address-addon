@@ -21,6 +21,7 @@ public final class DeliveryMemosActivity extends Activity {
     private LinearLayout list;
     private TextView listTitle;
     private List<DeliveryMemo> memos;
+    private List<PhoneMemo> phoneMemos;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -33,10 +34,11 @@ public final class DeliveryMemosActivity extends Activity {
         scroll.addView(page);
         setContentView(scroll);
         ui.subpageHeader(page, "배송 메모");
-        TextView hint = label(page, "해당 동·호수의 카메라 배너에 메모가 표시돼요.", 14);
+        TextView hint = label(page, "카메라 배너에 메모가 표시돼요. 주소를 모르는 전화는 뒷번호로 적어 두세요. 뒷번호 메모는 오늘만 보관해요.", 14);
         hint.setTextColor(ui.muted);
         hint.setPadding(dp(2), dp(4), dp(2), dp(8));
-        ui.pageAction(page, "메모 추가", R.drawable.ui_note, true, () -> edit(-1));
+        ui.pageAction(page, "뒷번호 메모 추가", R.drawable.ui_note, true, () -> editPhone(-1));
+        ui.pageAction(page, "동·호수 메모 추가", R.drawable.ui_note, false, () -> edit(-1));
         listTitle = ui.listTitle(page, "");
         list = column();
         page.addView(list);
@@ -45,20 +47,86 @@ public final class DeliveryMemosActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         memos = DeliveryMemoStore.read(settings);
+        PhoneMemoStore.purge(settings);
+        phoneMemos = PhoneMemoStore.read(settings);
         render();
     }
 
     private void render() {
         list.removeAllViews();
-        listTitle.setText("저장된 메모 " + memos.size() + "건");
-        if (memos.isEmpty()) ui.emptyState(list, R.drawable.ui_note, "저장된 메모가 없습니다.",
-                "동·호수와 메모를 추가하세요.");
+        listTitle.setText("저장된 메모 " + (memos.size() + phoneMemos.size()) + "건");
+        if (memos.isEmpty() && phoneMemos.isEmpty()) ui.emptyState(list, R.drawable.ui_note, "저장된 메모가 없습니다.",
+                "뒷번호나 동·호수로 메모를 추가하세요.");
+        for (int i = 0; i < phoneMemos.size(); i++) {
+            int index = i;
+            PhoneMemo memo = phoneMemos.get(i);
+            ui.listItem(list, "뒷번호 " + memo.tail(), "오늘만 · " + memo.text(), () -> editPhone(index));
+        }
         for (int i = 0; i < memos.size(); i++) {
             int index = i;
             DeliveryMemo memo = memos.get(i);
             String title = memo.building().isEmpty() ? memo.unitLabel() : memo.building() + " " + memo.unitLabel();
             ui.listItem(list, title, "메모 · " + memo.text(), () -> edit(index));
         }
+    }
+
+    private void editPhone(int index) {
+        boolean existing = index >= 0;
+        PhoneMemo original = existing ? phoneMemos.get(index) : new PhoneMemo("", "", "");
+        LinearLayout form = column();
+        form.setPadding(dp(20), 0, dp(20), dp(8));
+        EditText tail = field(form, "전화번호 뒷 4자리", original.tail(), InputType.TYPE_CLASS_NUMBER, 4);
+        EditText note = field(form, "메모", original.text(), InputType.TYPE_CLASS_TEXT, PhoneMemo.TEXT_LIMIT);
+        note.setHint("경비실에 맡겨 주세요");
+        button(form, "문 앞", () -> note.setText("문 앞"));
+        button(form, "경비실", () -> note.setText("경비실"));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(ui.background);
+        scroll.addView(form);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(existing ? "뒷번호 메모 수정" : "뒷번호 메모 추가")
+                .setView(scroll).setNegativeButton("취소", null).setPositiveButton("저장", null);
+        if (existing) {
+            builder.setNeutralButton("삭제", (dialog, action) -> new AlertDialog.Builder(this)
+                    .setMessage("뒷번호 " + original.tail() + " 메모를 삭제할까요?")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("삭제", (confirm, which) -> {
+                        phoneMemos.remove(original);
+                        savePhones();
+                    }).show());
+        }
+        AlertDialog dialog = builder.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            PhoneMemo memo = new PhoneMemo(value(tail), value(note), PhoneMemoStore.today());
+            if (!PhoneMemo.validTail(memo.tail())) {
+                tail.setError("뒷 4자리를 숫자로 입력해 주세요.");
+                return;
+            }
+            if (memo.text().isEmpty()) {
+                note.setError("메모를 입력해 주세요.");
+                return;
+            }
+            for (PhoneMemo other : phoneMemos) {
+                if (other != original && other.tail().equals(memo.tail())) {
+                    tail.setError("이 뒷번호의 메모가 이미 있습니다. 목록에서 수정해 주세요.");
+                    return;
+                }
+            }
+            if (!existing && phoneMemos.size() >= PhoneMemo.MAX) {
+                tail.setError("오늘 메모가 너무 많습니다. 지난 메모를 지워 주세요.");
+                return;
+            }
+            int at = phoneMemos.indexOf(original);
+            if (at >= 0) phoneMemos.set(at, memo);
+            else phoneMemos.add(0, memo);
+            savePhones();
+            dialog.dismiss();
+        });
+    }
+
+    private void savePhones() {
+        PhoneMemoStore.save(settings, phoneMemos);
+        render();
     }
 
     private void edit(int index) {

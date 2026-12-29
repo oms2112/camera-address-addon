@@ -12,10 +12,11 @@ import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 
 final class LocalOcr {
     interface Result {
-        void complete(List<Address> addresses);
+        void complete(List<Address> addresses, Set<String> phoneTails);
     }
 
     static void recognize(Bitmap bitmap, AddressAliases aliases, Result result) {
@@ -24,28 +25,33 @@ final class LocalOcr {
             recognizer = TextRecognition.getClient(new KoreanTextRecognizerOptions.Builder().build());
         } catch (RuntimeException failure) {
             bitmap.recycle();
-            result.complete(null);
+            result.complete(null, Set.of());
             return;
         }
         try {
             recognizer.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener(task -> {
                 List<Address> addresses = null;
+                Set<String> phoneTails = Set.of();
                 try {
-                    if (task.isSuccessful()) addresses = extract(task.getResult(), aliases);
+                    if (task.isSuccessful()) {
+                        var fields = fields(task.getResult());
+                        phoneTails = PhoneMemo.tails(fields);
+                        addresses = SelectedAddresses.read(fields, aliases);
+                    }
                 } finally {
                     recognizer.close();
                     bitmap.recycle();
-                    result.complete(addresses);
+                    result.complete(addresses, phoneTails);
                 }
             });
         } catch (RuntimeException failure) {
             recognizer.close();
             bitmap.recycle();
-            result.complete(null);
+            result.complete(null, Set.of());
         }
     }
 
-    private static List<Address> extract(Text text, AddressAliases aliases) {
+    private static List<String> fields(Text text) {
         List<Text.Line> lines = new ArrayList<>();
         for (Text.TextBlock block : text.getTextBlocks()) lines.addAll(block.getLines());
         lines.sort(Comparator.comparingInt((Text.Line line) -> {
@@ -71,7 +77,7 @@ final class LocalOcr {
             row.add(line);
         }
         appendRow(fields, row);
-        return SelectedAddresses.read(fields, aliases);
+        return fields;
     }
 
     private static boolean sameBaseline(Rect first, Rect other) {
