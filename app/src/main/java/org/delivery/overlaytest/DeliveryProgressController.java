@@ -147,6 +147,11 @@ final class DeliveryProgressController {
         }
     }
 
+    private void announceAutoResume() {
+        completionDiagnostic("일시정지 중 배송 확인 · 자동 재개");
+        Toast.makeText(service,"배송이 확인돼 자동으로 재개했어요",Toast.LENGTH_SHORT).show();
+    }
+
     private boolean hideCompletedBanner() {
         boolean requested = DeliveryProgressStore.hideCompletedBanner(AddonState.preferences(service));
         if (!requested) return false;
@@ -1145,6 +1150,7 @@ final class DeliveryProgressController {
                     lastRefresh = saved.currentSweep(saved.sweepSnapshot());
                     completionDiagnostic("서버 전송 뒤 전체 카드 줄에서 구역 사라짐 확인 · 다른 구역 그대로 · 완료 +"
                             + DeliveryProgressText.orders(gone.count()));
+                    if (day.paused() && !saved.paused()) announceAutoResume();
                     service.requestDeliveryRead();
                     return;
                 }
@@ -1193,6 +1199,7 @@ final class DeliveryProgressController {
                         } else completionDiagnostic((resultAfterPhoto == null ? "서버 전송 및 구역 카드 사라짐 확인"
                                 : "사진/서명 전송과 복귀 후 구역 카드 사라짐 확인") + " · 완료 +"
                                 + DeliveryProgressText.orders(serverResult.before()));
+                        if (day.paused() && !saved.paused()) announceAutoResume();
                         service.requestDeliveryRead();
                         return;
                     }
@@ -1214,6 +1221,7 @@ final class DeliveryProgressController {
             }
             var result = watch.observe(day,followup ? new DeliveryProgress.Sample(currentCards,sample.allZones(),false) : sample,
                     now,uptime,compareSameZone);
+            boolean autoResumed = result.completed() > 0 && day.resumeAfterDelivery();
             wholeRowForReview = emptyFollowup || wholeRowForReview && result.stable();
             if (comparePassive && passiveComparison != null) {
                 // This is the ordinary service read, before an older sweep result can mask
@@ -1232,6 +1240,7 @@ final class DeliveryProgressController {
                 store.save(day);
                 pendingLedgerSave = store.saveError();
             }
+            if (autoResumed) announceAutoResume();
             if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) {
                 if (result.lastCardEvidence() == DeliveryProgress.LastCardEvidence.DISAPPEARED_UNVERIFIED)
                     completionDiagnostic("카드 사라짐 · 해당 구역 직접 판독 없음 · 완료 제외");

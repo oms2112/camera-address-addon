@@ -89,6 +89,7 @@ final class DeliveryProgressStore {
                         : candidate.confirmServerFinal(result.key(),result.before(),now);
             };
             if (!changed) return false;
+            candidate.resumeAfterDelivery();
             writeDay(candidate);
             if (!saveError) { current = candidate; return true; }
         } catch (Exception failed) { saveError = true; }

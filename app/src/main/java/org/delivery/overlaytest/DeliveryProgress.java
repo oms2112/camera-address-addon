@@ -867,6 +867,19 @@ final class DeliveryProgress {
             return true;
         }
 
+        // A parcel sent just before the pause is often confirmed a moment after it.
+        private static final long PAUSE_GUARD_MS = 2*60_000;
+
+        /**
+         * Ends a forgotten pause at a delivery seen on the list or confirmed by the server. That delivery stays out
+         * of the speed like the rest before it. The driver's own confirmation may be about an earlier delivery.
+         */
+        boolean resumeAfterDelivery() {
+            if (!paused() || changes.isEmpty()) return false;
+            var last = changes.get(changes.size()-1);
+            return !last.driverConfirmed() && last.at()-pausedAt >= PAUSE_GUARD_MS && resume(last.at());
+        }
+
         boolean reconcile(Integer sent, Integer withoutDeparture) {
             boolean changed = false;
             if (sent != null && (departed == null || sent > departed)) {

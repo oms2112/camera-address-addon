@@ -96,6 +96,7 @@ public final class DeliveryProgressFixtures {
         tracking();
         briefWindowTransitions();
         pauseAndHistory();
+        deliveryEndsAForgottenPause();
         reconciliation();
         staleDeliveryPageUnderAnotherTitle();
         preview(args);
@@ -3882,6 +3883,41 @@ public final class DeliveryProgressFixtures {
                 && view.zoneProgress() == null && view.progressLabel().isEmpty()
                 && view.details().contains("확인된 3개 구역 · 남은 51건"), "mid-route scope, no invented progress");
         check(view.details().contains("배송 속도 · 측정 전") && view.details().contains("예상 마감 · 측정 전"), "unmeasured speed and ETA");
+    }
+
+    private static void deliveryEndsAForgottenPause() throws Exception {
+        var day = day();
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,day,route(30,30),0);
+        stable(watch,day,route(29,30),2);
+        check(!day.resumeAfterDelivery(),"nothing to resume without a pause");
+        check(day.pause(START+5*M) && !day.resumeAfterDelivery() && day.paused(),"a delivery before the pause does not end it");
+        stable(watch,day,route(28,30),6);
+        check(!day.resumeAfterDelivery() && day.paused(),"a parcel confirmed right after pausing was sent before it");
+        stable(watch,day,route(28,30),15);
+        check(!day.resumeAfterDelivery() && day.paused(),"looking at the list without a delivery keeps the pause");
+        stable(watch,day,route(26,30),20);
+        check(day.resumeAfterDelivery() && !day.paused() && !day.resumeAfterDelivery(),"a seen delivery ends the pause once");
+        var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+        stable(watch,saved,route(24,30),22);
+        var metric = saved.metrics(START+22*M,true);
+        check(!saved.paused() && metric.completed() == 6 && metric.workingCompleted() == 3
+                && metric.breakMs() == 15*M && metric.workMs() == 5*M,"the break ends at that delivery and the speed goes on from there");
+
+        for (boolean server : new boolean[]{true,false}) {
+            var last = day();
+            last.refreshRemaining(Map.of(A,z(1,null),B,z(9,null)));
+            last.rememberNames(Map.of(A,"가상 구역 A",B,"가상 구역 B"));
+            last.pause(START+M);
+            check(server ? last.confirmServerFinal(A,1,START+10*M) : last.confirmLast(A,START+10*M),"last parcel recorded");
+            check(last.resumeAfterDelivery() == server && last.paused() != server,
+                    "the server's confirmation ends a pause, the driver's late confirmation does not");
+        }
+        var cancelled = day();
+        cancelled.refreshRemaining(Map.of(A,z(3,null),B,z(9,null)));
+        cancelled.pause(START+M);
+        cancelled.cancelScans(A,3,2,START+10*M);
+        check(!cancelled.resumeAfterDelivery() && cancelled.paused(),"a cancelled scan is not a delivery");
     }
 
     private static void pauseAndHistory() throws Exception {
