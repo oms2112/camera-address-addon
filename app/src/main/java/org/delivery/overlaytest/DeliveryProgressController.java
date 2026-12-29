@@ -116,6 +116,9 @@ final class DeliveryProgressController {
     private boolean flingRemembered;
     /** Reads the whole card row in place at the start of a sweep; null once the sweep has to swipe. */
     private DeliveryCardRow wholeRow;
+    private final DeliveryCardRow.Vanish rowVanish = new DeliveryCardRow.Vanish();
+    /** Zones left in the last whole-row reading, those beside the screen included. */
+    private Set<String> rowKeys = Set.of();
     private final Runnable expireSweep = () -> finishSweep(true,"전체 갱신 제한 시간");
 
     DeliveryProgressController(DeliveryService service) {
@@ -209,6 +212,8 @@ final class DeliveryProgressController {
                 clippedKeys.add(day.canonicalZoneKey(key));
             }
         }
+        // A card read beside the screen is still listed: its last parcel is not missing.
+        clippedKeys.addAll(rowKeys);
         var present = new java.util.HashSet<>(observed.keySet());
         present.addAll(clippedKeys);
         lastVisibleZoneKeys = java.util.Set.copyOf(present);
@@ -389,6 +394,8 @@ final class DeliveryProgressController {
         lastServerToastEvent = eventTime;
         followupScanWatch.reset();
         if (notice == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED) lastScanAt = 0;
+        if (notice == DeliveryProgress.ServerDeliveryWatch.Notice.SENT) rowVanish.sent(SystemClock.elapsedRealtime());
+        else rowVanish.reset();
         String diagnostic = notice == DeliveryProgress.ServerDeliveryWatch.Notice.SCAN_CANCELLED
                 ? "스마일마스터 스캔정보 취소 알림 수신" : "스마일마스터 서버 전송 성공 알림 수신";
         if (DeliveryProgress.date(System.currentTimeMillis()).equals(date)
@@ -789,6 +796,8 @@ final class DeliveryProgressController {
                 followupScanWatch.reset();
                 scanLoadWatch.reset();
                 photoCompletion.reset();
+                rowVanish.reset();
+                rowKeys = Set.of();
                 awaitingDefaultFilter = false;
                 pendingLedgerSave = false;
 
@@ -1113,6 +1122,33 @@ final class DeliveryProgressController {
             }
             if (compareSameZone && defaultFilter && !reader.missingNodes
                     && observeScanLoad(day,listed,names,DeliveryProgressReader.wholeCardRowVisible(tree,viewport,reading),now,uptime)) return;
+            rowKeys = Set.of();
+            if (compareSameZone && defaultFilter && !followup && !reader.missingNodes) {
+                var rowNames = new LinkedHashMap<String,String>();
+                var row = wholeRowZones(root,day,reading,listed,rowNames);
+                if (row != null) {
+                    var left = new java.util.HashSet<String>();
+                    row.forEach((key,zone) -> { if (zone.remaining() > 0) left.add(key); });
+                    rowKeys = Set.copyOf(left);
+                }
+                var gone = rowVanish.observe(row,uptime);
+                if (rowVanish.unexplained) completionDiagnostic("전체 카드 줄에서 구역 사라짐 · 서버 전송 알림 없음 · 완료 추가 없음");
+                if (rowVanish.settling()) scheduleServerRead(DeliveryCardRow.Vanish.SETTLE_MS);
+                if (gone != null && store.applyServerResult(day,new DeliveryProgress.ServerDeliveryWatch.Result(gone.key(),
+                        gone.count(),0,DeliveryProgress.ServerDeliveryWatch.Notice.SENT),now)) {
+                    resetServerWatch();
+                    photoCompletion.reset();
+                    scanLoadWatch.reset();
+                    service.cancelDeliveryTimeout(serverResultRead);
+                    watch.suspend();
+                    var saved = store.today(now);
+                    lastRefresh = saved.currentSweep(saved.sweepSnapshot());
+                    completionDiagnostic("서버 전송 뒤 전체 카드 줄에서 구역 사라짐 확인 · 다른 구역 그대로 · 완료 +"
+                            + DeliveryProgressText.orders(gone.count()));
+                    service.requestDeliveryRead();
+                    return;
+                }
+            } else rowVanish.observe(null,uptime);
             var currentCards = new LinkedHashMap<>(keys);
             if (followup) currentCards.entrySet().removeIf(e -> e.getValue().remaining() == 0
                     && "기타".equals(names.get(e.getKey())));
@@ -1688,31 +1724,16 @@ final class DeliveryProgressController {
     private boolean readWholeRow(AccessibilityNodeInfo root,DeliveryProgress.Day day,DeliveryProgressReader.Reading reading,
                                  DeliveryProgress.Sample sample,boolean defaultFilter,boolean loading,long uptime) {
         if (wholeRow == null) return false;
-        var texts = new ArrayList<List<String>>();
-        int found = findCardRow(root,texts,new int[1],0);
+        int found = findCardRow(root,new ArrayList<>(),new int[1],0);
         if (found == ROW_NOT_FOUND && !loading && !sample.zones().isEmpty() || wholeRow.expired(uptime)) {
             wholeRow = null;
             nextFrameAt = uptime;
             completionDiagnostic("전체 카드 한 번에 읽기 안 됨 · 카드를 넘겨 확인");
             return false;
         }
-        Map<String,DeliveryProgress.Zone> zones = null;
         var names = new LinkedHashMap<String,String>();
-        if (found == ROW_READ && defaultFilter && !awaitingDefaultFilter && !loading) {
-            var onScreen = new ArrayList<>(reading.cards());
-            onScreen.addAll(reading.clippedCards());
-            var cards = DeliveryCardRow.cards(texts,onScreen);
-            if (cards != null) {
-                var scanned = new ArrayList<String>();
-                for (var card : cards) scanned.add(store.token(day.date,card.name(),card.schedule()));
-                zones = DeliveryCardRow.zones(cards,scanned,day::canonicalZoneKey);
-                if (zones != null && !zones.entrySet().containsAll(sample.zones().entrySet())) zones = null;
-                if (zones != null) {
-                    int index = 0;
-                    for (String key : zones.keySet()) names.put(key,cards.get(index++).name());
-                }
-            }
-        }
+        var zones = found == ROW_READ && defaultFilter && !awaitingDefaultFilter && !loading
+                ? wholeRowZones(root,day,reading,sample.zones(),names) : null;
         if (!wholeRow.settled(zones,uptime)) { scheduleRecheck(DeliveryCardRow.STABLE_MS+20); return true; }
         wholeRow = null;
         sweepNames.putAll(names);
@@ -1722,6 +1743,24 @@ final class DeliveryProgressController {
         finishSweep(true,"전체 카드 한 번에 읽음");
         seedFinishedViewport(store.today(System.currentTimeMillis()),sample);
         return true;
+    }
+
+    /** Every zone card of the row, or null when the row is not fully readable or disagrees with the screen. */
+    private Map<String,DeliveryProgress.Zone> wholeRowZones(AccessibilityNodeInfo root,DeliveryProgress.Day day,
+            DeliveryProgressReader.Reading reading,Map<String,DeliveryProgress.Zone> onScreenZones,Map<String,String> names) {
+        var texts = new ArrayList<List<String>>();
+        if (findCardRow(root,texts,new int[1],0) != ROW_READ) return null;
+        var onScreen = new ArrayList<>(reading.cards());
+        onScreen.addAll(reading.clippedCards());
+        var cards = DeliveryCardRow.cards(texts,onScreen);
+        if (cards == null) return null;
+        var scanned = new ArrayList<String>();
+        for (var card : cards) scanned.add(store.token(day.date,card.name(),card.schedule()));
+        var zones = DeliveryCardRow.zones(cards,scanned,day::canonicalZoneKey);
+        if (zones == null || !zones.entrySet().containsAll(onScreenZones.entrySet())) return null;
+        int index = 0;
+        for (String key : zones.keySet()) names.put(key,cards.get(index++).name());
+        return zones;
     }
 
     private static final int ROW_NOT_FOUND = 0, ROW_READ = 1, ROW_BROKEN = 2;

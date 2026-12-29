@@ -68,6 +68,7 @@ public final class DeliveryProgressFixtures {
         everyScanOfABatchRaisesItsZone();
         wholeRowIsReadWithoutSwiping();
         sameZoneWithAnotherTimeSharesARow();
+        lastParcelBesideTheScreenCompletesItself();
         temporaryScanCardIsNotCountedTwice();
         outsideBannerShowsSavedProgressWithoutPolling();
         outsideBannerExpansionFollowsScreenChangesOnly();
@@ -1551,6 +1552,73 @@ public final class DeliveryProgressFixtures {
                                                       boolean canConfirm,boolean server) {
         return new DeliveryProgressText.ZoneRow(key,name,remaining,false,remaining == 0,canConfirm,false,server,false,total,
                 completed,remaining == 0,0,false);
+    }
+
+    private static DeliveryCardRow.Vanish.Gone hold(DeliveryCardRow.Vanish watch,Map<String,DeliveryProgress.Zone> row,
+                                                    long from,long to) {
+        DeliveryCardRow.Vanish.Gone found = null;
+        for (long at = from; at <= to; at += 300) {
+            var gone = watch.observe(row,at);
+            if (gone != null) { check(found == null,"a vanished zone is reported once"); found = gone; }
+        }
+        return found;
+    }
+
+    private static void lastParcelBesideTheScreenCompletesItself() throws Exception {
+        var before = Map.of(A,z(1,null),B,z(27,null),C,z(65,null));
+        var after = Map.of(B,z(27,null),C,z(65,null));
+        var one = new DeliveryCardRow.Vanish.Gone(A,1);
+
+        var watch = new DeliveryCardRow.Vanish();
+        check(hold(watch,before,0,1_500) == null,"a first row is only a starting point");
+        watch.sent(10_000);
+        check(hold(watch,before,60_000,61_800) == null && one.equals(hold(watch,after,62_100,64_000)),
+                "a sent last parcel completes after the photo screen even if the old row shows first");
+        check(hold(watch,after,64_300,75_000) == null,"it is not completed twice");
+
+        watch = new DeliveryCardRow.Vanish();
+        hold(watch,before,0,1_500);
+        check(hold(watch,after,2_000,4_000) == null,"a vanished card waits for a notice");
+        watch.sent(4_100);
+        check(one.equals(hold(watch,after,4_300,6_000)),"a notice shortly after the card left still counts");
+
+        watch = new DeliveryCardRow.Vanish();
+        hold(watch,before,0,1_500);
+        check(hold(watch,after,2_000,30_000) == null,"no notice, no completion");
+        watch.sent(30_100);
+        check(hold(watch,after,30_300,45_000) == null,"a later notice does not claim an old vanish");
+
+        watch = new DeliveryCardRow.Vanish();
+        hold(watch,before,0,1_500);
+        watch.sent(1_600);
+        watch.reset();
+        check(hold(watch,after,2_000,12_000) == null,"a cancelled scan never completes");
+
+        for (var other : List.of(Map.of(B,z(26,null),C,z(65,null)),Map.of(B,z(28,null),C,z(65,null)),Map.of(C,z(65,null)),
+                Map.of(B,z(27,null),C,z(65,null),"d".repeat(64),z(1,null)))) {
+            watch = new DeliveryCardRow.Vanish();
+            hold(watch,before,0,1_500);
+            watch.sent(1_600);
+            check(hold(watch,other,2_000,12_000) == null,"any other change in the row leaves the card for the driver");
+        }
+
+        watch = new DeliveryCardRow.Vanish();
+        hold(watch,Map.of(A,z(2,null),B,z(27,null),C,z(65,null)),0,1_500);
+        watch.sent(1_600);
+        check(hold(watch,before,2_000,5_000) == null && hold(watch,after,5_300,20_000) == null,
+                "the notice of an ordinary decrease is used up by it");
+
+        watch = new DeliveryCardRow.Vanish();
+        hold(watch,before,0,1_500);
+        watch.sent(1_600);
+        check(hold(watch,before,1_800,12_000) == null && hold(watch,after,12_300,25_000) == null,
+                "a notice that changed nothing is dropped");
+        watch = new DeliveryCardRow.Vanish();
+        hold(watch,before,0,1_500);
+        watch.sent(1_600);
+        watch.observe(after,2_000);
+        check(watch.observe(null,2_300) == null && watch.observe(after,2_600) == null && watch.settling(),
+                "an unreadable moment starts the wait again");
     }
 
     private static void sameZoneWithAnotherTimeSharesARow() {

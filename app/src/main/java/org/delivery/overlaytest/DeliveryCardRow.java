@@ -64,5 +64,66 @@ final class DeliveryCardRow {
         return zones;
     }
 
+    /**
+     * Ties a success notice to the one zone that then left the whole row while every other zone kept its count.
+     * It survives the photo screen, another app and a tap on a card, none of which can change the row by itself.
+     * A card that leaves without a notice, or after a cancelled scan, never counts.
+     */
+    static final class Vanish {
+        static final long SETTLE_MS = 1_200, LATE_NOTICE_MS = 8_000, NOTICE_MS = 600_000;
+        private static final long GAP_MS = 3_000;
+        record Gone(String key, int count) {}
+
+        private Map<String, Integer> last, pending;
+        private long pendingAt, seenAt, sentAt = -1;
+        /** A zone just left the row without any success notice: for the diagnostic only. */
+        boolean unexplained;
+
+        void reset() {
+            last = pending = null;
+            sentAt = -1;
+        }
+
+        void sent(long uptime) { if (last != null) sentAt = uptime; }
+
+        /** Null while the row is unreadable, still settling or explained by something else than one finished zone. */
+        Gone observe(Map<String, DeliveryProgress.Zone> zones, long uptime) {
+            unexplained = false;
+            if (zones == null) { pending = null; return null; }
+            var row = new LinkedHashMap<String, Integer>();
+            zones.forEach((key, zone) -> { if (zone.remaining() > 0) row.put(key, zone.remaining()); });
+            if (!row.equals(pending) || uptime - seenAt > GAP_MS) {
+                pending = row;
+                pendingAt = uptime;
+            }
+            seenAt = uptime;
+            if (sentAt >= 0 && uptime - sentAt > NOTICE_MS) sentAt = -1;
+            long held = uptime - pendingAt;
+            if (held < SETTLE_MS) return null;
+            if (row.equals(last)) {
+                // The notice belonged to a change already seen; it must not wait for the next card.
+                if (held > LATE_NOTICE_MS && uptime - sentAt > LATE_NOTICE_MS) sentAt = -1;
+                return null;
+            }
+            var gone = gone(last, row);
+            if (gone != null && sentAt < 0 && held < LATE_NOTICE_MS) return null;
+            boolean linked = gone != null && sentAt >= 0;
+            unexplained = gone != null && !linked;
+            last = row;
+            sentAt = -1;
+            return linked ? gone : null;
+        }
+
+        /** Whether another read is needed soon to finish a decision. */
+        boolean settling() { return sentAt >= 0 && last != null && pending != null && !pending.equals(last); }
+
+        private static Gone gone(Map<String, Integer> before, Map<String, Integer> after) {
+            if (before == null || after.size() != before.size() - 1 || !before.entrySet().containsAll(after.entrySet())) return null;
+            for (var entry : before.entrySet())
+                if (!after.containsKey(entry.getKey())) return new Gone(entry.getKey(), entry.getValue());
+            return null;
+        }
+    }
+
     private static String identity(DeliveryProgressReader.Card card) { return card.name() + "\n" + card.schedule(); }
 }
