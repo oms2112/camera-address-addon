@@ -65,6 +65,7 @@ public final class DeliveryProgressFixtures {
         timeBetweenRoundsIsABreak();
         scansReopenAFinishedZone();
         scansAfterTheFinishJoinTheDay();
+        everyScanOfABatchRaisesItsZone();
         temporaryScanCardIsNotCountedTwice();
         outsideBannerShowsSavedProgressWithoutPolling();
         outsideBannerExpansionFollowsScreenChangesOnly();
@@ -1542,6 +1543,48 @@ public final class DeliveryProgressFixtures {
         var rested = firstRound(new DeliveryProgress.Watch(),true);
         check(rested.addScans(Map.of(A,z(9,null)),Map.of(),1,START+60*M,START+61*M) == 9 && rested.restEndsAt(START+61*M),
                 "a long wait before the next scan is a break");
+    }
+
+    private static void everyScanOfABatchRaisesItsZone() throws Exception {
+        for (boolean sameZone : new boolean[]{true,false}) for (boolean toasts : new boolean[]{true,false}) {
+            String where = " (same zone "+sameZone+", every scan message "+toasts+")";
+            var day = firstRound(new DeliveryProgress.Watch(),true);
+            String key = sameZone ? A : B;
+            var names = Map.of(key,"가상 2");
+            var watch = new DeliveryProgress.Watch();
+            long at = START+3*M;
+            check(day.addScans(Map.of(key,z(1,null)),names,1,at-1_000,at) == 1,"the first scan joins at once"+where);
+            for (int count=2;count<=4;count++) {
+                at += 5_000;
+                // The ordinary reading can see the raised card first and must not swallow the scan.
+                stable(watch,day,sample(false,Map.of(key,z(count,null))),3);
+                if (toasts || count == 4) check(day.addScans(Map.of(key,z(count,null)),names,1,at-1_000,at) == (toasts ? 1 : 3),
+                        "later scans raise the open zone"+where);
+            }
+            check(day.addScans(Map.of(key,z(4,null)),names,1,at-1_000,at) == 0,"the same card is not added twice"+where);
+            check(day.routeProgress(Map.of()).total() == 9 && day.routeProgress(Map.of()).remaining() == 4
+                    && day.departure().count() == 9,"all four parcels are in the total"+where);
+            for (int left=3;left>=1;left--) stable(watch,day,sample(false,Map.of(key,z(left,null))),8-left);
+            check(day.metrics(START+8*M,false).completed() == 8,"three deliveries are counted"+where);
+            check(day.addScans(Map.of(key,z(2,null)),names,0,at,START+8*M) == 0,"an old scan does not undo a delivery"+where);
+            var saved = DeliveryProgress.Day.read(day.date,new JSONObject(day.json().toString()));
+            check(saved.confirmServerFinal(key,1,START+9*M) && saved.savedCompletion(START+9*M).count() == 9
+                    && saved.comparison().difference() == 0,"four of four are counted"+where);
+        }
+        var fresh = day();
+        var load = new DeliveryZoneSweep.Result(Map.of(A,z(1,null)),true);
+        stable(new DeliveryProgress.Watch(),fresh,sample(false,load.zones()),0);
+        fresh.offerInitialSweep(load,START);
+        fresh.rememberSweepStarts(load);
+        fresh.setSweepSnapshot(load,false);
+        check(fresh.addScans(Map.of(A,z(4,null)),Map.of(),3,START+M,START+M) == 3
+                && fresh.routeProgress(Map.of()).total() == 4,"scans after an early refresh count before the first delivery too");
+        var stale = firstRound(new DeliveryProgress.Watch(),false);
+        var watch = new DeliveryProgress.Watch();
+        stable(watch,stale,sample(false,Map.of(B,z(5,null))),3);
+        stable(watch,stale,sample(false,Map.of(B,z(4,null))),4);
+        check(stale.addScans(Map.of(B,z(5,null)),Map.of(),0,START+4*M+1_000,START+4*M+5_000) == 0,
+                "a count from before a delivery is not raised right after it");
     }
 
     private static void temporaryScanCardIsNotCountedTwice() throws Exception {

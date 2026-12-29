@@ -1345,20 +1345,22 @@ final class DeliveryProgress {
             return changes.isEmpty() ? 0 : Math.max(0,changes.get(changes.size()-1).at()+SCAN_GUARD_MS-now);
         }
 
-        /** Cheap check before a copy of the day is made: a listed card holds parcels this day calls finished. */
+        /** Cheap check before a copy of the day is made: a listed card holds more than this day counts on. */
         boolean mayAddScans(Map<String,Zone> cards) {
             boolean followup = followupMode();
             return cards.entrySet().stream().anyMatch(card -> card.getValue().remaining() > 0
-                    && (followup || finishedZone(card.getKey())));
+                    && (followup || card.getValue().remaining() > scanFloor(card.getKey())));
         }
 
-        private boolean finishedZone(String key) {
+        /** What the ledger still counts on in a known zone. A new zone starts through the ordinary list reading. */
+        private int scanFloor(String key) {
+            if (zones.containsKey(key) && closedZone(key)) return 0;
             Zone compared = comparedZones.get(key);
-            return zones.containsKey(key) && (closedZone(key) || compared != null && compared.remaining() == 0);
+            return zones.containsKey(key) && compared != null ? compared.remaining() : Integer.MAX_VALUE;
         }
 
         /**
-         * New scans can put parcels back in a finished zone or in a finished day. A card is new load when the
+         * New scans can raise an open zone, or put parcels back in a finished zone or a finished day. A card is new load when the
          * last scan came after everything recorded in its zone; otherwise the scan messages must cover it.
          * It only adds load, never a completion.
          */
@@ -1368,12 +1370,13 @@ final class DeliveryProgress {
             boolean followup = followupMode();
             var loads = new LinkedHashMap<String,Zone>();
             var unproven = new HashSet<String>();
-            long credit = 0;
+            long credit = 0, added = 0;
             boolean tooSoon = false;
             for (var entry : cards.entrySet()) {
                 String key = entry.getKey();
                 int remaining = entry.getValue().remaining();
-                if (remaining <= 0 || !key.matches(KEY) || !followup && !finishedZone(key)) continue;
+                int floor = followup ? 0 : scanFloor(key);
+                if (remaining <= floor || !key.matches(KEY)) continue;
                 var extra = additional.get(key);
                 // Parcels that already left this extra load still need the driver's answer first.
                 if (extra != null && extra.unresolved() > remaining) return 0;
@@ -1386,7 +1389,7 @@ final class DeliveryProgress {
                 boolean soon = last > now-SCAN_GUARD_MS;
                 if (recent && last < scannedAt && !soon && !(driverClosed.contains(key) && remaining <= confirmed)) continue;
                 unproven.add(key);
-                credit += remaining;
+                credit += remaining-floor;
                 tooSoon |= soon;
             }
             if (credit > scans) {
@@ -1397,7 +1400,8 @@ final class DeliveryProgress {
             all.addAll(additional.keySet());
             all.addAll(loads.keySet());
             if (loads.isEmpty() || all.size() > 100) return 0;
-            long added = loads.values().stream().mapToLong(Zone::remaining).sum();
+            for (var load : loads.entrySet())
+                added += load.getValue().remaining()-(followup ? 0 : scanFloor(load.getKey()));
             boolean sumIsDeparture = initialDeparture != null && initialDeparture == startedLoad() && manualDeparted == null
                     && !beganAfterDeletion && !missedStart();
             if (hasFirstDelivery() && zones.entrySet().stream()

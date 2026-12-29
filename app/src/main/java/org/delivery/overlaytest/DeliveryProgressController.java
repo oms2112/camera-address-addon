@@ -1338,7 +1338,7 @@ final class DeliveryProgressController {
         if (added > 0) {
             boolean rested = store.today(now).restEndsAt(now);
             scanLoadWatch.used(added);
-            completionDiagnostic((ended ? "배송 종료 뒤" : "끝난 구역에") + " 새 스캔 " + DeliveryProgressText.orders(added)
+            completionDiagnostic((ended ? "배송 종료 뒤" : "같은 구역에") + " 새 스캔 " + DeliveryProgressText.orders(added)
                     + " 확인 · 물량에 추가 · 완료 추가 없음" + (rested ? " · 자동 휴식" : ""));
             if (ended || rested) Toast.makeText(service,"새 물량 " + DeliveryProgressText.orders(added) + "을 오늘 물량에 더했어요."
                     + (rested ? "\n쉬는 시간은 휴식으로 뺐어요." : ""),Toast.LENGTH_LONG).show();
