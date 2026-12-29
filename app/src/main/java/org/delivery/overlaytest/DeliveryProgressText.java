@@ -51,7 +51,7 @@ final class DeliveryProgressText {
         }
         boolean finished() { return routeDone || driverConfirmed || serverConfirmed; }
         boolean started() { return !finished() && remaining > 0 && completed > 0; }
-        /** Banner row: what is left comes first. A zone off screen is dimmed instead of labelled 마지막 확인. */
+        /** Banner row: what is left comes first. Zones on and off screen look the same. */
         String rowStatus() {
             if (additionalReview > 0) return "남은 " + orders(remaining) + " · 배송/취소 확인 필요";
             boolean counted = routeTotal != null && remaining <= routeTotal && completed <= routeTotal;

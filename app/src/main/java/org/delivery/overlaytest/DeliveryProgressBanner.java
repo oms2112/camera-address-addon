@@ -387,10 +387,8 @@ final class DeliveryProgressBanner {
             }
         } else if (overview != null) {
             String current = DeliveryProgressText.currentZone(overview.rows());
-            // Dim zones off screen only while some zone is on screen; away from the list every row is a last reading.
-            boolean anyVisible = overview.rows().stream().anyMatch(row -> !row.lastKnown());
             for (var item : DeliveryProgressText.bannerRows(overview.rows()))
-                addZone(item,width,item.key().equals(current),anyVisible && item.lastKnown());
+                addZone(item,width,item.key().equals(current));
         } else {
             for (String copy : data.expandedDetails()) {
                 var row=label(13,WHITE,false);
@@ -408,12 +406,11 @@ final class DeliveryProgressBanner {
         return v;
     }
 
-    private void addZone(DeliveryProgressText.ZoneRow item,int available,boolean current,boolean offScreen) {
+    private void addZone(DeliveryProgressText.ZoneRow item,int available,boolean current) {
         var row=column();
         row.setPadding(0,dp(current ? 4 : 2),0,dp(current ? 4 : 2));
         boolean finished=item.finished();
         var name=label(current ? 15 : 13,finished ? DONE_ROW : current ? YELLOW : WHITE,true);
-        if (offScreen) name.setAlpha(0.55f);
         String text=(current ? "▶ " : finished ? "✓ " : "")+item.name()+" · "+item.rowStatus();
         if (!item.hasReviewAction() && !item.reviewDeferred()) {
             name.setText(text);
