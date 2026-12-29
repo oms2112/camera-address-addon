@@ -66,6 +66,7 @@ public final class DeliveryProgressFixtures {
         scansReopenAFinishedZone();
         scansAfterTheFinishJoinTheDay();
         everyScanOfABatchRaisesItsZone();
+        wholeRowIsReadWithoutSwiping();
         temporaryScanCardIsNotCountedTwice();
         outsideBannerShowsSavedProgressWithoutPolling();
         outsideBannerExpansionFollowsScreenChangesOnly();
@@ -745,7 +746,7 @@ public final class DeliveryProgressFixtures {
                 && !day.hasFirstDelivery() && stale.compact().equals("마지막 확인 8건")
                 && stale.details().get(0).contains("마지막 확인 수량")
                 && stale.details().get(1).contains("확인한 구역 기준")
-                && stale.details().contains("예상 마감 · 갱신 대기"),
+                && stale.details().contains("예상 마감 · 확인 대기"),
                 "an unverified disappearance neither updates the total nor presents the manual snapshot as fresh");
 
         var confirmedDay = day();
@@ -1543,6 +1544,46 @@ public final class DeliveryProgressFixtures {
         var rested = firstRound(new DeliveryProgress.Watch(),true);
         check(rested.addScans(Map.of(A,z(9,null)),Map.of(),1,START+60*M,START+61*M) == 9 && rested.restEndsAt(START+61*M),
                 "a long wait before the next scan is a break");
+    }
+
+    private static void wholeRowIsReadWithoutSwiping() throws Exception {
+        var row = List.of(List.of("가상 1","14~16시","46"),List.of("가상 1","16~18시","27"),List.of("3-1","15~17시","6"),
+                List.of("가상 4","15~17시","65"));
+        var seen = List.of(DeliveryProgressReader.rowCard(row.get(0)),DeliveryProgressReader.rowCard(row.get(1)));
+        var cards = DeliveryCardRow.cards(row,seen);
+        check(cards != null && cards.size() == 4 && cards.stream().mapToInt(DeliveryProgressReader.Card::remaining).sum() == 144
+                && cards.get(2).name().equals("3-1"),"cards beside the screen are read with those on it");
+        check(DeliveryCardRow.cards(row,List.of()) == null,"a row nothing on screen vouches for is not used");
+        check(DeliveryCardRow.cards(row,List.of(DeliveryProgressReader.rowCard(List.of("가상 1","14~16시","45")))) == null,
+                "a row that disagrees with the screen is not used");
+        check(DeliveryCardRow.cards(row,List.of(DeliveryProgressReader.rowCard(List.of("가상 9","14~16시","46")))) == null,
+                "a card on screen missing from the row stops it");
+        check(DeliveryCardRow.cards(List.of(row.get(0),List.of("가상 2","14~16시")),List.of(seen.get(0))) == null
+                && DeliveryCardRow.cards(List.of(row.get(0),List.of()),List.of(seen.get(0))) == null,
+                "one unreadable card makes the whole row unusable");
+        check(DeliveryCardRow.cards(List.of(row.get(0),row.get(0)),List.of(seen.get(0))) == null,"a card listed twice is not used");
+
+        var two = List.of(cards.get(0),cards.get(3));
+        var zones = DeliveryCardRow.zones(two,List.of(A,B),key -> key);
+        check(zones.equals(Map.of(A,z(46,null),B,z(65,null))),"each card keeps its own count");
+        check(DeliveryCardRow.zones(two,List.of(A,B),key -> C) == null,"two cards never share one saved zone");
+        check(DeliveryCardRow.zones(two,List.of(A,B),key -> A).keySet().equals(java.util.Set.of(A,B)),
+                "two listed time windows stay separate");
+        check(DeliveryCardRow.zones(two,java.util.Arrays.asList(A,null),key -> key) == null,"a card without a key stops the row");
+
+        var watch = new DeliveryCardRow(1_000);
+        check(!watch.settled(zones,1_000) && !watch.settled(zones,1_300) && watch.settled(zones,1_400),"the row must hold for a moment");
+        check(!watch.settled(Map.of(A,z(45,null),B,z(65,null)),1_500) && !watch.settled(null,1_700) && !watch.settled(zones,2_200),
+                "a changed or failed read starts the wait again");
+        check(!watch.expired(2_500) && watch.expired(2_600),"an unreadable row hands over to swiping");
+
+        var sweep = new DeliveryZoneSweep();
+        sweep.acceptWholeRow(zones);
+        check(sweep.done() && sweep.result().entire() && sweep.remaining() == 111,"a whole row counts as a full check");
+        var before = firstRound(new DeliveryProgress.Watch(),true);
+        long done = before.metrics(START+60*M,false).completed();
+        check(before.startRound(sweep.result(),Map.of(A,"가상 1",B,"가상 4"),START+60*M) == 111
+                && before.metrics(START+60*M,false).completed() == done,"a second load is joined and no delivery is added");
     }
 
     private static void everyScanOfABatchRaisesItsZone() throws Exception {
@@ -3308,7 +3349,7 @@ public final class DeliveryProgressFixtures {
                 "a loading or unreadable screen never requests scrolling by itself");
         noCards.stop();
         var day = day();
-        check(DeliveryProgressText.refreshed(noCards.result(),day,START).compact().equals("구역을 읽지 못했어요 · 다시 갱신"),
+        check(DeliveryProgressText.refreshed(noCards.result(),day,START).compact().equals("구역을 읽지 못했어요 · 다시 확인"),
                 "empty sweep is not represented as zero deliveries");
         check(DeliveryProgressText.refreshed(sweep.result(),day,START).compact().equals("남은 40건")
                 && DeliveryProgressText.refreshed(noChange.result(),day,START).compact().equals("일부 구역 · 남은 21건")
@@ -3430,7 +3471,7 @@ public final class DeliveryProgressFixtures {
                 "merged footer accessibility description protects the buttons and allows expansion");
         var missingCards = DeliveryProgressReader.read(root(kind,zone,sort,row), VIEW);
         check(missingCards.cards().isEmpty() && missingCards.headerBottom() == 231
-                && DeliveryProgressText.unreadable(false).compact().equals("갱신 대기")
+                && DeliveryProgressText.unreadable(false).compact().equals("확인 대기")
                 && DeliveryProgressText.unreadable(false).gauge() == null,
                 "known delivery header with unreadable quantities yields a status-only banner");
         check(DeliveryProgressReader.read(root(zone,row), VIEW).headerBottom() == -1,

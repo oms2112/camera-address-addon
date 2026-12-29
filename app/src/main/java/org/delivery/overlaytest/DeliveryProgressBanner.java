@@ -368,9 +368,9 @@ final class DeliveryProgressBanner {
                 addAction("전체 구역 확인 · 끝내기",() -> manualAction.accept(true));
                 addAction("읽은 구역만 저장",() -> manualAction.accept(false));
             }
-            else if (refreshing) addAction("갱신 취소",cancelAction);
+            else if (refreshing) addAction("확인 취소",cancelAction);
             else {
-                var refresh = addAction("갱신",() -> { menuOpened=false; rendered=null; refreshAction.run(); apply(); });
+                var refresh = addAction("배송 전 확인",() -> { menuOpened=false; rendered=null; refreshAction.run(); apply(); });
                 if ("parser-staging".equals(BuildConfig.PARSER_RULES_REF)) refresh.setOnLongClickListener(v -> {
                     detailedDiagnosticAction.run(); return true;
                 });

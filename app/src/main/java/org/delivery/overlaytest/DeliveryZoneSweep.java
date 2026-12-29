@@ -346,6 +346,15 @@ final class DeliveryZoneSweep {
         return direction;
     }
 
+    /** The whole row was read in place: nothing to move, nothing to restore. */
+    void acceptWholeRow(Map<String,DeliveryProgress.Zone> zones) {
+        collected.clear();
+        collected.putAll(zones);
+        result = new Result(collected,true);
+        restored = true;
+        phase = Phase.DONE;
+    }
+
     void stop() {
         if (result == null) result = new Result(collected, false);
         phase = Phase.DONE;

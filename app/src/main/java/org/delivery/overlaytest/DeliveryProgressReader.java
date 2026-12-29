@@ -590,6 +590,13 @@ final class DeliveryProgressReader {
         return parseCard(node, selected, column, parent);
     }
 
+    /** One card of the row by its texts alone, for a card beside the screen that has no box of its own. */
+    static Card rowCard(List<String> texts) {
+        var labels = new ArrayList<String>();
+        for (String text : texts) for (String part : text.split("\\R|\\h*[/|·]\\h*")) if (!part.isBlank()) labels.add(part.strip());
+        return parseCard(new Node("",new Box(0,0,0,0),false,false,-1,-1,List.of()),false,-1,labels);
+    }
+
     private static Card parseCard(Node node, boolean selected, int column, List<String> labels) {
         var parts = labels.stream().map(DeliveryProgressReader::clean).filter(label -> !label.isEmpty()).toList();
         Card card = parseCard(node, selected, column, parts, null);

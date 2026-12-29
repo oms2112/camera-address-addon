@@ -114,6 +114,8 @@ final class DeliveryProgressController {
     /** Remembered across 갱신: this phone's card strip moves only on a flick, not a slow drag. */
     private static final String SWEEP_FLING = "delivery_sweep_fling";
     private boolean flingRemembered;
+    /** Reads the whole card row in place at the start of a sweep; null once the sweep has to swipe. */
+    private DeliveryCardRow wholeRow;
     private final Runnable expireSweep = () -> finishSweep(true,"전체 갱신 제한 시간");
 
     DeliveryProgressController(DeliveryService service) {
@@ -1029,6 +1031,7 @@ final class DeliveryProgressController {
                 if (requested && reading.headerBottom() >= 0) {
                     if (guardTouches(viewport)) {
                         sweep = new DeliveryZoneSweep();
+                        wholeRow = new DeliveryCardRow(uptime);
                         sweepFling = flingRemembered = AddonState.preferences(service).getBoolean(SWEEP_FLING,false);
                         sweepNames.clear();
                         lastRefresh = null;
@@ -1065,7 +1068,8 @@ final class DeliveryProgressController {
                     sweepNames.putAll(names);
                     edgeLabels.forEach((key,label) -> sweepNames.putIfAbsent(key,label.name()));
                 }
-                advanceSweep(root, reading, viewport, sample, geometry,edges,uptime);
+                if (!readWholeRow(root,day,reading,sample,defaultFilter,DeliveryProgressReader.reloadVisible(tree,viewport),uptime))
+                    advanceSweep(root, reading, viewport, sample, geometry,edges,uptime);
                 if (sweep == null) {
                     var saved = store.today(now);
                     var kept = saved.currentSweep(lastRefresh);
@@ -1593,6 +1597,7 @@ final class DeliveryProgressController {
             motionTrace.end(reason,result);
         }
         sweep = null;
+        wholeRow = null;
         pendingFrame = null;
         pendingGeometry = null;
         pendingMove = null;
@@ -1677,6 +1682,102 @@ final class DeliveryProgressController {
         changed |= day.rememberVisibleRemaining(sample);
         if (changed) store.save(day);
         completionDiagnostic("훑기 종료 · 현재 화면의 안정된 " + sample.zones().size() + "개 구역을 새 판독 기준으로 연결");
+    }
+
+    /** True while the row is being read in place, or was saved that way; false hands over to the swiping sweep. */
+    private boolean readWholeRow(AccessibilityNodeInfo root,DeliveryProgress.Day day,DeliveryProgressReader.Reading reading,
+                                 DeliveryProgress.Sample sample,boolean defaultFilter,boolean loading,long uptime) {
+        if (wholeRow == null) return false;
+        var texts = new ArrayList<List<String>>();
+        int found = findCardRow(root,texts,new int[1],0);
+        if (found == ROW_NOT_FOUND && !loading && !sample.zones().isEmpty() || wholeRow.expired(uptime)) {
+            wholeRow = null;
+            nextFrameAt = uptime;
+            completionDiagnostic("전체 카드 한 번에 읽기 안 됨 · 카드를 넘겨 확인");
+            return false;
+        }
+        Map<String,DeliveryProgress.Zone> zones = null;
+        var names = new LinkedHashMap<String,String>();
+        if (found == ROW_READ && defaultFilter && !awaitingDefaultFilter && !loading) {
+            var onScreen = new ArrayList<>(reading.cards());
+            onScreen.addAll(reading.clippedCards());
+            var cards = DeliveryCardRow.cards(texts,onScreen);
+            if (cards != null) {
+                var scanned = new ArrayList<String>();
+                for (var card : cards) scanned.add(store.token(day.date,card.name(),card.schedule()));
+                zones = DeliveryCardRow.zones(cards,scanned,day::canonicalZoneKey);
+                if (zones != null && !zones.entrySet().containsAll(sample.zones().entrySet())) zones = null;
+                if (zones != null) {
+                    int index = 0;
+                    for (String key : zones.keySet()) names.put(key,cards.get(index++).name());
+                }
+            }
+        }
+        if (!wholeRow.settled(zones,uptime)) { scheduleRecheck(DeliveryCardRow.STABLE_MS+20); return true; }
+        wholeRow = null;
+        sweepNames.putAll(names);
+        sweep.acceptWholeRow(zones);
+        completionDiagnostic("전체 카드 한 번에 읽음 · " + zones.size() + "개 구역 · "
+                + DeliveryProgressText.orders(sweep.remaining()) + " · 화면 안 " + sample.zones().size() + "개와 일치");
+        finishSweep(true,"전체 카드 한 번에 읽음");
+        seedFinishedViewport(store.today(System.currentTimeMillis()),sample);
+        return true;
+    }
+
+    private static final int ROW_NOT_FOUND = 0, ROW_READ = 1, ROW_BROKEN = 2;
+
+    /** Collects the texts of every card in 배달완료's own card list. Any missing child makes the row unusable. */
+    private static int findCardRow(AccessibilityNodeInfo node,List<List<String>> cards,int[] visited,int depth) {
+        if (++visited[0] > 600 || depth > 42) return ROW_NOT_FOUND;
+        CharSequence owner = node.getPackageName();
+        if (owner == null || !DeliveryService.MALPS.contentEquals(owner)) return ROW_NOT_FOUND;
+        String id = node.getViewIdResourceName();
+        if (id != null && id.substring(id.lastIndexOf('/')+1).equals("cmptTmListUl")) {
+            var loose = new ArrayList<String>();
+            for (int i=0;i<node.getChildCount();i++) {
+                var card = node.getChild(i);
+                if (card == null) return ROW_BROKEN;
+                try {
+                    var texts = new ArrayList<String>();
+                    if (!cardTexts(card,texts,0)) return ROW_BROKEN;
+                    if (card.getChildCount() == 0) {
+                        // Some pages list a card's name, time and count as plain neighbours.
+                        loose.addAll(texts);
+                        if (!CardRowCheck.whole(loose)) continue;
+                        texts = new ArrayList<>(loose);
+                        loose.clear();
+                    } else if (!loose.isEmpty()) return ROW_BROKEN;
+                    cards.add(texts);
+                } finally { card.recycle(); }
+            }
+            return loose.isEmpty() ? ROW_READ : ROW_BROKEN;
+        }
+        for (int i=0;i<node.getChildCount();i++) {
+            var child = node.getChild(i);
+            if (child == null) continue;
+            try {
+                int found = findCardRow(child,cards,visited,depth+1);
+                if (found != ROW_NOT_FOUND) return found;
+            } finally { child.recycle(); }
+        }
+        return ROW_NOT_FOUND;
+    }
+
+    private static boolean cardTexts(AccessibilityNodeInfo node,List<String> texts,int depth) {
+        if (depth > 6 || texts.size() > 12) return false;
+        if (node.getChildCount() == 0) {
+            CharSequence text = node.getText();
+            if (text == null || text.length() == 0) text = node.getContentDescription();
+            if (text != null && !text.toString().isBlank()) texts.add(text.toString());
+            return true;
+        }
+        for (int i=0;i<node.getChildCount();i++) {
+            var child = node.getChild(i);
+            if (child == null) return false;
+            try { if (!cardTexts(child,texts,depth+1)) return false; }
+            finally { child.recycle(); }
+        }
+        return true;
     }
 
     private void advanceSweep(AccessibilityNodeInfo root, DeliveryProgressReader.Reading reading,

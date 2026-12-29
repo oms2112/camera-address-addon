@@ -149,7 +149,7 @@ final class DeliveryProgressText {
         var progress = day.routeProgress(counted);
         var done = savedCompletionPanel(day,now);
         if (counted.isEmpty() && rows.isEmpty() && countedRemaining == null && done == null) return null;
-        String amount = countedRemaining == null ? "잔여 수량 갱신 대기" : "남은 " + orders(countedRemaining);
+        String amount = countedRemaining == null ? "잔여 수량 확인 대기" : "남은 " + orders(countedRemaining);
         String coverage = counted.isEmpty() ? (countedRemaining == null ? "" : "마지막 확인") : !current ? (entire ? "마지막 확인" : "마지막 확인 · 확인한 구역 기준")
                 : entire ? "전체 구역" : "확인한 구역 기준";
         var metrics = day.metrics(now,!snapshotOnly);
@@ -280,14 +280,14 @@ final class DeliveryProgressText {
     }
 
     static Banner unreadable(boolean paused) {
-        return new Banner(paused ? State.PAUSED : State.ACTIVE, paused ? "일시정지 · 갱신 대기" : "갱신 대기",
+        return new Banner(paused ? State.PAUSED : State.ACTIVE, paused ? "일시정지 · 확인 대기" : "확인 대기",
                 List.of("배달완료 화면 확인 · 구역 카드 읽기 대기", "구역 목록이 바뀌면 다시 확인해요."),
                 null, "", "", "", null,true);
     }
 
     static Banner refreshing(int count) {
         String title = "구역 확인 중 · " + count + "개 확인";
-        return new Banner(State.WAITING, title, List.of(title, "화면을 터치하면 갱신을 멈춰요."),
+        return new Banner(State.WAITING, title, List.of(title, "화면을 터치하면 확인을 멈춰요."),
                 null, "", "", "", null,false);
     }
 
@@ -337,7 +337,7 @@ final class DeliveryProgressText {
     static Banner refreshed(DeliveryZoneSweep.Result result, DeliveryProgress.Day day, long now, boolean current) {
         result = day.currentSweep(result);
         if (result.zones().isEmpty()) {
-            String title = "구역을 읽지 못했어요 · 다시 갱신";
+            String title = "구역을 읽지 못했어요 · 다시 확인";
             return new Banner(State.WAITING, title, List.of(title, "배달완료 화면 확인 · 읽은 구역 0개"),
                     null, "", "", "", null,true);
         }
@@ -348,14 +348,14 @@ final class DeliveryProgressText {
         var details = new ArrayList<String>();
         if (!current) title = (day.paused() ? "일시정지 · " : "") + "마지막 확인 " + orders;
         details.add(current ? title : (day.paused() ? "일시정지 · " : "") + "마지막 확인 수량 · 남은 " + orders);
-        details.add("갱신 기준 · " + result.zones().size() + "개 구역 확인");
+        details.add("확인 기준 · " + result.zones().size() + "개 구역 확인");
         if (!day.hasFirstDelivery()) {
             details.add("배송 속도 · 측정 전");
-            if (!day.paused()) details.add(current ? "예상 마감 · 측정 전" : "예상 마감 · 갱신 대기");
+            if (!day.paused()) details.add(current ? "예상 마감 · 측정 전" : "예상 마감 · 확인 대기");
         } else {
             details.add(day.speedReady(now) ? "시간당 평균 " + rate(day.metrics(now,true).rate()) : "배송 속도 · 측정 전");
             details.add(firstDeliveryLabel(day) + " " + time(day.metrics(now,true).first()));
-            if (!day.paused() && !current) details.add("예상 마감 · 갱신 대기");
+            if (!day.paused() && !current) details.add("예상 마감 · 확인 대기");
             else if (!day.paused()) {
                 Long eta = day.eta(new DeliveryProgress.Sample(result.zones(),result.entire(),false),now);
                 details.add(eta == null ? "예상 마감 · 측정 전" : (result.entire() ? "예상 마감 " : "확인 구역 예상 마감 ")
