@@ -75,9 +75,33 @@ final class DeliveryProgressText {
         return null;
     }
 
+    /**
+     * Cards of one zone that differ only in the expected time share a banner row; the ledger keeps them apart.
+     * A row waiting for the driver's answer stays on its own, because the answer is about that card.
+     */
+    private static List<ZoneRow> joinTimes(List<ZoneRow> rows,String current) {
+        var groups = new java.util.LinkedHashMap<String,List<ZoneRow>>();
+        for (var row : rows) groups.computeIfAbsent(row.hasReviewAction() || row.reviewDeferred() || row.additionalReview() > 0
+                ? "key\n" + row.key() : "name\n" + row.name().strip(),unused -> new ArrayList<>()).add(row);
+        var joined = new java.util.HashMap<String,ZoneRow>();
+        for (var group : groups.values()) {
+            var lead = group.stream().filter(row -> row.key().equals(current)).findFirst()
+                    .or(() -> group.stream().filter(row -> !row.finished()).findFirst()).orElse(group.get(0));
+            boolean counted = group.stream().allMatch(row -> row.routeTotal() != null);
+            joined.put(lead.key(),group.size() == 1 ? lead : new ZoneRow(lead.key(),lead.name(),
+                    group.stream().mapToInt(ZoneRow::remaining).sum(),group.stream().anyMatch(ZoneRow::selected),
+                    group.stream().filter(row -> lead.finished() || !row.finished()).allMatch(ZoneRow::lastKnown),false,
+                    group.stream().allMatch(ZoneRow::driverConfirmed),group.stream().allMatch(ZoneRow::serverConfirmed),false,
+                    counted ? group.stream().mapToInt(ZoneRow::routeTotal).sum() : null,
+                    group.stream().mapToLong(ZoneRow::completed).sum(),group.stream().allMatch(ZoneRow::finished),0,false));
+        }
+        return rows.stream().map(row -> joined.get(row.key())).filter(java.util.Objects::nonNull).toList();
+    }
+
     /** Banner order: the current zone, the other zones left in card order, then finished zones. */
     static List<ZoneRow> bannerRows(List<ZoneRow> rows) {
         String current = currentZone(rows);
+        rows = joinTimes(rows,current);
         var ordered = new ArrayList<ZoneRow>(rows.size());
         for (var row : rows) if (row.key().equals(current)) ordered.add(row);
         for (var row : rows) if (!row.key().equals(current) && !row.finished()) ordered.add(row);

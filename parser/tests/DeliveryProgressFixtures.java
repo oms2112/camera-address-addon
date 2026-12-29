@@ -67,6 +67,7 @@ public final class DeliveryProgressFixtures {
         scansAfterTheFinishJoinTheDay();
         everyScanOfABatchRaisesItsZone();
         wholeRowIsReadWithoutSwiping();
+        sameZoneWithAnotherTimeSharesARow();
         temporaryScanCardIsNotCountedTwice();
         outsideBannerShowsSavedProgressWithoutPolling();
         outsideBannerExpansionFollowsScreenChangesOnly();
@@ -1544,6 +1545,35 @@ public final class DeliveryProgressFixtures {
         var rested = firstRound(new DeliveryProgress.Watch(),true);
         check(rested.addScans(Map.of(A,z(9,null)),Map.of(),1,START+60*M,START+61*M) == 9 && rested.restEndsAt(START+61*M),
                 "a long wait before the next scan is a break");
+    }
+
+    private static DeliveryProgressText.ZoneRow timed(String key,String name,int remaining,Integer total,long completed,
+                                                      boolean canConfirm,boolean server) {
+        return new DeliveryProgressText.ZoneRow(key,name,remaining,false,remaining == 0,canConfirm,false,server,false,total,
+                completed,remaining == 0,0,false);
+    }
+
+    private static void sameZoneWithAnotherTimeSharesARow() {
+        var first = timed("a1","가상 1",0,19,19,false,true);
+        var other = timed("b","가상 2",46,46,0,false,false);
+        var second = timed("a2","가상 1",27,27,0,false,false);
+        var shown = DeliveryProgressText.bannerRows(List.of(other,second,first));
+        check(shown.size() == 2 && shown.get(0).equals(other) && shown.get(1).key().equals("a2")
+                && shown.get(1).rowStatus().equals("남은 27건 · 19 / 46건 완료") && !shown.get(1).finished(),
+                "two times of one zone share a row, and an earlier round does not make it the current zone");
+        check(DeliveryProgressText.bannerRows(List.of(first,second)).get(0).rowStatus().equals("남은 27건 · 19 / 46건 완료"),
+                "the finished card listed first joins the one being worked");
+        var both = DeliveryProgressText.bannerRows(List.of(first,timed("a2","가상 1",0,27,27,false,true)));
+        check(both.size() == 1 && both.get(0).finished()
+                && both.get(0).rowStatus().equals("완료 · 46 / 46건 완료 · 서버 전송 확인"),"both done read as one finished zone");
+        var listed = DeliveryProgressText.bannerRows(List.of(timed("a1","가상 1",5,9,4,false,false),second));
+        check(listed.size() == 1 && listed.get(0).remaining() == 32 && listed.get(0).rowStatus().equals("남은 32건 · 4 / 36건 완료"),
+                "two cards on the list at once are added up");
+        var asked = timed("a1","가상 1",1,19,18,true,false);
+        check(DeliveryProgressText.bannerRows(List.of(second,asked)).contains(asked)
+                && DeliveryProgressText.bannerRows(List.of(second,asked)).size() == 2,"a card awaiting an answer keeps its own row");
+        check(DeliveryProgressText.bannerRows(List.of(timed("a1","가상 1",0,null,3,false,false),second)).get(0).rowStatus()
+                .equals("남은 27건 · 3건 완료 기록"),"an unknown start is not guessed");
     }
 
     private static void wholeRowIsReadWithoutSwiping() throws Exception {
