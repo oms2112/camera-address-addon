@@ -57,7 +57,6 @@ public final class DeliveryService extends AccessibilityService {
         return codTrack;
     }
 
-    private CardRowLog cardRowLog;
     private QuickMoveController quickMove;
     private QuickMoveController quickMove() {
         if (quickMove == null) quickMove = new QuickMoveController(this);
@@ -517,8 +516,6 @@ public final class DeliveryService extends AccessibilityService {
                     pickupTally().ensureRead();
                     codTrack().ensureRead();
                     quickMove().ensureRead();
-                    if (cardRowLog == null) cardRowLog = new CardRowLog(this);
-                    cardRowLog.ensureRead();
                 } else if (quickMove != null) quickMove.hide();
             } else if (externalCamera && isTemporarySystemWindow(owner)) {
                 handleTemporaryWindow(now);

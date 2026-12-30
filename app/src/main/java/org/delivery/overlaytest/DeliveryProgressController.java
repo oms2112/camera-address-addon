@@ -1527,10 +1527,6 @@ final class DeliveryProgressController {
                 readRow(root,band,row,new int[1],0);
                 report += row.report();
             }
-            if (CardRowLog.available()) {
-                String rows = CardRowLog.text(AddonState.preferences(service));
-                report += "\n\n카드 줄 기록 (구역은 글자로 표시)\n" + (rows.isEmpty() ? "아직 없음" : rows);
-            }
             if (!completionDiagnostics.isEmpty()) {
                 long now = System.currentTimeMillis();
                 report += "\n\n배송완료 기록 진단\n" + String.join("\n",completionDiagnostics.lines())

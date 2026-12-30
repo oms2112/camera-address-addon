@@ -26,7 +26,7 @@ public final class DeliveryProgressFixtures {
         flatCardBandAndLoading();
         cardDiagnostic();
         cardsBesideTheScreenAreCounted();
-        cardRowsAreComparedWithoutNames();
+        zoneNamedWithDigitsIsNotACount();
         completionLogKeepsDecisionsPastRoutineReads();
         oneTapSweep();
         safeSweepFallback();
@@ -3275,34 +3275,10 @@ public final class DeliveryProgressFixtures {
                 && !audit.contains("가상 A"), "audit reports parser-confirmed fields even if raw counters are empty");
     }
 
-    private static void cardRowsAreComparedWithoutNames() {
-        var log = new CardRowCheck();
-        var delivery = log.line(List.of(
-                new CardRowCheck.Raw(List.of("가상 가","10~12시","12"),0,260,true),
-                new CardRowCheck.Raw(List.of("가상 나","12~14시","5"),900,1160,true),
-                new CardRowCheck.Raw(List.of("101","14~16시","7"),1080,1080,false)),0,1080);
-        check("3개 · 배송 24 | 화면 안 A=12 | 걸침 B=5 | 화면 밖 C=7 | 못 읽음 0 · 크기 없음 1 · 비표시 1".equals(delivery),
-                "the delivery row line: " + delivery);
-        var map = log.line(List.of(
-                new CardRowCheck.Raw(List.of("가상 나","12~14시","집 2 / 배5"),0,260,true),
-                new CardRowCheck.Raw(List.of("가상 라","9~11시","집 1 / 배"),1100,1360,true),
-                new CardRowCheck.Raw(List.of(),260,520,true)),0,1080);
-        check("2개 · 배송 5 · 집하 3 | 화면 안 B=집2배5 | 화면 밖 D=집1배0 | 못 읽음 1 · 크기 없음 0 · 비표시 0".equals(map),
-                "the map keeps the zone's letter: " + map);
+    private static void zoneNamedWithDigitsIsNotACount() {
         check(!CardRowCheck.whole(List.of("101")) && !CardRowCheck.whole(List.of("101","14~16시"))
                 && CardRowCheck.whole(List.of("101","14~16시","7"))
                 && CardRowCheck.whole(List.of("가상 나","12~14시","집 2 / 배5")),"a zone named with digits is not a count");
-        check(log.line(List.of(new CardRowCheck.Raw(List.of("기타","18~20시","0"),0,260,true)),0,1080) == null,
-                "an empty day leaves no line");
-        var tabs = List.of("집배달 예정","(집하 /배달)","집배달 출발","집배달 완료","2026.12.29","0/16","1/13","0 / 4","100m");
-        check(CardRowCheck.mapTab(tabs).equals("예정") && "핀 3개 · 배송 33 · 집하 1".equals(CardRowCheck.pins(tabs)),
-                "the main map's pins are added up");
-        check(CardRowCheck.mapTab(List.of("집배달 예정","집배달 출발 (집하 /배달)","집배달 완료")).equals("출발")
-                && CardRowCheck.pins(List.of("2026.12.29")) == null, "the open tab is told from its label");
-        List<String> lines = List.of();
-        for (int i = 0; i < 100; i++) lines = CardRowCheck.keep(lines,"줄" + i);
-        check(lines.size() == 60 && lines.get(0).equals("줄0") && lines.get(59).equals("줄99"),
-                "the morning and the latest lines both stay");
     }
 
     private static void cardsBesideTheScreenAreCounted() {
